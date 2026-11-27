@@ -1,0 +1,166 @@
+{
+  "source": "C:/Users/leerysink/Videos/2026-11-27 16-12-15.mp4",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "crf": 21,
+  "maxSpeed": 6,
+  "voice": "zh-CN-YunxiNeural",
+  "badgeFont": "微软雅黑",
+  "subFont": "微软雅黑",
+  "acts": [
+    {
+      "id": "m00",
+      "card": "title",
+      "gapText": ""
+    },
+    {
+      "id": "m01",
+      "clips": [
+        {
+          "in": 38,
+          "out": 80,
+          "speed": 1
+        }
+      ]
+    },
+    {
+      "id": "m02",
+      "clips": [
+        {
+          "in": 105,
+          "out": 120,
+          "speed": 1
+        },
+        {
+          "in": 128,
+          "out": 178,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "上传与解包\n实际约 1 分 50 秒"
+    },
+    {
+      "id": "m03",
+      "clips": [
+        {
+          "in": 222,
+          "out": 250,
+          "speed": 1
+        }
+      ]
+    },
+    {
+      "id": "m04",
+      "clips": [
+        {
+          "in": 250,
+          "out": 295,
+          "speed": 1
+        }
+      ]
+    },
+    {
+      "id": "m05",
+      "clips": [
+        {
+          "in": 295,
+          "out": 430,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "2/9 环境保障\n实际约 2 分 15 秒"
+    },
+    {
+      "id": "m06",
+      "clips": [
+        {
+          "in": 430,
+          "out": 725,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "3/9 到 4/9 运行参数\n实际约 4 分 55 秒"
+    },
+    {
+      "id": "m07",
+      "clips": [
+        {
+          "in": 725,
+          "out": 755,
+          "speed": 1
+        }
+      ]
+    },
+    {
+      "id": "m08",
+      "clips": [
+        {
+          "in": 755,
+          "out": 1020,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "7/9 起平台栈\n实际约 4 分 25 秒"
+    },
+    {
+      "id": "m09",
+      "clips": [
+        {
+          "in": 1020,
+          "out": 1495,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "四个镜像并行构建\n实际约 7 分 55 秒"
+    },
+    {
+      "id": "m10",
+      "clips": [
+        {
+          "in": 1495,
+          "out": 1570,
+          "speed": "auto"
+        },
+        {
+          "in": 1570,
+          "out": 1660,
+          "speed": 1
+        },
+        {
+          "in": 1660,
+          "out": 1690,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "沙箱镜像与依赖\n实际约 3 分 15 秒"
+    },
+    {
+      "id": "m11",
+      "clips": [
+        {
+          "in": 1690,
+          "out": 1770,
+          "speed": "auto"
+        }
+      ],
+      "gapText": "8/9 重放与自检\n实际约 1 分 20 秒"
+    },
+    {
+      "id": "m12",
+      "clips": [
+        {
+          "in": 1770,
+          "out": 1804,
+          "speed": 1
+        }
+      ]
+    },
+    {
+      "id": "m13",
+      "card": "outro",
+      "gapText": ""
+    }
+  ],
+  "finalPreset": "fast"
+}

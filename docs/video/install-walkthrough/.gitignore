@@ -1,0 +1,5 @@
+# 成片与中间产物不入库（ADR-0064 / ADR-0073）
+out/
+work/
+audio/*.mp3
+audio/*.txt
