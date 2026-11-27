@@ -1,150 +1,243 @@
 {
   "source": "C:/Users/leerysink/Videos/2026-11-27 16-12-15.mp4",
+  "fps": 30,
   "width": 1920,
   "height": 1080,
-  "fps": 30,
-  "crf": 21,
-  "maxSpeed": 6,
+  "subFont": "Microsoft YaHei",
+  "badgeFont": "Microsoft YaHei",
   "voice": "zh-CN-YunxiNeural",
-  "badgeFont": "微软雅黑",
-  "subFont": "微软雅黑",
+  "rate": "-8%",
+  "maxSpeed": 3,
+  "crf": 21,
+  "finalPreset": "fast",
   "acts": [
     {
       "id": "m00",
-      "card": "title",
-      "gapText": ""
+      "card": "title"
+    },
+    {
+      "id": "c1",
+      "card": "chapter",
+      "chapter": "01",
+      "chapterTitle": "下载安装包"
     },
     {
       "id": "m01",
       "clips": [
         {
           "in": 38,
-          "out": 80,
+          "out": 70,
           "speed": 1
         }
       ]
+    },
+    {
+      "id": "c2",
+      "card": "chapter",
+      "chapter": "02",
+      "chapterTitle": "上传到服务器"
     },
     {
       "id": "m02",
       "clips": [
         {
           "in": 105,
-          "out": 120,
+          "out": 123,
           "speed": 1
         },
         {
-          "in": 128,
-          "out": 178,
-          "speed": "auto"
+          "in": 150,
+          "out": 160,
+          "speed": 1
         }
       ],
-      "gapText": "上传与解包\n实际约 1 分 50 秒"
+      "gapAt": "end",
+      "gapText": "上传完成后解压\n输入 cd build-output\n用 ls 确认 deploy.sh 存在"
+    },
+    {
+      "id": "c3",
+      "card": "chapter",
+      "chapter": "03",
+      "chapterTitle": "执行安装"
     },
     {
       "id": "m03",
       "clips": [
         {
-          "in": 222,
-          "out": 250,
+          "in": 224,
+          "out": 237,
           "speed": 1
         }
-      ]
+      ],
+      "gapAt": "end",
+      "gapText": "执行 bash deploy.sh\n首次安装选择 new\n没有特殊要求，大多数问题直接回车"
     },
     {
       "id": "m04",
       "clips": [
         {
-          "in": 250,
-          "out": 295,
+          "in": 253,
+          "out": 266,
           "speed": 1
         }
-      ]
+      ],
+      "gapAt": "end",
+      "gapText": "第 1 步：新增与部署根\n首次安装输入 new\n部署根选择空间充足的目录"
     },
     {
       "id": "m05",
       "clips": [
         {
           "in": 295,
-          "out": 430,
-          "speed": "auto"
+          "out": 305,
+          "speed": 1
         }
       ],
-      "gapText": "2/9 环境保障\n实际约 2 分 15 秒"
+      "waitAfter": 0,
+      "waitText": "正在安装 Docker\n完成后会自动继续，期间无需输入命令"
     },
     {
       "id": "m06",
       "clips": [
         {
-          "in": 430,
-          "out": 725,
-          "speed": "auto"
+          "in": 431,
+          "out": 440,
+          "speed": 1
+        },
+        {
+          "in": 456,
+          "out": 459,
+          "speed": 1
+        },
+        {
+          "in": 475,
+          "out": 496,
+          "speed": 1
+        },
+        {
+          "in": 527,
+          "out": 534,
+          "speed": 1
+        },
+        {
+          "in": 571,
+          "out": 577,
+          "speed": 1
+        },
+        {
+          "in": 587,
+          "out": 596,
+          "speed": 1
+        },
+        {
+          "in": 622,
+          "out": 625,
+          "speed": 1
+        },
+        {
+          "in": 645,
+          "out": 649,
+          "speed": 1
+        },
+        {
+          "in": 663,
+          "out": 678,
+          "speed": 1
+        },
+        {
+          "in": 699,
+          "out": 703,
+          "speed": 1
         }
       ],
-      "gapText": "3/9 到 4/9 运行参数\n实际约 4 分 55 秒"
+      "gapText": "第 3、4 步：数据卷与运行参数\n历史卷：新机器直接通过\n口令、端口、预览地址：逐项确认\n镜像源默认回车；没有域名先跳过网关"
     },
     {
       "id": "m07",
       "clips": [
         {
           "in": 725,
-          "out": 755,
+          "out": 728,
+          "speed": 1
+        },
+        {
+          "in": 735,
+          "out": 737,
           "speed": 1
         }
-      ]
+      ],
+      "gapAt": "end",
+      "gapText": "第 5、6 步：端口与落盘\n端口被容器占用：可停止容器，不删数据\n端口被宿主进程占用：先记录进程号\n确认无误后，脚本写入配置并铺开文件"
+    },
+    {
+      "id": "c4",
+      "card": "chapter",
+      "chapter": "04",
+      "chapterTitle": "启动与验收"
     },
     {
       "id": "m08",
       "clips": [
         {
-          "in": 755,
+          "in": 756,
+          "out": 768,
+          "speed": 1
+        },
+        {
+          "in": 970,
+          "out": 983,
+          "speed": 1
+        },
+        {
+          "in": 1000,
           "out": 1020,
-          "speed": "auto"
+          "speed": 1
         }
-      ],
-      "gapText": "7/9 起平台栈\n实际约 4 分 25 秒"
+      ]
     },
     {
       "id": "m09",
       "clips": [
         {
           "in": 1020,
-          "out": 1495,
-          "speed": "auto"
+          "out": 1032,
+          "speed": 1
         }
       ],
-      "gapText": "四个镜像并行构建\n实际约 7 分 55 秒"
+      "waitAfter": 0,
+      "waitText": "正在构建镜像\n完成后会自动继续，期间无需输入命令"
     },
     {
       "id": "m10",
       "clips": [
         {
           "in": 1495,
-          "out": 1570,
-          "speed": "auto"
-        },
-        {
-          "in": 1570,
-          "out": 1660,
+          "out": 1507,
           "speed": 1
         },
         {
-          "in": 1660,
-          "out": 1690,
-          "speed": "auto"
+          "in": 1570,
+          "out": 1594,
+          "speed": 1
         }
       ],
-      "gapText": "沙箱镜像与依赖\n实际约 3 分 15 秒"
+      "waitAfter": 0,
+      "waitText": "正在准备沙箱与服务\n完成后会自动继续，期间无需输入命令"
     },
     {
       "id": "m11",
       "clips": [
         {
           "in": 1690,
-          "out": 1770,
-          "speed": "auto"
+          "out": 1703,
+          "speed": 1
+        },
+        {
+          "in": 1745,
+          "out": 1758,
+          "speed": 1
         }
-      ],
-      "gapText": "8/9 重放与自检\n实际约 1 分 20 秒"
+      ]
     },
     {
       "id": "m12",
@@ -158,9 +251,7 @@
     },
     {
       "id": "m13",
-      "card": "outro",
-      "gapText": ""
+      "card": "outro"
     }
-  ],
-  "finalPreset": "fast"
+  ]
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""ZeroCode 首次安装实录装配线。
+"""ZeroCode 首次安装操作版装配线。
 
 narration.md + plan.json → edge-tts 旁白与句级 VTT → 分段变速画面 → ASS 字幕与倍速角标 → 成片。
-口径见 docs/adr/0073：音频是主时间轴，加速上限 6×，缺口用过渡卡填，关键行回原速。
+口径见 docs/adr/0074：音频是主时间轴，等待最高 3×，关键操作回原速，长等待用等待卡。
 
-不直接调插件的 compose：它要求 PATH 上有 ffmpeg/ffprobe，且素材幕用冻帧补时长，
-与 ADR-0073 的「缺口用过渡卡」冲突。这里只复用插件的多音字词典（见 pronounce.mjs）。
+不直接调插件的 compose：它要求 PATH 上有 ffmpeg/ffprobe，且素材幕用冻帧补时长。
+这里只复用插件的多音字词典（见 pronounce.mjs）。
 """
 import json, os, re, subprocess, sys, shutil
 from pathlib import Path
@@ -63,7 +63,7 @@ def mmss(sec):
 def parse_narration():
     acts, cur = {}, None
     for line in (ROOT / "narration.md").read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^## (m[0-9a-z]+) · (.+?)（目标", line)
+        m = re.match(r"^## ([A-Za-z0-9_-]+) · (.+?)（目标", line)
         if m:
             cur = {"id": m.group(1), "title": m.group(2).strip(), "lines": []}
             acts[cur["id"]] = cur
@@ -106,7 +106,8 @@ def do_tts():
         txt = WORK / f"{a['id']}.txt"
         txt.write_text(a["spoken"], encoding="utf-8")
         mp3, vtt = AUDIO / f"{a['id']}.mp3", AUDIO / f"{a['id']}.vtt"
-        run([shutil.which("edge-tts") or "edge-tts", "--voice", data["voice"], "--file", str(txt),
+        run([shutil.which("edge-tts") or "edge-tts", "--voice", data["voice"],
+             f"--rate={PLAN.get('rate', '-8%')}", "--file", str(txt),
              "--write-media", str(mp3), "--write-subtitles", str(vtt)])
         print(f"tts {a['id']} {dur_of(mp3):7.1f}s  {len(a['text'])} 字")
     run(["node", str(ROOT / "pronounce.mjs"), "restore", str(acts_json)])
@@ -118,22 +119,37 @@ def do_tts():
 # ---------------------------------------------------------------- 时长求解
 
 def solve_act(act, T):
-    """按音频时长反推 auto 段倍速：上限 6×，压不满旁白就发过渡卡。"""
+    """按音频时长反推倍速：等待最高 3×，长等待可在指定片段后插入等待卡。"""
     clips = act.get("clips", [])
     if act.get("card"):
-        return [{"kind": "card", "stage": act["card"], "len": T}], 1.0, 0.0
-    fixed = sum((c["out"] - c["in"]) / c["speed"] for c in clips if isinstance(c["speed"], (int, float)))
+        return [{"kind": "card", "stage": act["card"], "len": T,
+                 "chapter": act.get("chapter", ""),
+                 "chapterTitle": act.get("chapterTitle", "")}], 1.0, 0.0
+    fixed = sum((c["out"] - c["in"]) / c["speed"]
+                for c in clips if isinstance(c["speed"], (int, float)))
     auto_src = sum(c["out"] - c["in"] for c in clips if c["speed"] == "auto")
     need = T - fixed
-    f = 1.0 if auto_src <= 0 else (MAXSPEED if need <= 0 else min(MAXSPEED, max(1.0, auto_src / need)))
-    gap = max(0.0, T - fixed - (auto_src / f if auto_src else 0.0))
+    f = 1.0 if auto_src <= 0 else (
+        MAXSPEED if need <= 0 else min(MAXSPEED, max(1.0, auto_src / need))
+    )
     items = []
-    if gap > 0.6:
-        items.append({"kind": "gap", "text": act.get("gapText", ""), "len": gap})
     for c in clips:
         s = c["speed"] if isinstance(c["speed"], (int, float)) else f
-        items.append({"kind": "clip", "in": c["in"], "out": c["out"], "speed": s,
-                      "len": (c["out"] - c["in"]) / s})
+        items.append({"kind": "clip", "in": c["in"], "out": c["out"],
+                      "speed": s, "len": (c["out"] - c["in"]) / s})
+    if "waitAfter" in act:
+        wait_len = max(0.0, T - sum(i["len"] for i in items))
+        if wait_len > 0.05:
+            items.insert(min(act["waitAfter"] + 1, len(items)),
+                         {"kind": "wait", "text": act.get("waitText", "请继续等待"), "len": wait_len})
+        return items, f, wait_len
+    gap = max(0.0, T - fixed - (auto_src / f if auto_src else 0.0))
+    if gap > 0.6:
+        card = {"kind": "gap", "text": act.get("gapText") or "继续下一步", "len": gap}
+        if act.get("gapAt") == "end":
+            items.append(card)
+        else:
+            items.insert(0, card)
     return items, f, gap
 
 
@@ -159,7 +175,17 @@ def card_png(path, heading, lines, revealed, kind="title"):
                 break
             dr.text((200, y), ln, font=body, fill=(158, 174, 194))
             y += 64
-        dr.text((200, H - 120), "ZeroCode · 开源 AI 应用工厂 · 首次安装实录", font=small, fill=(86, 100, 120))
+        dr.text((200, H - 120), "ZeroCode · 开源 AI 应用工厂 · 首次安装操作版", font=small, fill=(86, 100, 120))
+    elif kind == "chapter":
+        dr.rectangle([150, 300, 162, 300 + 40 * min(revealed, 2)], fill=(58, 134, 255))
+        dr.text((200, 286), heading, font=head, fill=(240, 244, 250))
+        y = 424
+        for i, ln in enumerate(lines):
+            if i >= revealed:
+                break
+            dr.text((200, y), ln, font=body, fill=(158, 174, 194))
+            y += 64
+        dr.text((200, H - 120), "ZeroCode · 首次安装操作版", font=small, fill=(86, 100, 120))
     else:
         dr.rectangle([150, 300, 162, 300 + 40 * min(revealed, 4)], fill=(255, 210, 74))
         dr.text((200, 286), heading, font=head, fill=(240, 244, 250))
@@ -187,6 +213,25 @@ def gap_png(path, lines):
         dr.text((200, y), ln, font=head if i == 0 else body,
                 fill=(240, 244, 250) if i == 0 else (255, 210, 74))
         y += 88 if i == 0 else 70
+    bg.save(path)
+
+
+def wait_png(path, lines):
+    from PIL import Image, ImageDraw, ImageFont
+    bg = Image.new("RGB", (W, H))
+    dr = ImageDraw.Draw(bg)
+    for y in range(H):
+        t = y / H
+        dr.line([(0, y), (W, y)], fill=(int(10 + 9 * t), int(14 + 10 * t), int(20 + 15 * t)))
+    dr.rectangle([0, 0, W, 6], fill=(58, 134, 255))
+    small = ImageFont.truetype(FONTS + "msyh.ttc", 30)
+    head = ImageFont.truetype(FONTS + "msyhbd.ttc", 62)
+    body = ImageFont.truetype(FONTS + "msyh.ttc", 38)
+    dr.text((W // 2, 360), "安装进行中", font=small, fill=(104, 158, 255), anchor="mm")
+    dr.text((W // 2, 470), "请勿关闭窗口", font=head, fill=(240, 244, 250), anchor="mm")
+    dr.rectangle([W // 2 - 70, 535, W // 2 + 70, 539], fill=(58, 134, 255))
+    for i, ln in enumerate(lines):
+        dr.text((W // 2, 620 + i * 58), ln, font=body, fill=(158, 174, 194), anchor="mm")
     bg.save(path)
 
 
@@ -303,6 +348,10 @@ def do_render():
         for s, e, body in cues:
             if is_card:
                 continue  # 卡片画面本身带字，不再叠字幕
+            abs_s = r["start"] + s
+            item = next((i for i in r["items"] if i["start"] <= abs_s < i["start"] + i["len"]), None)
+            if item and item["kind"] != "clip":
+                continue
             events.append(f"Dialogue: 0,{ass_time(r['start'] + s)},{ass_time(r['start'] + e)},字幕,,0,0,0,,{esc_ass(body)}\n")
         for it in r["items"]:
             if it["kind"] == "clip" and it["speed"] > 1.05:
@@ -311,7 +360,10 @@ def do_render():
         for i, it in enumerate(r["items"]):
             out = WORK / f"{r['id']}_{i:02d}.mp4"
             if it["kind"] == "card":
-                head = {"title": "ZeroCode 首次安装实录", "outro": "装完了，还差三件事"}[it["stage"]]
+                if it["stage"] == "chapter":
+                    head = f"{it.get('chapter', '')} · {it.get('chapterTitle', '')}"
+                else:
+                    head = {"title": "ZeroCode 首次安装操作版", "outro": "装完了，还差三件事"}[it["stage"]]
                 body = acts[r["id"]]["lines"]
                 for k, (s, e, _b) in enumerate(cues):
                     png = WORK / f"{r['id']}_{i:02d}_{k}.png"
@@ -329,6 +381,11 @@ def do_render():
                         cached(seg, f"still|{png}|{it['len'] - last:.3f}|{FPS}",
                                lambda seg=seg, png=png, d=it["len"] - last: still_to_video(png, d, seg))
                         segs.append(seg)
+            elif it["kind"] == "wait":
+                png = WORK / f"{r['id']}_{i:02d}.png"
+                wait_png(png, it["text"].split("\n"))
+                still_to_video(png, it["len"], out)
+                segs.append(out)
             elif it["kind"] == "gap":
                 png = WORK / f"{r['id']}_{i:02d}.png"
                 gap_png(png, it["text"].split("\n"))
@@ -351,7 +408,7 @@ def burn():
     final = OUT / "zerocode-install-walkthrough.mp4"
     run([FF, "-y", "-hide_banner", "-loglevel", "error", "-i", str(WORK / "film_v.mp4"),
          "-i", str(WORK / "film_a.m4a"), "-vf", "ass=film.ass", "-c:v", "libx264",
-         "-preset", "medium", "-crf", FINAL_CRF, "-r", str(FPS), "-c:a", "copy",
+         "-preset", FINAL_PRESET, "-crf", FINAL_CRF, "-r", str(FPS), "-c:a", "copy",
          "-movflags", "+faststart", str(final)], cwd=str(WORK))
     print("成片", final, mmss(dur_of(final)), f"{os.path.getsize(final) / 1e6:.0f} MB")
 
