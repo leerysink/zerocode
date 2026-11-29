@@ -30,6 +30,13 @@ onMounted(loadMe)
   <a-layout-header class="zc-account-bar">
     <span class="zc-account-name" data-test="account-nickname"><user-outlined /> {{ me?.nickname || '' }}</span>
     <a
+      class="zc-manual-link"
+      data-test="manual-link"
+      href="https://www.leerysink.com/docs/user-manual"
+      target="_blank"
+      rel="noopener noreferrer"
+    >操作手册</a>
+    <a
       class="zc-theme-toggle"
       data-test="theme-toggle"
       :title="`切换到${themeLabel}主题`"
@@ -72,10 +79,12 @@ onMounted(loadMe)
 .zc-logout:hover {
   color: var(--zc-primary);
 }
+.zc-manual-link,
 .zc-theme-toggle {
   flex-shrink: 0;
   color: var(--zc-text-sub);
 }
+.zc-manual-link:hover,
 .zc-theme-toggle:hover {
   color: var(--zc-primary);
 }

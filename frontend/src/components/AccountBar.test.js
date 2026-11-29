@@ -46,6 +46,16 @@ describe('AccountBar 右上角账户区', () => {
     expect(wrapper.find('[data-test="account-nickname"]').text()).toContain('小明')
   })
 
+  it('顶栏提供操作手册外链，在新标签页安全打开', async () => {
+    const wrapper = await mountBar({ id: 1, nickname: '小明' })
+    const link = wrapper.find('[data-test="manual-link"]')
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe('操作手册')
+    expect(link.attributes('href')).toBe('https://www.leerysink.com/docs/user-manual')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+  })
+
   it('点登出：调接口后整页跳登录页（登出后 cookie 已作废，留在原地只会处处 401）', async () => {
     const { assign, restore } = stubLocation()
     try {
