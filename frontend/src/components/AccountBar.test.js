@@ -8,7 +8,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 vi.mock('../api', () => ({
-  authMe: vi.fn(), authLogout: vi.fn(),
+  authMe: vi.fn(), authLogout: vi.fn(), authChangePassword: vi.fn(),
 }))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
@@ -16,7 +16,19 @@ import { authMe, authLogout } from '../api'
 import { CONSOLE_THEME_KEY } from '../utils/theme'
 import AccountBar from './AccountBar.vue'
 
-const stubs = { 'a-layout-header': { name: 'a-layout-header', render() { return h('header', this.$slots.default?.()) } } }
+const stubs = {
+  'a-layout-header': { name: 'a-layout-header', render() { return h('header', this.$slots.default?.()) } },
+  ChangePasswordModal: {
+    name: 'ChangePasswordModal',
+    props: ['open'],
+    render() {
+      return h('div', {
+        'data-test': 'change-password-modal',
+        'data-open': String(this.open),
+      })
+    },
+  },
+}
 
 async function mountBar(meResp) {
   setActivePinia(createPinia())
@@ -54,6 +66,16 @@ describe('AccountBar 右上角账户区', () => {
     expect(link.attributes('href')).toBe('https://www.leerysink.com/docs/user-manual')
     expect(link.attributes('target')).toBe('_blank')
     expect(link.attributes('rel')).toBe('noopener noreferrer')
+  })
+
+  it('顶栏提供修改密码入口，点击打开改密弹窗', async () => {
+    const wrapper = await mountBar({ id: 1, nickname: '小明' })
+    const btn = wrapper.find('[data-test="change-password-btn"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toBe('修改密码')
+    expect(wrapper.find('[data-test="change-password-modal"]').attributes('data-open')).toBe('false')
+    await btn.trigger('click')
+    expect(wrapper.find('[data-test="change-password-modal"]').attributes('data-open')).toBe('true')
   })
 
   it('点登出：调接口后整页跳登录页（登出后 cookie 已作废，留在原地只会处处 401）', async () => {

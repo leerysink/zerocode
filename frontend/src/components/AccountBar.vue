@@ -7,9 +7,11 @@ import { computed, onMounted, ref } from 'vue'
 import { LogoutOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { authLogout, authMe } from '../api'
 import { useThemeStore } from '../stores/theme'
+import ChangePasswordModal from './ChangePasswordModal.vue'
 
 const themeStore = useThemeStore()
 const themeLabel = computed(() => (themeStore.theme === 'dark' ? '浅色' : '深色'))
+const passwordOpen = ref(false)
 
 const me = ref(null)
 async function loadMe() {
@@ -43,8 +45,10 @@ onMounted(loadMe)
       :aria-label="`切换到${themeLabel}主题`"
       @click="themeStore.toggle()"
     >{{ themeLabel }}</a>
+    <a class="zc-password-link" data-test="change-password-btn" @click="passwordOpen = true">修改密码</a>
     <a class="zc-logout" data-test="logout-btn" @click="doLogout"><logout-outlined /> 登出</a>
   </a-layout-header>
+  <change-password-modal v-model:open="passwordOpen" />
 </template>
 
 <style scoped>
@@ -80,12 +84,14 @@ onMounted(loadMe)
   color: var(--zc-primary);
 }
 .zc-manual-link,
-.zc-theme-toggle {
+.zc-theme-toggle,
+.zc-password-link {
   flex-shrink: 0;
   color: var(--zc-text-sub);
 }
 .zc-manual-link:hover,
-.zc-theme-toggle:hover {
+.zc-theme-toggle:hover,
+.zc-password-link:hover {
   color: var(--zc-primary);
 }
 </style>

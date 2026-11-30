@@ -199,6 +199,7 @@ export const authRegister = (data) => http.post('/auth/register', data) // {nick
 export const authLogin = (data) => http.post('/auth/login', data)
 export const authLogout = () => http.post('/auth/logout')
 export const authMe = () => http.get('/auth/me')
+export const authChangePassword = (data) => http.post('/auth/password', data) // {old_password, new_password}
 export const registrationMode = () => http.get('/auth/registration-mode') // {require_invite}：未登录可读（ADR-0069）
 
 // ---- 账号治理台（规格 2026-11-23 / ADR-0067~0070，仅管理员）----

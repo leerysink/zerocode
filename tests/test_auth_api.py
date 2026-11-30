@@ -118,6 +118,63 @@ async def test_登出只作废自己的会话(client):
         assert (await dev_b.get("/api/auth/me")).status_code == 200, "A 登出只该带走 A"
 
 
+async def test_正确原口令可修改密码且当前会话保留(client):
+    r = await client.post("/api/auth/password",
+                          json={"old_password": "owner-pw", "new_password": "new-pw"})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+    assert (await client.get("/api/auth/me")).status_code == 200, "当前会话应继续有效"
+    async with _device(client.app) as fresh:
+        old = await fresh.post("/api/auth/login",
+                               json={"nickname": "owner", "password": "owner-pw"})
+        assert old.status_code == 401, "旧口令必须失效"
+        new = await fresh.post("/api/auth/login",
+                               json={"nickname": "owner", "password": "new-pw"})
+        assert new.status_code == 200
+
+
+async def test_改密后其他设备的旧会话失效(client):
+    async with _device(client.app) as other:
+        assert (await other.post("/api/auth/login",
+                                 json={"nickname": "owner", "password": "owner-pw"})).status_code == 200
+        assert (await other.get("/api/auth/me")).status_code == 200
+        r = await client.post("/api/auth/password",
+                              json={"old_password": "owner-pw", "new_password": "new-pw"})
+        assert r.status_code == 200
+        assert (await other.get("/api/auth/me")).status_code == 401, "其他设备应被踢下线"
+    assert (await client.get("/api/auth/me")).status_code == 200, "发起改密的当前会话应保留"
+
+
+async def test_空新口令被拒且原口令仍可用(client):
+    r = await client.post("/api/auth/password",
+                          json={"old_password": "owner-pw", "new_password": ""})
+    assert r.status_code == 400
+    async with _device(client.app) as fresh:
+        assert (await fresh.post("/api/auth/login",
+                                 json={"nickname": "owner", "password": "owner-pw"})).status_code == 200
+
+
+async def test_原口令错误时不改密也不踢其他会话(client):
+    async with _device(client.app) as other:
+        await other.post("/api/auth/login", json={"nickname": "owner", "password": "owner-pw"})
+        r = await client.post("/api/auth/password",
+                              json={"old_password": "wrong", "new_password": "hacked"})
+        assert r.status_code == 400
+        assert r.json()["detail"] == "原口令不正确"
+        assert (await other.get("/api/auth/me")).status_code == 200, "失败不应波及其他会话"
+    async with _device(client.app) as fresh:
+        assert (await fresh.post("/api/auth/login",
+                                 json={"nickname": "owner", "password": "owner-pw"})).status_code == 200
+        assert (await fresh.post("/api/auth/login",
+                                 json={"nickname": "owner", "password": "hacked"})).status_code == 401
+
+
+async def test_未登录不能修改密码(anon_client):
+    r = await anon_client.post("/api/auth/password",
+                               json={"old_password": "x", "new_password": "y"})
+    assert r.status_code == 401
+
+
 async def test_坐满上限时挤掉最久未活动的(client):
     """上限取自 actor.max_sessions（列默认 10，用例改成 2 好验证）：登录永不失败，代价由最久没动的人承担。"""
     from sqlalchemy import text

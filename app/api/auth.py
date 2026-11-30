@@ -27,6 +27,11 @@ class CredIn(BaseModel):
     invite_code: str | None = None
 
 
+class PasswordIn(BaseModel):
+    old_password: str = ""
+    new_password: str = ""
+
+
 async def _platform_is_empty(s) -> bool:
     return not (await s.execute(text("SELECT EXISTS (SELECT 1 FROM actor)"))).scalar()
 
@@ -136,3 +141,29 @@ async def me(request: Request):
         raise HTTPException(401, "未登录")
     return {"id": actor["id"], "nickname": actor["nickname"],
             "is_founder": actor.get("is_founder", False)}
+
+
+@router.post("/password")
+async def change_password(request: Request, body: PasswordIn):
+    # /api/auth 不走全局 guard，改密端点必须自行验会话
+    sf = request.app.state.session_factory
+    actor = await identity.by_token(sf, request.cookies.get(ACTOR_COOKIE))
+    if actor is None:
+        raise HTTPException(401, "未登录")
+    if not body.new_password:
+        raise HTTPException(400, "请设置新口令")
+    async with sf() as s:
+        hashed = (await s.execute(text(
+            "SELECT password_hash FROM actor WHERE id = :i"),
+            {"i": actor["id"]})).scalar()
+        if not verify_password(body.old_password, hashed):
+            raise HTTPException(400, "原口令不正确")
+        await s.execute(text(
+            "UPDATE actor SET password_hash = :p WHERE id = :i"),
+            {"p": hash_password(body.new_password), "i": actor["id"]})
+        # 改密后旧凭据必须失效，但让发起改密的这台设备继续在线
+        await s.execute(text(
+            "DELETE FROM actor_session WHERE actor_id = :i AND token <> :t"),
+            {"i": actor["id"], "t": actor["token"]})
+        await s.commit()
+    return {"ok": True}
