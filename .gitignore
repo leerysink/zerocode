@@ -24,6 +24,8 @@ apps/
 
 # 平台数据区（技能母本等运行时落盘，本机生成不入库）
 data/
+# 商店运行时包目录（发布/安装生成的包缓存，本机落盘不入库；根锚定避免误伤 app/store/）
+/store/
 
 # 演示部署交付包（build-output.bat 每次整目录重建；内含预置应用源码副本，不入库）
 # 通配后缀是为了盖住打包时的暂存/备份目录 build-output.staging/ 与 build-output.old/；
