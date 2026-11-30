@@ -710,6 +710,12 @@ _UPDATE_DISPOSITIONS = (
     ("UPDATE app_config SET value = '240' WHERE key = 'deploy.health_timeout'",
      "UPDATE app_config SET value = '240' WHERE key = 'deploy.health_timeout' AND value::text = '60'",
      "默认值抬升加值守卫"),
+    # V20261130_01：工具轮数默认 30 → 0（不限），与演示站对齐。WHERE 已自带值守卫（仅当仍是
+    # 旧默认 30 时才改），原句即自限，保留不改写；人工调过的值（演示站现在是 0、他处可能是别的数）
+    # 在重放时一律不命中。
+    ("UPDATE app_config SET value = '0' WHERE key = 'agent.max_tool_rounds' AND value::text = '30'",
+     None,
+     "默认值放宽（WHERE 自限：仅未调过的 30）"),
     # V20260925_01：给存量重名昵称追加 #id 后缀，为紧随其后的 UNIQUE 索引让位。
     # 保留原句：它的 WHERE（id 不属于每个昵称的最小 id）本身就是自限的——跑过一遍后不再
     # 有重名行，第二遍命中 0 行，不依赖 ux_actor_nickname 是否已建。改写它反而可能弄坏去重语义。

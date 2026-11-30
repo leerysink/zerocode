@@ -150,7 +150,14 @@ async def test_engine():
             "('llm.supports_vision', 'false'), "
             "('agent.write_confirm', 'false'), "
             "('agent.ask_timeout_seconds', '0'), "
-            "('agent.max_tool_rounds', '30'), "
+            # 放宽后的平台默认（与 changelog/V20261130_01 同值，对齐演示站）：0/false 都表示
+            # 不限/不拦；清库会带走 owner NULL 的打底行，这六行必须跟着重放。
+            "('agent.max_tool_rounds', '0'), "
+            "('agent.preview_max_restarts', '0'), "
+            "('agent.preview_confirm_running', 'false'), "
+            "('agent.browser_max_per_run', '0'), "
+            "('agent.browser_max_steps_per_run', '0'), "
+            "('agent.web_max_fetches_per_run', '0'), "
             "('agent.history_window', '40'), "
             "('deploy.apps_root', '\"\"'), "
             "('deploy.port_base', '8210'), "

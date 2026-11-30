@@ -327,3 +327,48 @@ async def test_miniprogram_migration_replayable(test_engine):
     async with test_engine.begin() as conn:
         for st in stmts:
             await conn.execute(text(st))
+
+
+# ---------- V20261130_01：平台默认对齐演示站（放宽为 0=不限） ----------
+
+_AGENT_DEFAULTS_KEYS = (
+    "agent.max_tool_rounds", "agent.preview_max_restarts",
+    "agent.preview_confirm_running", "agent.browser_max_per_run",
+    "agent.browser_max_steps_per_run", "agent.web_max_fetches_per_run",
+)
+
+
+async def test_agent_defaults_alignment_seed(test_engine):
+    """新装库六键与演示站同值；旧默认 30 被放宽，值守卫不碰人工调过的库。"""
+    from app.db import split_statements
+    from pathlib import Path
+
+    stmts = split_statements(
+        Path("changelog/V20261130_01_agent_permissive_defaults.sql").read_text(encoding="utf-8"))
+    assert len(stmts) == 2  # 五项种子 + 带值守卫的 UPDATE
+    keys_sql = ", ".join(f"'{k}'" for k in _AGENT_DEFAULTS_KEYS)
+    async with test_engine.begin() as conn:
+        # 回到「V20260917_01 初种之后」的形态：只剩旧默认 30，其余五个键缺失
+        await conn.execute(text(f"DELETE FROM app_config WHERE key IN ({keys_sql})"))
+        await conn.execute(text(
+            "INSERT INTO app_config (key, value) VALUES ('agent.max_tool_rounds', '30')"))
+        for st in stmts:
+            await conn.execute(text(st))
+        rows = dict((await conn.execute(text(
+            f"SELECT key, value FROM app_config WHERE key IN ({keys_sql})"))).fetchall())
+    assert rows["agent.max_tool_rounds"] == 0
+    assert rows["agent.preview_max_restarts"] == 0
+    assert rows["agent.preview_confirm_running"] is False
+    assert rows["agent.browser_max_per_run"] == 0
+    assert rows["agent.browser_max_steps_per_run"] == 0
+    assert rows["agent.web_max_fetches_per_run"] == 0
+
+    # 重放不洗人工值：调成 12 之后再跑一遍，仍保持 12
+    async with test_engine.begin() as conn:
+        await conn.execute(text(
+            "UPDATE app_config SET value = '12' WHERE key = 'agent.max_tool_rounds'"))
+        for st in stmts:
+            await conn.execute(text(st))
+        val = (await conn.execute(text(
+            "SELECT value FROM app_config WHERE key = 'agent.max_tool_rounds'"))).scalar()
+    assert val == 12
