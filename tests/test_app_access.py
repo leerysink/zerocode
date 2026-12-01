@@ -307,6 +307,7 @@ def _workspace_rows(env) -> list[tuple[str, str, dict, int, int]]:
         ("GET", f"/api/fs/tree?{q}", {}, 200, 200),
         ("GET", f"/api/fs/ls?{q}", {}, 200, 200),
         ("GET", f"/api/fs/download?{q}&path=hello.txt", {}, 200, 200),
+        ("GET", f"/api/fs/zip?{q}&path=hello.txt", {}, 200, 200),
         ("GET", f"/api/files/read?{q}&path=hello.txt", {}, 200, 200),
         ("PUT", "/api/files/save",
          {"json": {"workspace_id": wid, "path": "hello.txt", "content": "x"}}, 200, 403),

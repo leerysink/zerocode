@@ -15,6 +15,7 @@ import {
 import { isReadOnlyPath } from '../utils/fileTypes'
 import { useThemeStore } from '../stores/theme'
 import FileIcon from './workbench/FileIcon.vue'
+import WorkbenchDownload from './workbench/WorkbenchDownload.vue'
 import WorkbenchEditor from './workbench/WorkbenchEditor.vue'
 import WorkbenchStatusBar from './workbench/WorkbenchStatusBar.vue'
 
@@ -47,6 +48,11 @@ const theme = computed(() => themeStore.theme)
 
 function toggleTheme() {
   themeStore.toggle()
+}
+
+// 打包下载直链交给浏览器原生下载：attachment 响应不离开本页，关掉浮层后由浏览器接管
+function onDownloadZip(url) {
+  window.location.assign(url)
 }
 
 // 状态栏的保存态与冲突/关闭确认弹框；saving 收口并发保存（一次只发一个写请求）
@@ -628,6 +634,7 @@ watch(() => props.workspaceId, async () => {
           <template #icon><reload-outlined /></template>
           刷新
         </a-button>
+        <WorkbenchDownload :workspace-id="workspaceId" @download="onDownloadZip" />
       </div>
 
       <div class="zc-wb-crumbs">

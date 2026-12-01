@@ -313,3 +313,199 @@ async def test_app_workspace_deploy_denied_read_hidden_tree_ls(client, tmp_path)
     r = await client.get(f"/api/files/read?workspace_id={ws2['id']}&path=deploy/.env")
     assert r.status_code == 404  # 不存在≠被禁，普通工作区走原有语义
 
+
+
+# ---------- 工作区打包下载（workspace zip export，spec 2026-12-01） ----------
+# 勾选若干文件/目录 → GET /api/fs/zip 打包；排除口径跟随文件树可见性（忽略名单 + deploy/）
+
+
+def _zip_names(content: bytes) -> list[str]:
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        return zf.namelist()
+
+
+@pytest.mark.asyncio
+async def test_zip_exports_selected_file_and_dir(client, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("# g", encoding="utf-8")
+    (tmp_path / "nginx.conf").write_text("server{}", encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+
+    r = await client.get("/api/fs/zip", params=[
+        ("workspace_id", ws["id"]), ("path", "docs"), ("path", "nginx.conf")])
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/zip")
+    names = _zip_names(r.content)
+    assert "docs/guide.md" in names
+    assert "nginx.conf" in names
+
+
+@pytest.mark.asyncio
+async def test_zip_excludes_ignored_and_deploy_on_recursion(client, tmp_path):
+    (tmp_path / "app.json").write_text('{"schema": "zc-app/1"}', encoding="utf-8")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x=1", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref", encoding="utf-8")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "x.js").write_text("x", encoding="utf-8")
+    (tmp_path / "backend" / "target" / "classes").mkdir(parents=True)
+    (tmp_path / "backend" / "target" / "classes" / "App.class").write_text("x", encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+
+    # path="" = 整个工作区：递归必须跳过忽略名单与 deploy 保留区
+    r = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": ""})
+
+    assert r.status_code == 200
+    names = _zip_names(r.content)
+    assert "src/main.py" in names and "app.json" in names
+    assert not any(n == "deploy/" or n.startswith("deploy/") for n in names)
+    assert not any(n.startswith(".git/") or n.startswith("node_modules/") for n in names)
+    assert not any(n.startswith("backend/target") for n in names)
+
+
+@pytest.mark.asyncio
+async def test_zip_direct_request_guards(client, tmp_path):
+    (tmp_path / "app.json").write_text('{"schema": "zc-app/1"}', encoding="utf-8")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "x.js").write_text("x", encoding="utf-8")
+    (tmp_path / "backend" / "target").mkdir(parents=True)
+    (tmp_path / "backend" / "target" / "a.class").write_text("x", encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+    wid = ws["id"]
+
+    assert (await client.get(f"/api/fs/zip?workspace_id={wid}&path=deploy")).status_code == 403
+    r = await client.get(f"/api/fs/zip?workspace_id={wid}&path=deploy/.env")
+    assert r.status_code == 403 and "平台" in r.json()["detail"]
+    # 忽略名单路径与树不可见同口径：本项与子路径都 404
+    assert (await client.get(f"/api/fs/zip?workspace_id={wid}&path=node_modules")).status_code == 404
+    assert (await client.get(
+        f"/api/fs/zip?workspace_id={wid}&path=backend/target/a.class")).status_code == 404
+    assert (await client.get(f"/api/fs/zip?workspace_id={wid}&path=../x")).status_code == 400
+    r = await client.get(f"/api/fs/zip?workspace_id={wid}&path=nope.txt")
+    assert r.status_code == 404 and "nope.txt" in r.json()["detail"]
+    # 一个 path 都不给 = 未选择任何项：422（前端 0 项时按钮本就禁用）
+    assert (await client.get(f"/api/fs/zip?workspace_id={wid}")).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_zip_keeps_empty_dir_and_dedupes_nested(client, tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("x", encoding="utf-8")
+    (tmp_path / "empty").mkdir()
+    ws = await _ws(client, tmp_path)
+
+    r = await client.get("/api/fs/zip", params=[
+        ("workspace_id", ws["id"]), ("path", "docs"), ("path", "docs/a.md"), ("path", "empty")])
+
+    assert r.status_code == 200
+    names = _zip_names(r.content)
+    assert names.count("docs/a.md") == 1  # 被祖先覆盖的子路径不重复入包
+    assert "empty/" in names  # 勾到的空目录留目录条目
+
+
+@pytest.mark.asyncio
+async def test_zip_recurses_beyond_tree_depth_cap(client, tmp_path):
+    deep = tmp_path
+    for i in range(10):
+        deep = deep / f"d{i}"
+    deep.mkdir(parents=True)
+    (deep / "leaf.txt").write_text("x", encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+
+    # /fs/tree 深度 8 截断只限制"可选入口"；选中目录的递归不设上限
+    r = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": "d0"})
+
+    assert r.status_code == 200
+    assert "d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/leaf.txt" in _zip_names(r.content)
+
+
+@pytest.mark.asyncio
+async def test_zip_filename_rfc5987_and_sanitized(client, tmp_path):
+    import re
+    from urllib.parse import unquote
+
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    ws = (await client.post("/api/workspaces", json={
+        "name": "点餐/系统", "root_path": str(tmp_path)})).json()
+
+    r = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": "a.txt"})
+
+    cd = r.headers["content-disposition"]
+    assert cd.startswith("attachment") and "filename*=utf-8''" in cd.lower()
+    fname = unquote(cd.lower().split("filename*=utf-8''")[1])
+    assert re.fullmatch(r"点餐_系统-\d{8}-\d{4}\.zip", fname)  # 非法字符 / → _
+
+
+@pytest.mark.asyncio
+async def test_zip_response_skips_gzip(client, tmp_path):
+    (tmp_path / "a.txt").write_text("x" * 5000, encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+
+    r = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": "a.txt"},
+                         headers={"Accept-Encoding": "gzip"})
+
+    assert r.status_code == 200
+    assert r.headers.get("content-encoding") == "identity"  # GZip 中间件直通，不二次压缩
+    _zip_names(r.content)
+
+
+@pytest.mark.asyncio
+async def test_zip_temp_file_cleaned_after_response(client, tmp_path):
+    import glob
+    import os
+    import tempfile
+
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    ws = await _ws(client, tmp_path)
+    pattern = os.path.join(tempfile.gettempdir(), "zc-export-*")
+    before = set(glob.glob(pattern))
+
+    ok = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": "a.txt"})
+    assert ok.status_code == 200
+    assert set(glob.glob(pattern)) == before  # 响应完成后临时包已删
+    assert (await client.get("/api/fs/zip", params={
+        "workspace_id": ws["id"], "path": "nope"})).status_code == 404
+    assert set(glob.glob(pattern)) == before  # 失败路径同样零残留
+
+
+@pytest.mark.asyncio
+async def test_zip_skips_symlinks_escaping_workspace(client, tmp_path):
+    import os
+
+    outside = tmp_path / "outside"
+    ws_root = tmp_path / "ws"
+    outside.mkdir()
+    ws_root.mkdir()
+    (outside / "secret.txt").write_text("s", encoding="utf-8")
+    (ws_root / "ok.txt").write_text("ok", encoding="utf-8")
+    linked = False
+    try:
+        os.symlink(outside / "secret.txt", ws_root / "leak.txt")
+        linked = True
+    except OSError:
+        pass  # Windows 文件符号链接需提权，目录逃逸用 junction 兜底
+    try:
+        os.symlink(outside, ws_root / "leakdir")
+        linked = True
+    except OSError:
+        import subprocess
+        linked = linked or subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(ws_root / "leakdir"), str(outside)],
+            capture_output=True).returncode == 0
+    if not linked:
+        pytest.skip("本机不支持创建符号链接/junction")
+    ws = await _ws(client, ws_root)
+
+    r = await client.get("/api/fs/zip", params={"workspace_id": ws["id"], "path": ""})
+
+    names = _zip_names(r.content)
+    assert "ok.txt" in names
+    assert not any("leak" in n or "secret" in n for n in names)  # 逃出工作区的链接不跟随

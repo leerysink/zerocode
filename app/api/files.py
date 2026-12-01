@@ -1,9 +1,16 @@
+import os
+import re
 import subprocess
 import sys
+import tempfile
+import time
+import zipfile
 from pathlib import Path
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from app.agent.tools import BINARY_EXTS, MAX_READ_BYTES, resolve_in_workspace
 from app.deploy.errors import DeployError
 from app.workspace_ignore import IGNORE_DIRS, IGNORE_PATH_TAILS  # noqa: F401  re-export 给既有调用点
@@ -124,6 +131,117 @@ async def fs_download(request: Request, workspace_id: int, path: str, inline: bo
     if inline:
         return FileResponse(f)
     return FileResponse(f, filename=f.name)
+
+
+def _safe_unlink(path: str | Path) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _zip_filename(name: str | None, workspace_id: int) -> str:
+    """工作区名-YYYYMMDD-HHmm.zip（服务器本地时区）：非法文件名字符换 _，清洗后为空回退 workspace-<id>。"""
+    base = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name or "")).strip().rstrip(" .")
+    return f"{base or f'workspace-{workspace_id}'}-{time.strftime('%Y%m%d-%H%M')}.zip"
+
+
+def _is_link(p: Path) -> bool:
+    """符号链接或 Windows junction（junction 在 pathlib 里不算 is_symlink）。"""
+    return p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+
+
+def _add_tree(root: Path, p: Path, zf: zipfile.ZipFile) -> None:
+    """递归收集一项：排除口径跟随文件树可见性（忽略名单 + deploy 保留区），逐文件复检读禁。"""
+    from app.deploy.guard import is_secret_read
+    parts = p.relative_to(root).parts
+    rel = p.relative_to(root).as_posix()
+    if _is_link(p):
+        # 逃出工作区根的链接不跟随（fail-closed，含 junction）；指回根内的目录链接
+        # 同样跳过——目录递归不跟链接，防环
+        try:
+            p.resolve().relative_to(root)
+        except ValueError:
+            return
+        if p.is_dir():
+            return
+    if p.is_dir():
+        if _is_ignored_dir(parts) or is_secret_read(root, rel):
+            return
+        try:
+            p.resolve().relative_to(root)  # 未识别链接类型的兜底：目录逃逸一律不跟
+        except ValueError:
+            return
+        if rel:  # 工作区根自身不写条目（path="" 合法，表示整包）
+            zf.writestr(rel + "/", b"")
+        for child in sorted(p.iterdir(), key=lambda x: x.name):
+            _add_tree(root, child, zf)
+    else:
+        if not p.is_file():  # 断链、设备文件等读不到内容的条目跳过
+            return
+        if is_secret_read(root, rel):
+            return
+        zf.write(p, arcname=rel)
+
+
+def build_zip(root: Path, rels: list[str], dest: Path) -> None:
+    """把勾选的相对路径递归收集进 dest zip；arcname 恒为工作区相对 posix 路径。
+
+    校验失败抛 HTTPException（400 越界 / 403 deploy 保留区 / 404 不存在或忽略名单），
+    不产出缺文件的残包。path="" 表示整个工作区。
+    """
+    from app.deploy.guard import is_secret_read
+    root_r = root.resolve()
+    items: list[tuple[tuple[str, ...], Path]] = []
+    for rel in rels:
+        if is_secret_read(root_r, rel):
+            raise HTTPException(403, "deploy/ 由平台管理，凭据不可下载")
+        try:
+            p = resolve_in_workspace(root_r, rel)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+        parts = p.relative_to(root_r).parts if p != root_r else ()
+        # 忽略名单路径与树不可见同口径：本项或任一祖先命中即 404
+        if any(_is_ignored_dir(parts[:i]) for i in range(1, len(parts) + 1)):
+            raise HTTPException(404, f"路径不存在: {rel}")
+        if not p.exists():
+            raise HTTPException(404, f"路径不存在: {rel}")
+        items.append((parts, p))
+    # 嵌套压缩：被已保留祖先覆盖的子路径丢弃（与前端 compactSelection 同判，防手拼请求重复条目）
+    items.sort(key=lambda it: len(it[0]))
+    kept: list[tuple[tuple[str, ...], Path]] = []
+    for parts, p in items:
+        if any(parts[:len(k)] == k for k, _ in kept):
+            continue
+        kept.append((parts, p))
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        for _, p in kept:
+            _add_tree(root_r, p, zf)
+
+
+@router.get("/fs/zip")
+async def fs_zip(request: Request, workspace_id: int, path: list[str] = Query(...)):
+    """工作区打包下载（spec 2026-12-01）：勾选文件/目录 → zip。读面判权，被共享者可导出。
+
+    同步 zipfile 写临时文件、线程池执行；identity 头让 GZip 中间件直通（不二次压缩已压缩流）。
+    """
+    root = await _root_of(request, workspace_id)
+    from sqlalchemy import text
+    sf = request.app.state.session_factory
+    async with sf() as s:
+        name = (await s.execute(text(
+            "SELECT name FROM workspace WHERE id=:i"), {"i": workspace_id})).scalar()
+    fd, tmp = tempfile.mkstemp(prefix="zc-export-", suffix=".zip")
+    os.close(fd)
+    try:
+        await run_in_threadpool(build_zip, root, path, Path(tmp))
+    except BaseException:
+        _safe_unlink(tmp)
+        raise
+    return FileResponse(tmp, media_type="application/zip",
+                        filename=_zip_filename(name, workspace_id),
+                        headers={"Content-Encoding": "identity"},
+                        background=BackgroundTask(_safe_unlink, tmp))
 
 
 def open_in_file_manager(target: Path) -> None:

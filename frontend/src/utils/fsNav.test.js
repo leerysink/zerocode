@@ -1,7 +1,7 @@
 // 内置「类桌面」文件管理器的纯逻辑：面包屑、树节点形状、懒加载挂载、大小/时间显示、下载链接。
 // 后端 /api/fs/ls 给的 path 是工作区内相对 posix 路径（根为空串），这里全部按该契约对齐。
 import { describe, it, expect } from 'vitest'
-import { ancestorsOf, attachChildren, buildBreadcrumb, deepestPath, findNode, formatBytes, formatMtime, toTreeNodes, downloadUrl } from './fsNav'
+import { ancestorsOf, attachChildren, buildBreadcrumb, compactSelection, deepestPath, findNode, formatBytes, formatMtime, toTreeNodes, downloadUrl, zipUrl } from './fsNav'
 
 describe('deepestPath', () => {
   it('收起目录后面包屑回到还展开着的最深一层，一个都不剩就是根', () => {
@@ -159,5 +159,37 @@ describe('downloadUrl', () => {
     expect(downloadUrl(7, 'docs/img/a.png', true))
       .toBe('/api/fs/download?workspace_id=7&path=docs%2Fimg%2Fa.png&inline=1')
     expect(downloadUrl(7, 'a.txt', false)).toBe('/api/fs/download?workspace_id=7&path=a.txt')
+  })
+})
+
+describe('compactSelection', () => {
+  it('被已选祖先覆盖的子路径丢弃：勾了 docs 又勾 docs/a.md，只导出 docs', () => {
+    expect(compactSelection(['docs', 'docs/a.md', 'nginx.conf'])).toEqual(['docs', 'nginx.conf'])
+    expect(compactSelection(['frontend', 'frontend/src', 'frontend/src/a.vue', 'backend']))
+      .toEqual(['frontend', 'backend'])
+  })
+
+  it('重复项去重、空串与根不参与；保持首次出现的顺序', () => {
+    expect(compactSelection(['b', 'a', 'b'])).toEqual(['b', 'a'])
+    expect(compactSelection(['', 'a', ''])).toEqual(['a'])
+    expect(compactSelection([])).toEqual([])
+    expect(compactSelection(undefined)).toEqual([])
+  })
+
+  it('前缀相同的兄弟路径互不影响（docs 与 docs2 不是祖先关系）', () => {
+    expect(compactSelection(['docs', 'docs2', 'docs/x'])).toEqual(['docs', 'docs2'])
+  })
+})
+
+describe('zipUrl', () => {
+  it('重复 path 参数按选择顺序拼接，路径做编码', () => {
+    expect(zipUrl(7, ['docs', 'nginx.conf']))
+      .toBe('/api/fs/zip?workspace_id=7&path=docs&path=nginx.conf')
+    expect(zipUrl(7, ['报告.txt', 'docs/a.md']))
+      .toBe('/api/fs/zip?workspace_id=7&path=%E6%8A%A5%E5%91%8A.txt&path=docs%2Fa.md')
+  })
+
+  it('空选择只回工作区参数（UI 侧会禁用按钮，这里不臆造路径）', () => {
+    expect(zipUrl(7, [])).toBe('/api/fs/zip?workspace_id=7')
   })
 })

@@ -120,3 +120,22 @@ export function downloadUrl(workspaceId, path, inline = false) {
   const base = `/api/fs/download?workspace_id=${workspaceId}&path=${encodeURIComponent(path)}`
   return inline ? `${base}&inline=1` : base
 }
+
+// 勾选集压缩：去重 + 被已选祖先覆盖的子路径丢弃（勾 docs 又勾 docs/a.md 只导出 docs）。
+// 后端对同一规则再判一次（防手拼请求重复条目），两边口径必须一致。
+export function compactSelection(paths) {
+  const uniq = []
+  for (const raw of paths || []) {
+    const p = String(raw || '')
+    if (p && !uniq.includes(p)) uniq.push(p)
+  }
+  return uniq.filter((p) => !uniq.some((q) => q !== p && p.startsWith(q + '/')))
+}
+
+// 工作区打包下载直链（spec 2026-12-01）：path 重复参数按选择顺序拼接，由浏览器原生下载。
+export function zipUrl(workspaceId, paths) {
+  const params = new URLSearchParams()
+  params.set('workspace_id', String(workspaceId))
+  for (const p of paths || []) params.append('path', p)
+  return `/api/fs/zip?${params}`
+}
