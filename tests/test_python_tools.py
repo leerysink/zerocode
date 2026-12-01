@@ -474,21 +474,39 @@ async def test_scratch_is_shared_within_a_run(preflight_ok, monkeypatch, tmp_pat
     assert not Path(first).exists()
 
 
+def test_scratch_lives_under_data_dir_same_path_mount(tmp_path, monkeypatch):
+    """部署态 backend 在容器里：scratch 必须落在同路径挂载的 data 区。
+
+    否则宿主 daemon 解析 -v 源时看到的是另一个不存在的路径（被建成 root:root 755 空目录）：
+    沙箱读不到物化的 /scratch/inputs，写 /scratch 也报 PermissionError（uid 1000）。
+    """
+    import os
+
+    from app.agent import python_tools
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    s = Path(python_tools._new_scratch())
+    assert s.parent == tmp_path / "tmp" and s.is_dir()
+    if os.name != "nt":                      # Windows 的 chmod 语义不支持位断言
+        assert (s.stat().st_mode & 0o777) == 0o777
+
+
 def test_sweep_orphan_scratches_only_takes_stale_ours(tmp_path, monkeypatch):
-    """启动清扫只收陈旧的本平台目录：共享 TEMP 下另一个活进程的 scratch 不能被顺手删掉。"""
+    """启动清扫只收陈旧的本平台目录：同一目录下另一个活进程的 scratch 不能被顺手删掉。"""
     import os
     import time
     from app.agent import python_tools
 
-    old = tmp_path / "zc-pysandbox-old"
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    base = tmp_path / "tmp"
+    base.mkdir()
+    old = base / "zc-pysandbox-old"
     old.mkdir()
-    fresh = tmp_path / "zc-pysandbox-fresh"
+    fresh = base / "zc-pysandbox-fresh"
     fresh.mkdir()
-    other = tmp_path / "not-ours"
+    other = base / "not-ours"
     other.mkdir()
     stale = time.time() - python_tools.ORPHAN_MIN_AGE_SECONDS - 60
     os.utime(old, (stale, stale))
-    monkeypatch.setattr(python_tools.tempfile, "gettempdir", lambda: str(tmp_path))
     python_tools.sweep_orphan_scratches()
     assert not old.exists()
     assert fresh.is_dir()

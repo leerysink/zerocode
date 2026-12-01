@@ -9,8 +9,8 @@
 模型据 output 里的 traceback 去修）；只有平台侧故障（docker 不可用/超时/取消）才是 ok=False。
 output 是 stdout+stderr 合流尾部——engine.docker 接缝所限（stderr=STDOUT），不另起执行客户端。
 
-产物：脚本写 /scratch（绑挂宿主临时目录），跑完扫目录回 artifacts（文本 under cap 回全文，
-二进制/超限只回元数据），宿主临时目录随即清理。文本产物由模型经 write_file 落盘（围栏原样成立）；
+产物：脚本写 /scratch（绑挂 data/tmp 下的宿主目录，同路径挂载保证容器化部署可见），跑完扫目录回 artifacts（文本 under cap 回全文，
+二进制/超限只回元数据），宿主目录随 run 收口清理。文本产物由模型经 write_file 落盘（围栏原样成立）；
 二进制产物导入不在本票（write_file 是 UTF-8 文本通道，spec §6）。
 """
 from __future__ import annotations
@@ -65,8 +65,23 @@ def _scan_artifacts(scratch: str) -> list[dict]:
     return arts
 
 
+def _scratch_base() -> Path:
+    """scratch 的运行期根：必须是**同路径挂载**的 data 区（compose: {dr}/data:{dr}/data）。
+
+    不能用 tempfile.gettempdir()：部署态 backend 在容器里，/tmp 只存在于容器文件系统，
+    而 `docker run -v <scratch>:/scratch` 的源路径由**宿主 daemon** 解析——宿主会把它建成
+    root:root 0755 的空目录。于是沙箱既读不到物化进 inputs 的文件（写在容器内另一份 /tmp），
+    也写不了 /scratch（uid 1000 对 root 目录 PermissionError）。宿主直跑的开发模式两者同机，
+    这个错位不暴露，只在容器化部署上现形。
+    """
+    from app.config import data_dir
+    return data_dir() / "tmp"
+
+
 def _new_scratch() -> str:
-    scratch = tempfile.mkdtemp(prefix="zc-pysandbox-")
+    base = _scratch_base()
+    base.mkdir(parents=True, exist_ok=True)
+    scratch = tempfile.mkdtemp(prefix="zc-pysandbox-", dir=str(base))
     os.chmod(scratch, 0o777)   # 容器以非 root（1000）跑，scratch 须任意 uid 可写
     return scratch
 
@@ -111,11 +126,13 @@ def _scratch_bytes(scratch: str) -> int:
 def sweep_orphan_scratches() -> None:
     """进程启动时清扫崩溃/kill -9 留下的产物目录。
 
-    只收**陈旧**的：TEMP 是全机共享的，另一个活着的后端进程可能正持有同名前缀的目录，
-    按前缀一律删会顺手删掉别人正在用的 scratch。
+    只收**陈旧**的：同目录下另一个活着的后端进程可能正持有同名前缀的目录，
+    按前缀一律删会顺手删掉别人正在用的 scratch。扫描根与 _new_scratch 同源（data/tmp）。
     """
     cutoff = time.time() - ORPHAN_MIN_AGE_SECONDS
-    root = Path(tempfile.gettempdir())
+    root = _scratch_base()
+    if not root.is_dir():
+        return
     for p in root.glob("zc-pysandbox-*"):
         try:
             if p.is_dir() and p.stat().st_mtime < cutoff:

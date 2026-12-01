@@ -49,6 +49,11 @@
 ## 后果
 
 - 模型可见出口只有引用与文件名，不出现数据区宿主路径；物化留审计日志（不记内容）。
+- **scratch 必须住同路径挂载的 data 区（`data/tmp`），不能用 `tempfile.gettempdir()`**：
+  部署态 backend 在容器里，`docker run -v <scratch>:/scratch` 的源路径由宿主 daemon 解析；
+  容器内 `/tmp` 宿主不可见，会被建成 root:root 0755 空目录——沙箱读不到物化的 inputs、
+  写 /scratch 报 PermissionError。宿主直跑的开发模式掩盖这个错位，只在容器化部署现形
+  （2026-12-01 演示站实测：inputs 物化"消失" + /scratch PermissionError，同一根因）。
 - 截图配额淘汰（单会话 20 张/50MB）与附件清理决定引用寿命；长链路应在生成文档那次 run 一次性带全 inputs。
 - 打包/部署零变化：不新增镜像、容器、宿主前置。
 - 术语入 CONTEXT.md：数据件/数据引用/输入件；不裸写「句柄」「产物」「现场产物」。
