@@ -129,3 +129,19 @@ def test_frontend_tool_name_lists_match_registry_groups():
     assert _js_list("WEB_SESSION_TOOL_NAMES") == list(registry.names("web_session"))
     assert _js_list("WEB_FETCH_TOOL_NAMES") == list(registry.names("web"))
     assert _js_list("PYTHON_TOOL_NAMES") == list(registry.names("python"))
+
+
+def test_sandbox_inputs_schema_limits_and_prompt():
+    """US-22/24/26：inputs 上限进 schema；提示词教模型引用来源与物化落点；分组配置零漂移。"""
+    from app.agent import python_tools, registry
+
+    for name in ("run_python", "run_shell"):
+        spec = registry.spec_of(name)
+        props = spec.schema["function"]["parameters"]["properties"]
+        assert props["inputs"]["maxItems"] == 10
+        assert props["inputs"]["items"]["properties"]["path"]["maxLength"] == 256
+        assert spec.scope == registry.SCOPE_ALWAYS and spec.confirm == registry.CONFIRM_WRITE
+        assert spec.pass_confirmed is True
+    prompt = python_tools.build_python_prompt()
+    assert "inputs" in prompt and "/scratch/inputs/" in prompt
+    assert "shot:" in prompt and "upload:" in prompt

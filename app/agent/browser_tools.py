@@ -272,6 +272,7 @@ async def _inspect(ctx, args: dict) -> dict:
             png = base64.b64decode(str(data["screenshot_b64"]), validate=True)
             saved = shots.save(ctx.session_id, png)
             shot_info = {"url": f"/api/browser/shots/{ctx.session_id}/{saved['filename']}",
+                         "ref": f"shot:{saved['filename']}",
                          "width": saved["width"], "height": saved["height"],
                          "bytes": saved["bytes"]}
         except (ValueError, OSError) as e:

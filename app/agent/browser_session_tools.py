@@ -745,6 +745,7 @@ async def _capture_shot(ctx, sid: str) -> dict | None:
         logger.warning("步骤现场截图落盘失败 chat_session=%s: %s", ctx.session_id, e)
         return None
     return {"url": f"/api/browser/shots/{ctx.session_id}/{saved['filename']}",
+            "ref": f"shot:{saved['filename']}",
             "width": saved["width"], "height": saved["height"], "bytes": saved["bytes"]}
 
 

@@ -703,10 +703,14 @@ describe('run_python 在消息流里的渲染', () => {
         }],
       },
     }]
-    applyEvent(s, { type: 'confirm_request', tool: 'run_python', args: { code: 'print(1+1)' } })
+    applyEvent(s, { type: 'confirm_request', tool: 'run_python',
+      args: { code: 'print(1+1)', inputs: [{ ref: 'upload:12', path: '图.png' }] } })
     const w = mountMessages(s.messages)
     expect(w.text()).toContain('执行确认')
     expect(w.find('.zc-confirm-args').text()).toContain('print(1+1)')
+    // 规格 2026-12-01 US-25：确认卡也要看得到输入件（引用/目标名，非宿主路径）
+    expect(w.find('.zc-confirm-args').text()).toContain('upload:12')
+    expect(w.find('.zc-confirm-args').text()).toContain('图.png')
   })
 })
 

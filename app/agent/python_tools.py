@@ -46,7 +46,10 @@ def _scan_artifacts(scratch: str) -> list[dict]:
     for p in sorted(root.rglob("*")):
         if not p.is_file():
             continue
-        entry = {"name": p.relative_to(root).as_posix(), "bytes": p.stat().st_size}
+        rel = p.relative_to(root)
+        if rel.parts[0] == "inputs":
+            continue                      # 输入件是喂进去的数据，不是本次产物
+        entry = {"name": rel.as_posix(), "bytes": p.stat().st_size}
         if entry["bytes"] <= ARTIFACT_BYTES_CAP:
             try:
                 text = p.read_text(encoding="utf-8")
@@ -172,18 +175,83 @@ def _pypi_env() -> list[str]:
     return ["-e", f"PIP_INDEX_URL={mirror}"] if mirror else []
 
 
-async def _run_sandbox(ctx, cmd: list[str], extra_mount: list[str]) -> dict:
+def _input_target(target: str) -> str:
+    """输入件目标路径净化：只允许 scratch/inputs 之下的相对路径（规格 US-10）。"""
+    from app.agent import registry
+    from app.agent.tools import ToolError
+
+    if not isinstance(target, str) or not target.strip():
+        raise ToolError("inputs 的 path 必须是非空字符串")
+    if len(target) > registry.INPUTS_PATH_MAX_CHARS:
+        raise ToolError(f"inputs 的 path 超过 {registry.INPUTS_PATH_MAX_CHARS} 字符上限")
+    t = target.replace("\\", "/")
+    if t.startswith("/") or (len(t) > 1 and t[1] == ":"):
+        raise ToolError("inputs 的 path 不接受绝对路径")
+    parts = t.split("/")
+    if any(p in ("", "..") for p in parts):
+        raise ToolError("inputs 的 path 不接受空段或 .. 穿越")
+    return "/".join(parts)
+
+
+async def _prepare_inputs(ctx, args: dict) -> list:
+    """解析 inputs 为 (相对目标, 字节) 列表；引用问题在此转 ToolError（模型可修）。
+
+    解析与鉴权在 artifact_service 单点；这里只做形状校验与目标路径净化。
+    """
+    from app.agent import registry
+    from app.agent.tools import ToolError
+    from app.services import artifact_service
+
+    raw = args.get("inputs")
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw or len(raw) > registry.INPUTS_MAX_ITEMS:
+        raise ToolError(f"inputs 必须是 1..{registry.INPUTS_MAX_ITEMS} 条的数组")
+    out, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("ref"), str):
+            raise ToolError("inputs 每条必须是 {ref, path?}，ref 为数据引用字符串")
+        if set(item) - {"ref", "path"}:
+            raise ToolError("inputs 只收 ref 与 path，不收内联字节/内容直传")
+        try:
+            resolved = await artifact_service.resolve(ctx, item["ref"])
+        except artifact_service.ArtifactError as e:
+            raise ToolError(str(e))
+        rel = _input_target(item["path"] if "path" in item else resolved["name"])
+        if rel in seen:
+            raise ToolError(f"inputs 目标重复：{rel}")
+        seen.add(rel)
+        out.append((rel, resolved["data"]))
+    if out:
+        logger.info("沙箱输入件物化 session=%s count=%d bytes=%d",
+                    ctx.session_id, len(out), sum(len(d) for _, d in out))
+    return out
+
+
+async def _run_sandbox(ctx, cmd: list[str], extra_mount: list[str], inputs=()) -> dict:
     """跑一次沙箱容器并收口成工具结果。
 
     ok=True 表示沙箱执行了（exit_code 反映脚本/命令结果，非零退出是正常结果）；
     只有平台侧故障（docker 不可用/超时/取消）才是 ok=False。
+    inputs 为已解析的 (相对目标, 字节) 列表，必须在 docker run 之前落进 scratch。
     """
     from app.agent.db_tools import _safe_error
     from app.deploy import engine
 
     scratch = _run_scratch(ctx)
+    if inputs:
+        from app.agent.tools import ToolError
+
+        total = _scratch_bytes(scratch) + sum(len(d) for _, d in inputs)
+        if total > SCRATCH_BYTES_CAP:
+            raise ToolError(f"输入件总量超出 scratch 配额（{total} B > {SCRATCH_BYTES_CAP} B），"
+                            "请减少输入件")
     try:
         await engine.preflight_docker()
+        for rel, data in inputs:
+            p = Path(scratch) / "inputs" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
         t0 = time.monotonic()
         exit_code, log = await engine.docker(
             *_sandbox_argv(ctx, scratch, extra_mount, cmd), timeout=RUN_TIMEOUT)
@@ -221,7 +289,7 @@ async def run_shell_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:
     command = args.get("command")
     if not (isinstance(command, str) and command.strip()):
         return {"ok": False, "error": "command 必填：要执行的命令行（经 sh -c，支持管道与重定向）"}
-    return await _run_sandbox(ctx, ["sh", "-c", command], [])
+    return await _run_sandbox(ctx, ["sh", "-c", command], [], await _prepare_inputs(ctx, args))
 
 
 async def run_python_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:
@@ -273,7 +341,7 @@ async def run_python_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:
     else:
         return {"ok": False,
                 "error": "code 必填：要执行的 Python 源码字符串（或给 skill_dir+script 跑技能脚本）"}
-    result = await _run_sandbox(ctx, cmd, extra_mount)
+    result = await _run_sandbox(ctx, cmd, extra_mount, await _prepare_inputs(ctx, args))
     if script_rel is not None and result["ok"]:
         result["script"] = script_rel
     return result
@@ -339,6 +407,11 @@ def build_python_prompt() -> str:
         "  path 填工作区目标路径；它只认本次 run 的产物，且落盘后不可回滚（要撤销用 delete_file）。",
         "- 容器**仅公网**出口、无数据库凭据：私网/本机/宿主端口/容器别名在网络层被拒（raw socket 也不行），",
         "  所以别在脚本里连库或访问平台服务；读写数据库走 db_query/db_write。",
+        "- inputs（可选，≤10 条）：把本会话已有数据喂进沙箱。ref 填截图结果里的 shot:<文件名>",
+        "  或附件标注里的 upload:<附件ID>；path 可选，是 /scratch/inputs/ 下的相对目标名。",
+        "  平台在容器启动前物化，脚本按 /scratch/inputs/<path> 读；只认本会话引用，",
+        "  不收宿主路径/URL/内联字节。例：docx 嵌页面截图——preview_page 得 shot 引用 →",
+        "  run_python(inputs=[{ref: ...}]) 里 add_picture('/scratch/inputs/<名>') → 产物经 import_artifact 落盘。",
         "- 预装库不够用时可 pip install --target /scratch/pylibs <包>，再 sys.path.insert(0, '/scratch/pylibs')；",
         "  装的包只活本次 run，下次调用要重装，所以优先用预装库、别反复装。",
         "- 改完跑一次即可，不反复跑；脚本异常看 output 里的 traceback 自己修。",

@@ -383,7 +383,9 @@ class AgentRunner:
             return text_val
         if not inline:
             names = [a["filename"] for a in meta_atts]
-            note = f"[图片 ×{len(names)}：{', '.join(names)}（较早的图片已省略）]"
+            refs = "，".join(f"upload:{a['id']}" for a in meta_atts)
+            note = (f"[图片 ×{len(names)}：{', '.join(names)}（较早的图片已省略）]"
+                    f"；数据引用（可作 inputs）：{refs}")
             return f"{text_val}\n\n{note}" if text_val else note
         by_id = {a["id"]: a for a in file_atts}
         usable = [by_id[a["id"]] for a in meta_atts if by_id.get(a["id"], {}).get("data_url")]
@@ -393,6 +395,10 @@ class AgentRunner:
             head = (head + "\n" if head else "") + "[图片缺失：" + "，".join(missing) + "]"
         parts = [{"type": "text", "text": head or "[图片]"}]
         parts.extend({"type": "image_url", "image_url": {"url": a["data_url"]}} for a in usable)
+        if usable:
+            refs = "，".join(f"upload:{a['id']}（{a['filename']}）" for a in usable)
+            parts.append({"type": "text",
+                          "text": f"[附件数据引用（可作 run_python/run_shell 的 inputs）：{refs}]"})
         return parts
 
     async def _llm_for(self, cfg):

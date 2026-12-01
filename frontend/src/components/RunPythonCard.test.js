@@ -32,6 +32,34 @@ describe('RunPythonCard 技能脚本回执', () => {
   })
 })
 
+describe('RunPythonCard 输入件展示（规格 2026-12-01 US-25）', () => {
+  function mountWithInputs(result, inputs) {
+    return mount(RunPythonCard, {
+      props: { msg: { name: 'run_python', args: { code: 'print(1)', inputs }, result } },
+    })
+  }
+
+  it('带 inputs → 展示输入件名（path 优先，缺省用引用），不出现宿主路径', () => {
+    const w = mountWithInputs({ ok: true, exit_code: 0, output: '', artifacts: [] },
+      [{ ref: 'shot:20261201-1.png', path: '封面.png' }, { ref: 'upload:12' }])
+    const line = w.find('[data-test="python-inputs"]')
+    expect(line.exists()).toBe(true)
+    expect(line.text()).toContain('封面.png')
+    expect(line.text()).toContain('upload:12')
+    expect(line.text()).not.toContain('data/')
+  })
+
+  it('待答/执行中（无 result）也展示输入件名', () => {
+    const w = mountWithInputs(null, [{ ref: 'shot:a.png' }])
+    expect(w.find('[data-test="python-inputs"]').text()).toContain('shot:a.png')
+  })
+
+  it('无 inputs → 不渲染输入件行（回归）', () => {
+    const w = mountWithInputs({ ok: true, exit_code: 0, output: '', artifacts: [] }, undefined)
+    expect(w.find('[data-test="python-inputs"]').exists()).toBe(false)
+  })
+})
+
 describe('RunPythonCard 沙箱命令面（ADR-0066）', () => {
   function mountShell(result, args) {
     return mount(RunPythonCard, { props: { msg: { name: 'run_shell', args, result } } })

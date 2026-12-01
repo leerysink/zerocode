@@ -2080,6 +2080,7 @@ async def test_failed_assertion_attaches_a_scene_shot(monkeypatch, tmp_path):
     assert out["screenshot"]["url"].startswith("/api/browser/shots/7/")
     assert out["screenshot"]["width"] == 1280 and out["screenshot"]["bytes"] == len(_png())
     assert (tmp_path / "browser_shots" / "7" / out["screenshot"]["url"].rsplit("/", 1)[1]).is_file()
+    assert out["screenshot"]["ref"] == "shot:" + out["screenshot"]["url"].rsplit("/", 1)[1]
     assert seen == ["abc"]
 
 
@@ -2106,6 +2107,7 @@ async def test_explicit_screenshot_attaches_even_without_an_assertion(monkeypatc
     out = await bst.run_browser_session_tool(
         ctx, "browser_step", {"action": "click", "target": "e1", "screenshot": True})
     assert "passed" not in out and out["screenshot"]["height"] == 800
+    assert out["screenshot"]["ref"] == "shot:" + out["screenshot"]["url"].rsplit("/", 1)[1]
     assert seen == ["abc"]
 
 

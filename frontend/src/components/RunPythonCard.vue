@@ -42,6 +42,13 @@ const metaLine = computed(() => {
 })
 const output = computed(() => (ok.value && typeof result.value?.output === 'string' ? result.value.output : ''))
 const artifacts = computed(() => (ok.value && Array.isArray(result.value?.artifacts) ? result.value.artifacts : []))
+// 输入件只展示名字（path 优先、缺省用不透明引用），不展示宿主路径（规格 2026-12-01 US-25/20）
+const inputNames = computed(() => {
+  const inputs = props.msg.args?.inputs
+  if (!Array.isArray(inputs)) return []
+  return inputs.map((i) => (typeof i?.path === 'string' && i.path ? i.path : i?.ref || ''))
+    .filter(Boolean)
+})
 const loadingLine = computed(() => props.progress?.line
   || (isShell.value ? '正在执行命令…' : '正在执行 Python 脚本…'))
 </script>
@@ -54,6 +61,10 @@ const loadingLine = computed(() => props.progress?.line
     </div>
 
     <div v-if="commandLine" class="zc-page-command" data-test="shell-command">{{ commandLine }}</div>
+
+    <div v-if="inputNames.length" class="zc-page-meta" data-test="python-inputs">
+      输入件：{{ inputNames.join('、') }}
+    </div>
 
     <div v-if="!result" class="zc-page-loading">{{ loadingLine }}</div>
     <template v-else>

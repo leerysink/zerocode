@@ -1170,7 +1170,8 @@ async def test_no_command_execution_tool_exists(tmp_path):
 
     语义是「白名单」：除两个沙箱工具外任何 schema 都不得出现 command/cmd/argv/shell/script 参数。
     三个执行类工具各自锁死——run_check 只能选写死的 preset；run_python 收 code（自由代码）或
-    skill_dir/script/argv（技能脚本，ADR-0060）；run_shell 收 command（任意命令行，ADR-0066）。
+    skill_dir/script/argv（技能脚本，ADR-0060），inputs 只收本会话数据引用（规格 2026-12-01）；
+    run_shell 收 command（任意命令行，ADR-0066）。
     沙箱工具接任意输入是**刻意**的：触达面由容器围栏锁死（工作区只读、deploy 遮蔽、无凭据、
     无 docker.sock、写只进 scratch），命令白名单在图灵完备的沙箱里可被 subprocess 绕过，属假围栏。
     """
@@ -1187,12 +1188,12 @@ async def test_no_command_execution_tool_exists(tmp_path):
     for spec in registry.SPECS:
         props = spec.schema["function"]["parameters"].get("properties", {})
         if spec.name == "run_python":
-            assert set(props) == {"code", "skill_dir", "script", "argv"}, \
-                "run_python 是 sanctioned 沙箱：code 或技能脚本 skill_dir/script/argv（ADR-0060）"
+            assert set(props) == {"code", "skill_dir", "script", "argv", "inputs"}, \
+                "run_python 是 sanctioned 沙箱：code 或技能脚本 skill_dir/script/argv（ADR-0060）+ 输入件 inputs"
             continue
         if spec.name == "run_shell":
-            assert set(props) == {"command"}, \
-                "run_shell 是 sanctioned 沙箱命令面：任意命令行，围栏在容器不在命令名（ADR-0066）"
+            assert set(props) == {"command", "inputs"}, \
+                "run_shell 是 sanctioned 沙箱命令面：任意命令行 + 输入件 inputs，围栏在容器不在命令名（ADR-0066）"
             continue
         assert not (set(props) & {"command", "cmd", "argv", "shell", "script"}), spec.name
     check = registry.spec_of("run_check").schema["function"]["parameters"]

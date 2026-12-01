@@ -56,6 +56,9 @@ class ToolSpec:
     pass_name: bool = False
     pass_confirmed: bool = False
     result_policy: ResultPolicy = DEFAULT_POLICY
+    # 数据件类型声明（规格 2026-12-01 US-28）：吃哪些引用类型、产哪些；空=未声明
+    input_artifacts: tuple[str, ...] = ()
+    output_artifacts: tuple[str, ...] = ()
 
 
 def _fn(name: str, description: str, properties: dict | None = None,
@@ -297,6 +300,18 @@ _WEB_STEP = _fn(
     ["action", "target"])
 _WEB_CLOSE = _fn("web_close", "关闭当前公网浏览器会话，返回本次走查的收口报告")
 
+INPUTS_MAX_ITEMS = 10
+INPUTS_PATH_MAX_CHARS = 256
+
+_INPUTS_SCHEMA = {"type": "array", "maxItems": INPUTS_MAX_ITEMS,
+                  "items": {"type": "object",
+                            "properties": {"ref": {"type": "string"},
+                                           "path": {"type": "string",
+                                                    "maxLength": INPUTS_PATH_MAX_CHARS}},
+                            "required": ["ref"]},
+                  "description": "输入件（≤10 条）：本会话数据引用（截图 shot:/附件 upload:），"
+                                 "平台在容器启动前物化到 /scratch/inputs/；path 为可选相对目标名"}
+
 _RUN_PYTHON = _fn(
     "run_python",
     "在隔离一次性容器里执行 Python 脚本（工作区只读、写只进 scratch、离线无网络、无库凭据）；"
@@ -309,7 +324,8 @@ _RUN_PYTHON = _fn(
      "script": {"type": "string",
                 "description": "技能目录内相对路径的 .py 脚本（如 scripts/run.py），与 skill_dir 成对"},
      "argv": {"type": "array", "items": {"type": "string"},
-              "description": "传给脚本的命令行参数（≤32 个、单个 ≤2000 字符），可选"}},
+              "description": "传给脚本的命令行参数（≤32 个、单个 ≤2000 字符），可选"},
+     "inputs": _INPUTS_SCHEMA},
     [])
 
 _RUN_SHELL = _fn(
@@ -318,7 +334,8 @@ _RUN_SHELL = _fn(
     "离线无网络、无库凭据）；经 sh -c 跑，管道与重定向可用。可用命令以镜像内已装的为限，"
     "运行期不支持 apt（系统包由平台预装）。回退出码与输出，文本产物经 write_file 落盘",
     {"command": {"type": "string",
-                 "description": "要执行的命令行（经 sh -c，支持管道与重定向）"}},
+                 "description": "要执行的命令行（经 sh -c，支持管道与重定向）"},
+     "inputs": _INPUTS_SCHEMA},
     ["command"])
 
 _IMPORT_ARTIFACT = _fn(
@@ -353,7 +370,8 @@ SPECS: tuple[ToolSpec, ...] = (
     # 沙箱产物导入（ADR-0066 决策 7）：写语义，与 write_file 同列同档，套同一套落盘围栏。
     ToolSpec("import_artifact", _IMPORT_ARTIFACT, "fs", scope=SCOPE_ALWAYS, confirm=CONFIRM_WRITE,
              handler_ref=("app.agent.python_tools", "import_artifact_tool"),
-             pass_confirmed=True, result_policy=CHECK_POLICY),
+             pass_confirmed=True, result_policy=CHECK_POLICY,
+             input_artifacts=("artifact",)),
     ToolSpec("ask_user", _ASK_USER, "chat"),
     ToolSpec("todo_write", _TODO_WRITE, "chat",
              handler_ref=("app.agent.tools", "_handle_todo_write"), result_policy=SMALL_POLICY),
@@ -384,12 +402,14 @@ SPECS: tuple[ToolSpec, ...] = (
     # 确认沿 write_file 档；不收录子 run 只读白名单（执行能力，非只读语义）。
     ToolSpec("run_python", _RUN_PYTHON, "python", scope=SCOPE_ALWAYS, confirm=CONFIRM_WRITE,
              handler_ref=("app.agent.python_tools", "run_python_tool"),
-             pass_confirmed=True, result_policy=CHECK_POLICY),
+             pass_confirmed=True, result_policy=CHECK_POLICY,
+             input_artifacts=("shot", "upload"), output_artifacts=("artifact",)),
     # 沙箱命令面（ADR-0066）：与 run_python 同镜像同围栏，接任意命令行。组 id 沿用 python
     # 不改名——改组 id 会牵动前端分组与 llm 名单的同名同序钉法。
     ToolSpec("run_shell", _RUN_SHELL, "python", scope=SCOPE_ALWAYS, confirm=CONFIRM_WRITE,
              handler_ref=("app.agent.python_tools", "run_shell_tool"),
-             pass_confirmed=True, result_policy=CHECK_POLICY),
+             pass_confirmed=True, result_policy=CHECK_POLICY,
+             input_artifacts=("shot", "upload"), output_artifacts=("artifact",)),
     ToolSpec("clarify_done", _CLARIFY_DONE, "clarify", scope=SCOPE_CLARIFY),
     ToolSpec("preview_status", _PREVIEW_STATUS, "preview", scope=SCOPE_APP,
              handler_ref=("app.agent.preview_tools", "run_preview_tool"),

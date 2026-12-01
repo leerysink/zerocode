@@ -100,6 +100,21 @@ async def test_inline_budget_drops_oldest_history_keeps_current(
     assert "较早的图片已省略" in user_msgs[-2]["content"]
 
 
+async def test_inline_attachments_carry_data_refs(test_engine, tmp_path, monkeypatch):
+    """US-03：模型侧表示带 upload:<id> 引用；图片 part 顺序不变、不泄露宿主路径。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    a = await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    b = await att.create_attachment(sf, 7, sid, "b.png", PNG, "image/png")
+    msgs = await _run(sf, sid, "看图", [a["id"], b["id"]])
+    parts = _last_user(msgs)["content"]
+    assert len([p for p in parts if p["type"] == "image_url"]) == 2
+    text = " ".join(p["text"] for p in parts if p["type"] == "text")
+    assert f"upload:{a['id']}" in text and f"upload:{b['id']}" in text
+    assert str(tmp_path) not in text
+
+
 async def test_missing_file_degrades_to_placeholder(test_engine, tmp_path, monkeypatch):
     monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
     sf = make_session_factory(test_engine)
@@ -142,7 +157,7 @@ async def test_missing_file_does_not_consume_inline_budget(
     # 若把缺失的 lost 也算进去（120 > 100），旧消息会被整条降级成占位。
     assert runner._inline_used == 2 * len(small)
     assert isinstance(user_msgs[0]["content"], list)
-    assert [p["type"] for p in user_msgs[0]["content"]] == ["text", "image_url"]
+    assert [p["type"] for p in user_msgs[0]["content"]] == ["text", "image_url", "text"]
     assert user_msgs[0]["content"][0]["text"].endswith("[图片缺失：lost.png]")
     assert isinstance(user_msgs[1]["content"], list)
 
@@ -197,8 +212,8 @@ async def test_compaction_releases_older_images(test_engine, tmp_path, monkeypat
                          lambda *a, **k: True)
     msgs, _ = await runner._history(sid, 40)
     user_msgs = [m for m in msgs if m["role"] == "user"]
-    assert [p["type"] for p in user_msgs[0]["content"]] == ["text", "image_url"]
-    assert [p["type"] for p in user_msgs[1]["content"]] == ["text", "image_url"]
+    assert [p["type"] for p in user_msgs[0]["content"]] == ["text", "image_url", "text"]
+    assert [p["type"] for p in user_msgs[1]["content"]] == ["text", "image_url", "text"]
     assert all("第一" not in (m["content"] if isinstance(m["content"], str)
                              else m["content"][0]["text"]) for m in user_msgs)
 

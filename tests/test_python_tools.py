@@ -53,6 +53,228 @@ async def test_run_python_executes_code(preflight_ok, monkeypatch, tmp_path):
     assert "python" in args and "-c" in args and "print(1+1)" in args
 
 
+async def test_run_python_inputs_materialized_before_container_starts(preflight_ok, monkeypatch, tmp_path):
+    """示踪弹 001：shot 引用 → docker run 之前字节已落在 /scratch/inputs/（桩在 run 时刻断言磁盘）。"""
+    import struct
+
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+           + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    seen = {}
+
+    class MaterializeSpy(DockerSpy):
+        async def __call__(self, *args, **kwargs):
+            for i, a in enumerate(args):
+                if a == "-v" and str(args[i + 1]).endswith(":/scratch"):
+                    scratch = str(args[i + 1]).rsplit(":", 1)[0]
+                    seen["file"] = (Path(scratch) / "inputs" / saved["filename"]).read_bytes()
+            return await super().__call__(*args, **kwargs)
+
+    spy = MaterializeSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(tmp_path), "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert r["ok"] is True
+    assert seen["file"] == png
+
+
+async def test_invalid_inputs_rejected_without_container(preflight_ok, monkeypatch, tmp_path):
+    """US-07/17：非法 inputs 形状与非法引用在启动前拒（ToolError），容器一次都不起。"""
+    from app.agent.tools import ToolError
+
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    for bad in ("x", [], [{}], [{"ref": 3}], [{"ref": "bogus:1"}],
+                [{"ref": "shot:../a.png"}], [{"ref": "shot:x.png", "path": "/abs.png"}],
+                [{"ref": "shot:x.png", "path": "../up.png"}]):
+        with pytest.raises(ToolError):
+            await execute_tool(make_ctx(tmp_path), "run_python", {"code": "print(1)", "inputs": bad})
+    assert spy.calls == []
+
+
+async def test_cross_session_input_ref_rejected(preflight_ok, monkeypatch, tmp_path):
+    """US-05：别的会话的截图引用，文件在也拒（工具面）。"""
+    import struct
+
+    from app.agent.tools import ToolError
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(2, png)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    with pytest.raises(ToolError):
+        await execute_tool(make_ctx(tmp_path), "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert spy.calls == []
+
+
+async def test_inputs_do_not_change_sandbox_argv(preflight_ok, monkeypatch, tmp_path):
+    """US-16：输入件只走 scratch 物化，argv/挂载与无 inputs 时逐字一致。"""
+    import struct
+
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    ctx = make_ctx(tmp_path)
+    await execute_tool(ctx, "run_python", {"code": "print(1)"})
+    await execute_tool(ctx, "run_python",
+                       {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert spy.calls[0][0] == spy.calls[1][0]
+
+
+async def test_run_shell_inputs_materialized_before_container_starts(preflight_ok, monkeypatch, tmp_path):
+    """US-08：run_shell 与 run_python 同一物化实现——启动前字节已在 /scratch/inputs/。"""
+    import struct
+
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    seen = {}
+
+    class MaterializeSpy(DockerSpy):
+        async def __call__(self, *args, **kwargs):
+            for i, a in enumerate(args):
+                if a == "-v" and str(args[i + 1]).endswith(":/scratch"):
+                    scratch = str(args[i + 1]).rsplit(":", 1)[0]
+                    seen["file"] = (Path(scratch) / "inputs" / saved["filename"]).read_bytes()
+            return await super().__call__(*args, **kwargs)
+
+    spy = MaterializeSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(tmp_path), "run_shell",
+                           {"command": "ls /scratch/inputs",
+                            "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert r["ok"] is True
+    assert seen["file"] == png
+
+
+async def test_run_python_upload_input_materialized(preflight_ok, monkeypatch, tmp_path, test_engine):
+    """US-03 端到端：upload 引用经 inputs 物化进 scratch（与 shot 同一条物化路）。"""
+    import struct
+
+    from app.db import make_session_factory
+    from app.services import attachment_service as att
+    from tests.test_agent_loop import mk_session
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    row = await att.create_attachment(sf, 7, sid, "u.png", png, "image/png")
+    seen = {}
+
+    class MaterializeSpy(DockerSpy):
+        async def __call__(self, *args, **kwargs):
+            for i, a in enumerate(args):
+                if a == "-v" and str(args[i + 1]).endswith(":/scratch"):
+                    scratch = str(args[i + 1]).rsplit(":", 1)[0]
+                    seen["file"] = (Path(scratch) / "inputs" / "u.png").read_bytes()
+            return await super().__call__(*args, **kwargs)
+
+    spy = MaterializeSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    ctx = ToolContext(root=tmp_path, session_id=sid, session_factory=sf, send=Recorder())
+    r = await execute_tool(ctx, "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"upload:{row['id']}"}]})
+    assert r["ok"] is True and seen["file"] == png
+
+
+async def test_inputs_total_over_scratch_cap_rejected_before_start(preflight_ok, monkeypatch, tmp_path):
+    """US-12：输入件总量计入 scratch 配额，超限在启动前拒（ToolError），容器不起。"""
+    import struct
+
+    from app.agent import python_tools
+    from app.agent.tools import ToolError
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(python_tools, "SCRATCH_BYTES_CAP", 8)
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    with pytest.raises(ToolError):
+        await execute_tool(make_ctx(tmp_path), "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert spy.calls == []
+
+
+async def test_input_copies_are_not_listed_as_artifacts(preflight_ok, monkeypatch, tmp_path):
+    """输入件是喂进去的数据，不是本次产物：artifacts 清单不收 inputs/ 下的副本。"""
+    import struct
+
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(tmp_path), "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert r["ok"] is True
+    assert all(not a["name"].startswith("inputs/") for a in r["artifacts"])
+
+
+async def test_duplicate_and_malformed_input_targets_rejected(preflight_ok, monkeypatch, tmp_path):
+    """US-10：重复目标、空段、超长 path 在启动前拒。"""
+    import struct
+
+    from app.agent.tools import ToolError
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    a = shots.save(1, png)
+    b = shots.save(1, png)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    ref_a, ref_b = f"shot:{a['filename']}", f"shot:{b['filename']}"
+    bad_inputs = [
+        [{"ref": ref_a, "path": "x.png"}, {"ref": ref_b, "path": "x.png"}],
+        [{"ref": ref_a, "path": "a//b.png"}],
+        [{"ref": ref_a, "path": "x" * 257 + ".png"}],
+        [{"ref": ref_a, "path": ""}],
+    ]
+    for bad in bad_inputs:
+        with pytest.raises(ToolError):
+            await execute_tool(make_ctx(tmp_path), "run_python", {"code": "print(1)", "inputs": bad})
+    assert spy.calls == []
+
+
+async def test_input_copy_survives_source_deletion(preflight_ok, monkeypatch, tmp_path):
+    """US-13 快照语义：run 开始后源被淘汰/删除，本次副本不受影响。"""
+    import struct
+
+    from app.services import browser_shot_service as shots
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 2, 2) + b"\x00" * 12)
+    saved = shots.save(1, png)
+    seen = {}
+
+    class CaptureSpy(DockerSpy):
+        async def __call__(self, *args, **kwargs):
+            for i, a in enumerate(args):
+                if a == "-v" and str(args[i + 1]).endswith(":/scratch"):
+                    seen["scratch"] = str(args[i + 1]).rsplit(":", 1)[0]
+            return await super().__call__(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "docker", CaptureSpy(0, ""))
+    ctx = make_ctx(tmp_path)
+    r = await execute_tool(ctx, "run_python",
+                           {"code": "print(1)", "inputs": [{"ref": f"shot:{saved['filename']}"}]})
+    assert r["ok"] is True
+    (tmp_path / "data" / "browser_shots" / "1" / saved["filename"]).unlink()
+    copy = Path(seen["scratch"]) / "inputs" / saved["filename"]
+    assert copy.read_bytes() == png
+    from app.agent import python_tools
+    python_tools.cleanup_run_scratch(ctx)
+    assert not copy.exists()          # US-14：副本随 scratch 收口清理
+
+
 async def test_pure_compute_runs_disposable_and_offline(preflight_ok, monkeypatch, tmp_path):
     """一次性容器（--rm）+ 仅公网：共享 egress router 的 netns，不再 --network none（ADR-0066）。"""
     spy = DockerSpy(0, "")

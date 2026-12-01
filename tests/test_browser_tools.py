@@ -155,6 +155,24 @@ async def test_success_saves_shot_and_redacts(monkeypatch, tmp_path):
     assert out["checks_left"] == bt.DEFAULT_MAX_CHECKS - 1
 
 
+async def test_shot_result_carries_data_ref(monkeypatch, tmp_path):
+    """US-01：截图结果带 shot: 数据引用（与 url 同文件名），且不泄露数据区宿主路径。"""
+    import json
+
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+
+    async def ok(url, timeout_s, settle_ms, session_token="", device=""):
+        return _sidecar_ok(), ""
+
+    _patch_anon(monkeypatch)
+    monkeypatch.setattr(bt, "fetch_app", lambda ctx: _aget(_app()))
+    monkeypatch.setattr(bt, "_sidecar_inspect", ok)
+    out = await bt.run_browser_tool(Ctx(), "preview_page", {})
+    shot = out["screenshot"]
+    assert shot["ref"] == "shot:" + shot["url"].rsplit("/", 1)[1]
+    assert str(tmp_path) not in json.dumps(out, ensure_ascii=False)
+
+
 class _VisionLLM:
     def __init__(self):
         self.calls = []
