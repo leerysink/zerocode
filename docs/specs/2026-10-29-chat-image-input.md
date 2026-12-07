@@ -2,6 +2,10 @@
 
 **日期**：2026-10-29  **来源**：需求访谈  **状态**：已实现
 **修订**：2026-10-31（ADR-0030：压缩后重挂最近带图消息 + 摘要链）
+**修订**：2026-12-07（[ADR-0076](../adr/0076-chat-attachment-any-type-file-artifact.md) 与
+[聊天附件放开类型规格](2026-12-07-chat-file-attachment.md)：上传不再限类型，附件分为
+**图片附件 / 文件附件**两档。本规格的 §4「允许类型」、§6.1 的类型 400、§10 的「SVG/文本/空体 400」
+与「不做 PDF / Word / 音视频 / 压缩包附件」已被改写；正文保留当时结论不回改）
 **相关文件**：[ChatInput.vue](../../frontend/src/components/ChatInput.vue)、[chat.js](../../frontend/src/stores/chat.js)、[ws.py](../../app/api/ws.py)、[loop.py](../../app/agent/loop.py)、[model_resolver.py](../../app/agent/model_resolver.py)
 
 ## 1. 问题陈述

@@ -8,7 +8,10 @@ from app.services import attachment_service as att
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
-SVG = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
+SVG = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+HTML = b"<html><body><script>alert('x')</script></body></html>"
+DOCX = b"PK\x03\x04\x14\x00" + b"\x00" * 64
+TEXT = b"just text, no magic at all"
 
 
 async def _mk_session(client, tmp_path):
@@ -50,19 +53,78 @@ async def test_upload_magic_wins_over_declared_mime(client, tmp_path, monkeypatc
     assert r.status_code == 201 and r.json()["mime"] == "image/png"
 
 
-async def test_upload_rejects_svg_text_and_empty(client, tmp_path, monkeypatch):
+async def test_upload_accepts_any_type_as_file_attachment(client, tmp_path, monkeypatch):
+    """ADR-0076 决策 1：类型不再作为准入条件。魔数未命中一律归文件附件。"""
     monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
     sess = await _mk_session(client, tmp_path)
-    assert (await _upload(client, sess["id"], data=SVG, filename="x.svg", mime="image/svg+xml")).status_code == 400
-    assert (await _upload(client, sess["id"], data=b"hello", filename="x.txt", mime="text/plain")).status_code == 400
-    assert (await _upload(client, sess["id"], data=b"", filename="x.png")).status_code == 400
+    for data, name in [(HTML, "page.html"), (DOCX, "deck.pptx"), (TEXT, "notes"),
+                       (SVG, "icon.svg")]:
+        r = await _upload(client, sess["id"], data=data, filename=name,
+                          mime="application/octet-stream")
+        assert r.status_code == 201, r.text
+        row = r.json()
+        assert row["kind"] == "file"
+        assert row["mime"] == "application/octet-stream"  # 不可信声明不进库
+        assert row["filename"] == name
 
 
-async def test_upload_rejects_non_image_content_type(client, tmp_path, monkeypatch):
+async def test_upload_kind_image_when_magic_hits(client, tmp_path, monkeypatch):
     monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
     sess = await _mk_session(client, tmp_path)
     r = await _upload(client, sess["id"], data=PNG, mime="application/octet-stream")
-    assert r.status_code == 400
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "image" and r.json()["mime"] == "image/png"
+
+
+async def test_file_attachment_is_forced_download(client, tmp_path, monkeypatch):
+    """US-27 红线：附件与控制台同源且被共享者可读，非图片按真实 MIME inline 即存储型 XSS。
+
+    这条与「放开类型」必须同批；把 get_attachment 改回按 mime 回显，本用例必红。
+    """
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    sess = await _mk_session(client, tmp_path)
+    row = (await _upload(client, sess["id"], data=HTML, filename="page.html",
+                         mime="text/html")).json()
+    got = await client.get(row["url"])
+    assert got.status_code == 200
+    assert got.headers["content-type"] == "application/octet-stream"
+    assert got.headers["content-disposition"].startswith("attachment")
+    assert "filename*=UTF-8''page.html" in got.headers["content-disposition"]
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert got.content == HTML
+
+
+async def test_image_attachment_still_inline(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    sess = await _mk_session(client, tmp_path)
+    row = (await _upload(client, sess["id"], data=PNG, filename="a.png")).json()
+    got = await client.get(row["url"])
+    assert got.headers["content-type"] == "image/png"
+    assert got.headers["content-disposition"].startswith("inline")
+
+
+async def test_empty_body_rejected(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    sess = await _mk_session(client, tmp_path)
+    r = await _upload(client, sess["id"], data=b"", filename="x.png")
+    assert r.status_code == 400 and "空" in r.json()["detail"]
+
+
+async def test_size_limits_are_per_kind(client, tmp_path, monkeypatch):
+    """图片仍卡 5MB（后置：先收完再定档），文件档走 MAX_FILE_BYTES。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(att, "MAX_ATTACHMENT_BYTES", 10)
+    monkeypatch.setattr(att, "MAX_FILE_BYTES", 200)
+    sess = await _mk_session(client, tmp_path)
+    # 声明是图片但内容是文本 → 定档 file，200 以下合法
+    assert (await _upload(client, sess["id"], data=TEXT, filename="a.txt",
+                          mime="image/png")).status_code == 201
+    # 文件档超限
+    assert (await _upload(client, sess["id"], data=TEXT + b"y" * 300, filename="b.txt",
+                          mime="image/png")).status_code == 413
+    # PNG 10 字节 < 魔数头长度，用真 PNG 头 + 超 10 字节的尾巴触发图片档后置闸
+    r = await _upload(client, sess["id"], data=PNG + b"\x00" * 40, filename="c.png")
+    assert r.status_code == 413 and "图片" in r.json()["detail"]
 
 
 async def test_upload_size_limits(client, tmp_path, monkeypatch):

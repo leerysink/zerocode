@@ -184,6 +184,119 @@ async def test_for_messages_and_for_llm_order_by_id(test_engine, tmp_path, monke
     assert llm[mid][1]["data_url"].startswith("data:image/png;base64,")
 
 
+async def test_attachment_rows_carry_kind(test_engine, tmp_path, monkeypatch):
+    """分档落库即唯一真源：create_attachment 与 format_attachment 都要带出 kind。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    row = await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    assert row["kind"] == "image"
+    async with sf() as s:
+        db_kind = (await s.execute(sql(
+            "SELECT kind FROM message_attachment WHERE id=:i"), {"i": row["id"]})).scalar()
+    assert db_kind == "image"
+    assert (await att.for_ids(sf, sid, [row["id"]]))[row["id"]]["kind"] == "image"
+
+
+async def test_kind_column_defaults_to_image(test_engine, tmp_path):
+    """迁移默认值即回填：存量行与新裸 INSERT 行都必须是 image，不需要数据脚本。"""
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    async with sf() as s:
+        kind = (await s.execute(sql(
+            "INSERT INTO message_attachment (session_id, filename, mime, size_bytes, storage_path) "
+            "VALUES (:sid, 'legacy.png', 'image/png', 72, 'users/7/chat_uploads/x/legacy.png') "
+            "RETURNING kind"), {"sid": sid})).scalar()
+        await s.rollback()
+    assert kind == "image"
+
+
+DOCX = b"PK\x03\x04\x14\x00" + b"\x00" * 64
+OCTET = "application/octet-stream"
+
+
+async def test_create_attachment_splits_kind_by_magic(test_engine, tmp_path, monkeypatch):
+    """kind 由 mime（魔数产物）派生，不接受调用方直传：库里只记平台判定。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    img = await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    doc = await att.create_attachment(sf, 7, sid, "a.docx", DOCX, OCTET)
+    assert img["kind"] == "image" and doc["kind"] == "file"
+    assert doc["mime"] == OCTET
+
+
+async def test_load_bindable_counts_per_kind(test_engine, tmp_path, monkeypatch):
+    """两档各自计满：4 图 + 4 文件合法；第 5 张图与第 5 个文件分别报各自的档。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    imgs = [(await att.create_attachment(sf, 7, sid, f"{i}.png", PNG, "image/png"))["id"]
+            for i in range(5)]
+    docs = [(await att.create_attachment(sf, 7, sid, f"{i}.docx", DOCX, OCTET))["id"]
+            for i in range(5)]
+    assert len(await att.load_bindable(sf, sid, imgs[:4] + docs[:4])) == 8
+    with pytest.raises(att.AttachmentError) as img_err:
+        await att.load_bindable(sf, sid, imgs)
+    assert "图片" in str(img_err.value)
+    with pytest.raises(att.AttachmentError) as doc_err:
+        await att.load_bindable(sf, sid, docs)
+    assert "文件" in str(doc_err.value)
+
+
+async def test_load_bindable_size_gates_per_kind(test_engine, tmp_path, monkeypatch):
+    """单件按档取值：图片走 MAX_ATTACHMENT_BYTES、文件走 MAX_FILE_BYTES，
+    合计预算（MAX_MESSAGE_BYTES）只统计图片字节。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(att, "MAX_ATTACHMENT_BYTES", 200)   # PNG 72 字节 → 单件合法
+    monkeypatch.setattr(att, "MAX_FILE_BYTES", 100)
+    monkeypatch.setattr(att, "MAX_MESSAGE_BYTES", 50)       # 任何一张图都超合计
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    # 90 字节 > 图片合计预算 50，但它是文件档 → 创建与绑定都合法
+    doc = await att.create_attachment(sf, 7, sid, "a.docx", DOCX + b"z" * 20, OCTET)
+    assert [r["kind"] for r in await att.load_bindable(sf, sid, [doc["id"]])] == ["file"]
+    with pytest.raises(att.AttachmentError) as e:
+        await att.create_attachment(sf, 7, sid, "huge.docx", DOCX + b"z" * 60, OCTET)
+    assert "文件" in str(e.value)
+    img = await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    with pytest.raises(att.AttachmentError) as total_err:
+        await att.load_bindable(sf, sid, [img["id"]])
+    assert "合计" in str(total_err.value)
+
+
+async def test_staged_bytes_are_per_kind(test_engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    doc = await att.create_attachment(sf, 7, sid, "a.docx", DOCX, OCTET)
+    assert await att.staged_bytes(sf, sid, att.KIND_IMAGE) == len(PNG)
+    assert await att.staged_bytes(sf, sid, att.KIND_FILE) == len(DOCX)
+    await att.load_bindable(sf, sid, [doc["id"]])  # 仅校验，不绑定
+    assert await att.staged_bytes(sf, sid) == len(PNG) + len(DOCX)
+
+
+async def test_for_llm_skips_data_url_for_file_attachments(test_engine, tmp_path, monkeypatch):
+    """文件附件不进上下文：不给它造 base64 data_url，否则 20MB pptx 会被塞进请求。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    img = await att.create_attachment(sf, 7, sid, "a.png", PNG, "image/png")
+    doc = await att.create_attachment(sf, 7, sid, "a.docx", DOCX, OCTET)
+    async with sf() as s:
+        mid = (await s.execute(sql(
+            "INSERT INTO message (session_id, seq, role, content) "
+            "VALUES (:s, 1, 'user', '看文档') RETURNING id"), {"s": sid})).scalar()
+        await s.commit()
+        await att.bind_to_message(s, sid, mid, [img["id"], doc["id"]])
+        await s.commit()
+    llm = await att.for_llm(sf, [mid])
+    by_id = {a["id"]: a for a in llm[mid]}
+    assert by_id[img["id"]]["data_url"].startswith("data:image/png;base64,")
+    assert by_id[doc["id"]]["data_url"] is None
+
+
 async def test_resolve_storage_path_blocks_traversal(tmp_path, monkeypatch):
     monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
     assert att.resolve_storage_path("../etc/passwd") is None

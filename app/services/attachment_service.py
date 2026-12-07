@@ -23,12 +23,40 @@ ALLOWED_IMAGE_MIMES = {
     "image/webp": ".webp",
     "image/gif": ".gif",
 }
+FILE_MIME = "application/octet-stream"
+# 分档（ADR-0076）：魔数命中即图片附件，其余一律文件附件。类型不再作为准入条件。
+KIND_IMAGE = "image"
+KIND_FILE = "file"
 MAX_ATTACHMENTS_PER_MESSAGE = 4
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+MAX_FILES_PER_MESSAGE = 4
+MAX_FILE_BYTES = 20 * 1024 * 1024
+# 合计预算只约束图片（文件不进上下文，不吃 token）
 MAX_MESSAGE_BYTES = 10 * 1024 * 1024
 MAX_INLINE_BYTES = 10 * 1024 * 1024
 ORPHAN_TTL_HOURS = 24
 IMAGE_CHAR_EQUIVALENT = 4000
+
+
+def kind_for_mime(mime: str) -> str:
+    return KIND_IMAGE if mime in ALLOWED_IMAGE_MIMES else KIND_FILE
+
+
+def max_bytes_for(kind: str) -> int:
+    # 读模块全局而非快照常量：测试用 monkeypatch 改上限时这条链路必须跟着变
+    return MAX_ATTACHMENT_BYTES if kind == KIND_IMAGE else MAX_FILE_BYTES
+
+
+def per_message_for(kind: str) -> int:
+    return MAX_ATTACHMENTS_PER_MESSAGE if kind == KIND_IMAGE else MAX_FILES_PER_MESSAGE
+
+
+def total_bytes_for(kind: str) -> int | None:
+    return MAX_MESSAGE_BYTES if kind == KIND_IMAGE else None
+
+
+def kind_noun(kind: str) -> str:
+    return "图片" if kind == KIND_IMAGE else "文件"
 
 
 class AttachmentError(Exception):
@@ -38,6 +66,11 @@ class AttachmentError(Exception):
 
 
 def sniff_image_mime(head: bytes) -> str | None:
+    """魔数嗅探：命中即图片 MIME，未命中返回 None（调用方据此归入文件附件）。
+
+    职责已从「准入的闸」变成「分档的判据」——类型以魔数为准、不信任客户端声明，
+    但不再有人因为返回 None 被拒（ADR-0076 决策 1）。
+    """
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if head.startswith(b"\xff\xd8\xff"):
@@ -53,7 +86,8 @@ def safe_filename(name: str | None, mime: str) -> str:
     base = re.split(r"[\\/]", (name or "").strip())[-1]
     base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
     if base in ("", ".", ".."):
-        base = "image" + ALLOWED_IMAGE_MIMES.get(mime, "")
+        # 文件附件无从得知格式（不判类型），兜底名不带扩展名
+        base = ("image" + ALLOWED_IMAGE_MIMES[mime]) if mime in ALLOWED_IMAGE_MIMES else "file"
     return base[:120]
 
 
@@ -76,20 +110,26 @@ def format_attachment(row) -> dict:
         "id": row["id"],
         "filename": row["filename"],
         "mime": row["mime"],
+        "kind": row["kind"],
         "size_bytes": row["size_bytes"],
         "url": f"/api/attachments/{row['id']}",
     }
 
 
+def fmt_size(n: int) -> str:
+    return f"{n // 1048576}MB" if n >= 1048576 else f"{max(1, n // 1024)}KB"
+
+
 async def create_attachment(sf, uid: int, session_id: int, filename: str,
                             data: bytes, mime: str) -> dict:
-    ext = ALLOWED_IMAGE_MIMES.get(mime)
-    if ext is None:
-        raise AttachmentError("不支持的图片类型")
-    if len(data) > MAX_ATTACHMENT_BYTES:
-        raise AttachmentError("单张图片不能超过 5MB", 413)
+    kind = kind_for_mime(mime)
+    limit = max_bytes_for(kind)
+    if len(data) > limit:
+        raise AttachmentError(f"单个{kind_noun(kind)}不能超过 {fmt_size(limit)}", 413)
     folder = session_upload_dir(uid, session_id)
     folder.mkdir(parents=True, exist_ok=True)
+    # 图片用嗅探出的规范扩展名；文件沿用原名后缀（不判类型，但磁盘上留个可读线索）
+    ext = ALLOWED_IMAGE_MIMES.get(mime) or Path(filename).suffix[:16]
     disk_name = uuid.uuid4().hex + ext
     path = folder / disk_name
     path.write_bytes(data)
@@ -98,10 +138,10 @@ async def create_attachment(sf, uid: int, session_id: int, filename: str,
         async with sf() as s:
             row = (await s.execute(_sql(
                 "INSERT INTO message_attachment "
-                "(session_id, filename, mime, size_bytes, storage_path) "
-                "VALUES (:sid, :f, :m, :n, :p) "
-                "RETURNING id, filename, mime, size_bytes, storage_path"),
-                {"sid": session_id, "f": filename, "m": mime,
+                "(session_id, filename, mime, kind, size_bytes, storage_path) "
+                "VALUES (:sid, :f, :m, :k, :n, :p) "
+                "RETURNING id, filename, mime, kind, size_bytes, storage_path"),
+                {"sid": session_id, "f": filename, "m": mime, "k": kind,
                  "n": len(data), "p": rel})).mappings().first()
             await s.commit()
     except Exception:
@@ -110,12 +150,20 @@ async def create_attachment(sf, uid: int, session_id: int, filename: str,
     return format_attachment(row)
 
 
-async def staged_bytes(sf, session_id: int) -> int:
+def _count_phrase(kind: str) -> str:
+    return "张图片" if kind == KIND_IMAGE else "个文件"
+
+
+async def staged_bytes(sf, session_id: int, kind: str | None = None) -> int:
+    """kind=None 统计全部；传档时只统计该档——文件字节不得挤占图片的合计预算。"""
+    stmt = ("SELECT COALESCE(SUM(size_bytes), 0) FROM message_attachment "
+            "WHERE session_id=:s AND message_id IS NULL")
+    args: dict = {"s": session_id}
+    if kind is not None:
+        stmt += " AND kind=:k"
+        args["k"] = kind
     async with sf() as s:
-        return (await s.execute(_sql(
-            "SELECT COALESCE(SUM(size_bytes), 0) FROM message_attachment "
-            "WHERE session_id=:s AND message_id IS NULL"),
-            {"s": session_id})).scalar() or 0
+        return (await s.execute(_sql(stmt), args)).scalar() or 0
 
 
 def _in_ids(ids: list[int]):
@@ -126,29 +174,34 @@ async def load_bindable(sf, session_id: int, ids: list[int]) -> list[dict]:
     ids = list(dict.fromkeys(int(i) for i in (ids or [])))
     if not ids:
         return []
-    if len(ids) > MAX_ATTACHMENTS_PER_MESSAGE:
-        raise AttachmentError(f"单条消息最多 {MAX_ATTACHMENTS_PER_MESSAGE} 张图片")
+    if len(ids) > MAX_ATTACHMENTS_PER_MESSAGE + MAX_FILES_PER_MESSAGE:
+        raise AttachmentError(
+            f"单条消息最多 {MAX_ATTACHMENTS_PER_MESSAGE} 张图片和 {MAX_FILES_PER_MESSAGE} 个文件")
     async with sf() as s:
         rows = (await s.execute(_sql(
-            "SELECT id, filename, mime, size_bytes, storage_path FROM message_attachment "
+            "SELECT id, filename, mime, kind, size_bytes, storage_path FROM message_attachment "
             "WHERE session_id=:sid AND message_id IS NULL AND id IN :ids")
             .bindparams(_in_ids(ids)), {"sid": session_id, "ids": ids})).mappings().all()
     by_id = {r["id"]: dict(r) for r in rows}
-    out, total = [], 0
+    out, image_total, counts = [], 0, {}
     for i in ids:
         row = by_id.get(i)
         if row is None:
             raise AttachmentError("附件不存在或已被使用")
-        if row["mime"] not in ALLOWED_IMAGE_MIMES:
-            raise AttachmentError("不支持的图片类型")
-        if row["size_bytes"] > MAX_ATTACHMENT_BYTES:
-            raise AttachmentError("单张图片不能超过 5MB", 413)
+        kind = row["kind"]
+        counts[kind] = counts.get(kind, 0) + 1
+        if counts[kind] > per_message_for(kind):
+            raise AttachmentError(f"单条消息最多 {per_message_for(kind)} {_count_phrase(kind)}")
+        if row["size_bytes"] > max_bytes_for(kind):
+            raise AttachmentError(
+                f"单个{kind_noun(kind)}不能超过 {fmt_size(max_bytes_for(kind))}", 413)
         path = resolve_storage_path(row["storage_path"])
         if path is None or not path.is_file():
             raise AttachmentError("附件文件缺失，请重新上传")
-        total += row["size_bytes"]
+        if kind == KIND_IMAGE:
+            image_total += row["size_bytes"]
         out.append(row)
-    if total > MAX_MESSAGE_BYTES:
+    if image_total > MAX_MESSAGE_BYTES:
         raise AttachmentError("单条消息图片合计不能超过 10MB", 413)
     return out
 
@@ -159,7 +212,7 @@ async def for_ids(sf, session_id: int, ids: list[int]) -> dict[int, dict]:
         return {}
     async with sf() as s:
         rows = (await s.execute(_sql(
-            "SELECT id, filename, mime, size_bytes FROM message_attachment "
+            "SELECT id, filename, mime, kind, size_bytes FROM message_attachment "
             "WHERE session_id=:sid AND id IN :ids").bindparams(_in_ids(ids)),
             {"sid": session_id, "ids": ids})).mappings().all()
     return {r["id"]: format_attachment(r) for r in rows}
@@ -173,7 +226,7 @@ async def for_messages(sf, session_id: int, message_ids: list[int]) -> dict[int,
         # ORDER BY id 是契约的一部分：气泡里的附件顺序、模型看到的 image_url 顺序、
         # 「较早的图片已省略」文件名列表都由它决定，不能依赖 Postgres 堆顺序
         rows = (await s.execute(_sql(
-            "SELECT id, message_id, filename, mime, size_bytes FROM message_attachment "
+            "SELECT id, message_id, filename, mime, kind, size_bytes FROM message_attachment "
             "WHERE session_id=:sid AND message_id IN :mids ORDER BY id")
             .bindparams(bindparam("mids", expanding=True)),
             {"sid": session_id, "mids": ids})).mappings().all()
@@ -190,16 +243,18 @@ async def for_llm(sf, message_ids: list[int]) -> dict[int, list[dict]]:
     async with sf() as s:
         # 与 for_messages 同序：模型收到的图片顺序必须与气泡一致
         rows = (await s.execute(_sql(
-            "SELECT id, message_id, filename, mime, size_bytes, storage_path "
+            "SELECT id, message_id, filename, mime, kind, size_bytes, storage_path "
             "FROM message_attachment WHERE message_id IN :mids ORDER BY id")
             .bindparams(bindparam("mids", expanding=True)), {"mids": ids})).mappings().all()
     out: dict[int, list[dict]] = {}
     for r in rows:
-        path = resolve_storage_path(r["storage_path"])
         data_url = None
-        if path is not None and path.is_file():
-            data = path.read_bytes()
-            data_url = f"data:{r['mime']};base64,{base64.b64encode(data).decode()}"
+        # 只有图片附件进多模态 part：给 20MB 的 pptx 造 base64 既无意义又撑爆请求
+        if r["kind"] == KIND_IMAGE:
+            path = resolve_storage_path(r["storage_path"])
+            if path is not None and path.is_file():
+                data = path.read_bytes()
+                data_url = f"data:{r['mime']};base64,{base64.b64encode(data).decode()}"
         item = format_attachment(r)
         item["data_url"] = data_url
         out.setdefault(r["message_id"], []).append(item)
@@ -213,7 +268,7 @@ async def bind_to_message(s, session_id: int, message_id: int, ids: list[int]) -
     rows = (await s.execute(_sql(
         "UPDATE message_attachment SET message_id=:m "
         "WHERE id IN :ids AND session_id=:sid AND message_id IS NULL "
-        "RETURNING id, filename, mime, size_bytes").bindparams(_in_ids(ids)),
+        "RETURNING id, filename, mime, kind, size_bytes").bindparams(_in_ids(ids)),
         {"m": message_id, "ids": ids, "sid": session_id})).mappings().all()
     if len(rows) != len(ids):
         raise ValueError("附件不可用或已被使用")

@@ -138,6 +138,38 @@ async def test_compact_summary_capped(test_engine, tmp_path):
     assert len(summary) == comp.SUMMARY_MAX_CHARS
 
 
+async def test_compact_digest_splits_image_and_file_notes(test_engine, tmp_path, monkeypatch):
+    """文件附件不能被摘要器写成「图片 ×N」：摘要会据此谎称读过文档，且图片账会被重复计费。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    from app.services import attachment_service as att
+    from app.services.message_service import add_message
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    img = await att.create_attachment(sf, 7, sid, "a.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 8, "image/png")
+    doc = await att.create_attachment(sf, 7, sid, "需求.docx", b"PK\x03\x04" + b"\0" * 8,
+                                      "application/octet-stream")
+    await add_message(sf, sid, "user", content="看图和文档", attachment_ids=[img["id"], doc["id"]])
+
+    rows = await comp.rows_after(sf, sid, 0)
+    first = rows[0]
+    assert first["attachment_count"] == 2
+    assert first["image_count"] == 1 and first["file_count"] == 1
+    assert first["image_names"] == "a.png" and first["file_names"] == "需求.docx"
+    # 图片等价字符只按图片计：文件附件在摘要里只是一行文件名
+    assert comp.estimate_chars(rows) == (
+        sum(len(r.get("content") or "") for r in rows) + att.IMAGE_CHAR_EQUIVALENT)
+
+    for i in range(11):
+        await add_message(sf, sid, "assistant", content=f"答{i}")
+    llm = ScriptedLLM([[{"type": "content_delta", "content": "摘要"},
+                        {"type": "done", "message": {"role": "assistant", "content": "摘要", "tool_calls": None}}]])
+    assert await comp.compact(sf, llm, sid, _Rec(), keep_recent=8)
+    digest = llm.received[0][1]["content"]
+    assert "[图片 ×1：a.png]" in digest
+    assert "[文件 ×1：需求.docx]" in digest
+    assert "×2" not in digest
+
+
 async def test_compact_digest_contains_image_note_but_not_bytes(test_engine, tmp_path, monkeypatch):
     monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
     from app.services import attachment_service as att

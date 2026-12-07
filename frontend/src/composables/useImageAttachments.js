@@ -1,8 +1,9 @@
-// 附件队列：校验 → 压缩 → 立即上传；会话切换中止在途请求并清空。
+// 附件队列：分档校验 → 候选图片压缩 → 立即上传；会话切换中止在途请求并清空。
+// 分档以服务端魔数为准（ADR-0076）：这里的 kind 只是「要不要压缩」的预判，上传返回后以 data.kind 覆盖。
 import { computed, reactive, ref } from 'vue'
 import { uploadAttachment } from '../api'
 import {
-  compressImage, validateCompressed, validateImageFile,
+  compressImage, isImageCandidate, validateCompressed, validateIncoming,
 } from '../utils/imageAttachments'
 
 let seq = 0
@@ -11,6 +12,9 @@ export function useImageAttachments(sessionIdGetter) {
   const items = ref([])
   const error = ref('')
   const count = computed(() => items.value.length)
+  const imageCount = computed(() =>
+    items.value.filter((i) => i.kind !== 'file').length)
+  const fileCount = computed(() => items.value.filter((i) => i.kind === 'file').length)
   const uploading = computed(() =>
     items.value.some((i) => i.status === 'compressing' || i.status === 'uploading'))
   const hasFailed = computed(() => items.value.some((i) => i.status === 'failed'))
@@ -18,7 +22,7 @@ export function useImageAttachments(sessionIdGetter) {
   function readyItems() {
     return items.value
       .filter((i) => i.status === 'ready')
-      .map(({ id, filename, mime, size_bytes, url }) => ({ id, filename, mime, size_bytes, url }))
+      .map(({ id, filename, mime, kind, size_bytes, url }) => ({ id, filename, mime, kind, size_bytes, url }))
   }
 
   function drop(item) {
@@ -28,21 +32,29 @@ export function useImageAttachments(sessionIdGetter) {
   }
 
   async function uploadOne(item, sid) {
-    item.status = 'compressing'
-    const blob = await compressImage(item.file)
-    const err = validateCompressed(blob, items.value.filter((i) => i.status === 'ready'))
-    if (err) {
-      item.status = 'failed'
-      item.error = err
-      error.value = err
-      return
+    const isImage = item.kind !== 'file'
+    let payload = item.file
+    if (isImage) {
+      item.status = 'compressing'
+      payload = await compressImage(item.file)
+      // 合计预算只算图片：文件附件不进上下文，不该挤占图片的 10MB
+      const peers = items.value.filter((i) => i.status === 'ready' && i.kind !== 'file')
+      const err = validateCompressed(payload, peers)
+      if (err) {
+        item.status = 'failed'
+        item.error = err
+        error.value = err
+        return
+      }
+    } else {
+      item.status = 'uploading'
     }
-    item.status = 'uploading'
     item.controller = new AbortController()
-    const { data } = await uploadAttachment(sid, blob, item.filename, item.controller.signal)
+    const { data } = await uploadAttachment(sid, payload, item.filename, item.controller.signal)
     if (sessionIdGetter() !== sid || !items.value.includes(item)) return
     item.id = data.id
     item.mime = data.mime
+    item.kind = data.kind          // 服务端分档说了算：候选判错时卡片会跟着换档
     item.size_bytes = data.size_bytes
     item.url = data.url
     item.status = 'ready'
@@ -54,15 +66,22 @@ export function useImageAttachments(sessionIdGetter) {
     if (!sid) { error.value = '请先选择会话'; return }
     error.value = ''
     for (const file of Array.from(files || [])) {
-      const err = validateImageFile(file, items.value.length)
+      const counts = {
+        image: items.value.filter((i) => i.kind !== 'file').length,
+        file: items.value.filter((i) => i.kind === 'file').length,
+      }
+      const err = validateIncoming(file, counts)
       if (err) { error.value = err; continue }
+      const kind = isImageCandidate(file) ? 'image' : 'file'
       // reactive：uploadOne 直接改 item.status，裸对象不会触发依赖它的 computed/template
       const item = reactive({
         key: `a-${++seq}`,
         file,
-        filename: file.name || '图片',
-        previewUrl: URL.createObjectURL(file),
-        status: 'compressing',
+        filename: file.name || (kind === 'image' ? '图片' : '文件'),
+        kind,
+        // 文件附件不建 blob 预览：卡片用不到，20MB 的文件没必要占内存
+        previewUrl: kind === 'image' ? URL.createObjectURL(file) : '',
+        status: kind === 'image' ? 'compressing' : 'uploading',
         error: '',
         controller: null,
       })
@@ -112,11 +131,13 @@ export function useImageAttachments(sessionIdGetter) {
   function mergeRejected(list) {
     for (const row of list || []) {
       if (items.value.some((i) => i.id === row.id)) continue
+      const kind = row.kind === 'file' ? 'file' : 'image'
       items.value.push({
         key: `a-${++seq}`,
         file: null,
         filename: row.filename,
-        previewUrl: row.url,
+        kind,
+        previewUrl: kind === 'image' ? row.url : '',
         status: 'ready',
         error: '',
         controller: null,
@@ -129,7 +150,7 @@ export function useImageAttachments(sessionIdGetter) {
   }
 
   return {
-    items, error, count, uploading, hasFailed,
+    items, error, count, imageCount, fileCount, uploading, hasFailed,
     addFiles, remove, retry, clear, readyItems, mergeRejected,
   }
 }

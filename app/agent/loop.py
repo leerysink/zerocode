@@ -25,6 +25,7 @@ from app.agent import registry as _registry
 from app.agent.tools import ToolContext, ToolError, execute_tool
 from app.agent.mentions import expand_mentions
 from app.agent.redact import redact_tool_calls_args, redact_tool_result
+from app.services import attachment_service as _att
 from app.services import compaction_service as _comp
 from app.services import memory_service as _mem
 from app.services import tool_metric_service as _tool_metric
@@ -303,7 +304,6 @@ class AgentRunner:
         # 附件只回放最近两条带图用户消息：内联原图对 token/带宽都太重，更早的退化为
         # 文字占位（文件名仍可见，模型知道自己漏看了什么）。当前消息（窗口最后一条
         # user）永远保留——它正是本轮要回答的对象，预算只能挤掉更早的。
-        from app.services import attachment_service as _att
         user_ids = [r["id"] for r in rows if r["role"] == "user"]
         meta = await _att.for_messages(self.sf, session_id, user_ids)
         with_atts = [mid for mid in user_ids if meta.get(mid)]
@@ -372,24 +372,39 @@ class AgentRunner:
 
     @staticmethod
     def _user_content(text_val, meta_atts, inline: bool, file_atts) -> str | list:
-        """单条用户消息 → LLM content：无附件保持字符串；有图拼 OpenAI 多模态 parts。
+        """单条用户消息 → LLM content：无图片附件保持字符串，有图片才拼多模态 parts。
 
-        内联时 text 头 + 每张图的 data_url；文件缺失（data_url 为 None）只留
+        两档分开（ADR-0076 决策 3）：图片附件走 data_url part；文件附件不进上下文，
+        只登记数据引用行，由模型自己经 run_python/run_shell 的 inputs 取字节。
+        内联时 text 头 + 每张图的 data_url；图片文件缺失（data_url 为 None）只留
         「[图片缺失：名]」文字，不发对应 image_url part——坏 part 会让整轮请求 400。
         占位分支反向告知模型「这里曾有图」，避免它把文件名当工作区路径去 read_file。
+        文件桶不受内联预算影响：它不吃 token，没有退化的理由。
         """
         text_val = text_val or ""
         if not meta_atts:
             return text_val
+        images = [a for a in meta_atts if a["kind"] == _att.KIND_IMAGE]
+        files = [a for a in meta_atts if a["kind"] != _att.KIND_IMAGE]
+        file_note = ""
+        if files:
+            names = ", ".join(a["filename"] for a in files)
+            refs = "，".join(f"upload:{a['id']}（{a['filename']}）" for a in files)
+            file_note = (f"[文件 ×{len(files)}：{names}]"
+                         f"；数据引用（可作 run_python/run_shell 的 inputs）：{refs}")
+        if not images:
+            return f"{text_val}\n\n{file_note}" if text_val else file_note
         if not inline:
-            names = [a["filename"] for a in meta_atts]
-            refs = "，".join(f"upload:{a['id']}" for a in meta_atts)
+            names = [a["filename"] for a in images]
+            refs = "，".join(f"upload:{a['id']}" for a in images)
             note = (f"[图片 ×{len(names)}：{', '.join(names)}（较早的图片已省略）]"
                     f"；数据引用（可作 inputs）：{refs}")
+            if file_note:
+                note = f"{note}\n\n{file_note}"
             return f"{text_val}\n\n{note}" if text_val else note
         by_id = {a["id"]: a for a in file_atts}
-        usable = [by_id[a["id"]] for a in meta_atts if by_id.get(a["id"], {}).get("data_url")]
-        missing = [a["filename"] for a in meta_atts if not by_id.get(a["id"], {}).get("data_url")]
+        usable = [by_id[a["id"]] for a in images if by_id.get(a["id"], {}).get("data_url")]
+        missing = [a["filename"] for a in images if not by_id.get(a["id"], {}).get("data_url")]
         head = text_val if text_val.strip() else ("[图片]" if usable else "")
         if missing:
             head = (head + "\n" if head else "") + "[图片缺失：" + "，".join(missing) + "]"
@@ -399,6 +414,8 @@ class AgentRunner:
             refs = "，".join(f"upload:{a['id']}（{a['filename']}）" for a in usable)
             parts.append({"type": "text",
                           "text": f"[附件数据引用（可作 run_python/run_shell 的 inputs）：{refs}]"})
+        if file_note:
+            parts.append({"type": "text", "text": file_note})
         return parts
 
     async def _llm_for(self, cfg):
@@ -568,11 +585,10 @@ class AgentRunner:
         row = await add_message(self.sf, session_id, "user", content=user_text,
                                 context_content=expanded, attachment_ids=attachment_ids)
         # 自动命名（2026-09-21）：首条用户消息落库后，仍叫默认「新会话」就按内容派生改名
-        # （条件更新 WHERE title=默认：用户手动改过名的永不覆盖）；纯图片消息用首个附件
-        # 文件名兜底；改名随即下发 session_title 供侧栏就地刷新，不等重拉列表。
+        # （条件更新 WHERE title=默认：用户手动改过名的永不覆盖）；纯附件消息用首个附件
+        # 文件名兜底（前缀按档取）；改名随即下发 session_title 供侧栏就地刷新，不等重拉列表。
         titled = await ensure_session_title(
-            self.sf, session_id, user_text,
-            [a["filename"] for a in row.get("attachments") or []])
+            self.sf, session_id, user_text, row.get("attachments") or [])
         if titled:
             await self.send({"type": "session_title", "title": titled})
         messages = await self._build_messages(session_id, root, cfg, self.send, user_text,

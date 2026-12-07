@@ -33,9 +33,6 @@ async def _session_role(request: Request, session_id: int) -> str | None:
 @router.post("/api/sessions/{session_id}/attachments", status_code=201)
 async def upload_attachment(request: Request, session_id: int, filename: str = ""):
     uid = request.state.actor["id"]
-    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if not ctype.startswith("image/"):
-        raise HTTPException(400, "仅支持图片文件")
     sf = request.app.state.session_factory
     async with sf() as s:
         role = await _session_role(request, session_id)
@@ -44,24 +41,29 @@ async def upload_attachment(request: Request, session_id: int, filename: str = "
         if role != "owner":
             # 上传仅所有者（规格 §2.6/§5.4）：被共享者已可见会话 → 403 诚实口径
             raise HTTPException(403, "仅应用所有者可执行此操作")
-        staged = await att.staged_bytes(sf, session_id)
-    if staged >= att.MAX_MESSAGE_BYTES:
-        raise HTTPException(413, "单条消息图片合计不能超过 10MB")
 
+    # 类型不再准入（ADR-0076 决策 1）：先按较大档收字节，拿到头部才能用魔数定档。
+    # 这个顺序是刻意的——图片的 5MB 闸因此是后置的，别当 bug 挪到流式循环里。
     chunks, total = [], 0
     async for chunk in request.stream():
         total += len(chunk)
-        if total > att.MAX_ATTACHMENT_BYTES:
-            raise HTTPException(413, "单张图片不能超过 5MB")
+        if total > att.MAX_FILE_BYTES:
+            raise HTTPException(413, f"单个文件不能超过 {att.fmt_size(att.MAX_FILE_BYTES)}")
         chunks.append(chunk)
     data = b"".join(chunks)
     if not data:
-        raise HTTPException(400, "图片内容为空")
-    mime = att.sniff_image_mime(data[:32])
-    if mime is None:
-        raise HTTPException(400, "不支持的文件类型（仅 PNG/JPEG/WebP/GIF）")
-    if staged + len(data) > att.MAX_MESSAGE_BYTES:
-        raise HTTPException(413, "单条消息图片合计不能超过 10MB")
+        raise HTTPException(400, "文件内容为空")
+
+    mime = att.sniff_image_mime(data[:32]) or att.FILE_MIME
+    kind = att.kind_for_mime(mime)
+    if len(data) > att.max_bytes_for(kind):
+        raise HTTPException(
+            413, f"单个{att.kind_noun(kind)}不能超过 {att.fmt_size(att.max_bytes_for(kind))}")
+    total_limit = att.total_bytes_for(kind)
+    if total_limit is not None:
+        staged = await att.staged_bytes(sf, session_id, kind)
+        if staged + len(data) > total_limit:
+            raise HTTPException(413, "单条消息图片合计不能超过 10MB")
 
     try:
         return await att.create_attachment(
@@ -79,17 +81,22 @@ async def get_attachment(request: Request, attachment_id: int):
     sf = request.app.state.session_factory
     async with sf() as s:
         row = (await s.execute(text(
-            "SELECT a.storage_path, a.mime, a.filename, a.session_id FROM message_attachment a "
-            "WHERE a.id=:i"), {"i": attachment_id})).mappings().first()
+            "SELECT a.storage_path, a.mime, a.filename, a.kind, a.session_id "
+            "FROM message_attachment a WHERE a.id=:i"), {"i": attachment_id})).mappings().first()
         role = await _session_role(request, row["session_id"]) if row else None
     if not row or role is None:
         raise HTTPException(404, "附件不存在")
     path = att.resolve_storage_path(row["storage_path"])
     if path is None or not path.is_file():
         raise HTTPException(404, "附件不存在")
-    disposition = f"inline; filename*=UTF-8''{quote(row['filename'])}"
+    # 只有图片附件允许同源 inline：文件附件（html / svg 等）按真实类型回显就是
+    # 同域存储型 XSS——读取侧对被共享者开放，见 ADR-0076 决策 4。
+    is_image = row["kind"] == att.KIND_IMAGE
+    media_type = row["mime"] if is_image else att.FILE_MIME
+    mode = "inline" if is_image else "attachment"
+    disposition = f"{mode}; filename*=UTF-8''{quote(row['filename'])}"
     return FileResponse(
-        path, media_type=row["mime"],
+        path, media_type=media_type,
         headers={
             "Content-Disposition": disposition,
             "X-Content-Type-Options": "nosniff",

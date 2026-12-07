@@ -80,6 +80,44 @@ async def test_upload_ref_resolves_bytes_of_own_session(test_engine, tmp_path, m
     assert out["data"] == png_bytes() and out["name"] == "a.png"
 
 
+async def test_upload_ref_limit_follows_kind(test_engine, tmp_path, monkeypatch):
+    """输入件上限按档取值（ADR-0076 决策 5）：文件档吃到 MAX_FILE_BYTES，
+    图片档仍受 MAX_ATTACHMENT_BYTES——把 resolve 里的常量换成任意一个，本用例必红。"""
+    from sqlalchemy import text as sql
+
+    from app.db import make_session_factory
+    from app.services import attachment_service as att
+    from tests.test_agent_loop import mk_session
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(att, "MAX_ATTACHMENT_BYTES", 100)
+    monkeypatch.setattr(att, "MAX_FILE_BYTES", 200)
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    ctx = ToolContext(root=tmp_path, session_id=sid, session_factory=sf, send=Recorder())
+
+    doc = await att.create_attachment(sf, 7, sid, "a.docx",
+                                      b"PK\x03\x04" + b"z" * 150, att.FILE_MIME)
+    assert doc["kind"] == "file"
+    out = await artifact_service.resolve(ctx, f"upload:{doc['id']}")
+    assert len(out["data"]) == 154 and out["name"] == "a.docx"
+
+    # 图片档越限：绕过 create_attachment 的闸直接灌字节 + 改行数，模拟库里既有超限行
+    img = await att.create_attachment(sf, 7, sid, "b.png", png_bytes(), "image/png")
+    payload = png_bytes() + b"y" * 120
+    async with sf() as s:
+        path = img["id"]
+        stored = (await s.execute(sql(
+            "SELECT storage_path FROM message_attachment WHERE id=:i"),
+            {"i": path})).scalar()
+        att.resolve_storage_path(stored).write_bytes(payload)
+        await s.execute(sql("UPDATE message_attachment SET size_bytes=:n WHERE id=:i"),
+                        {"n": len(payload), "i": path})
+        await s.commit()
+    with pytest.raises(artifact_service.ArtifactError) as e:
+        await artifact_service.resolve(ctx, f"upload:{img['id']}")
+    assert "图片" in str(e.value)
+
+
 async def test_upload_ref_of_other_session_or_missing_is_rejected(test_engine, tmp_path, monkeypatch):
     """US-05/06：跨会话、不存在、非数字 id 一律拒。"""
     from app.db import make_session_factory

@@ -256,7 +256,8 @@ export const deleteMemory = (workspaceId, memoryId) =>
 export const uploadAttachment = (sessionId, blob, filename, signal) =>
   http.post(`/sessions/${sessionId}/attachments`, blob, {
     params: { filename },
-    headers: { 'Content-Type': blob.type || 'image/jpeg' }, // 客户端压缩产物恒为 JPEG
+    // 后端以魔数定档、不信任这里（保留原类型只为传输完整）
+    headers: { 'Content-Type': blob.type || 'application/octet-stream' },
     signal,
   })
 export const fetchAttachmentBlob = (url) =>

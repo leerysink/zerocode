@@ -172,6 +172,31 @@ def test_clarify_prompt_orders_plan_before_implementation():
     assert "共用第 8 步那一次征询" in p                              # 不为 ADR 再打断一轮
 
 
+def test_prompt_splits_image_and_file_attachments():
+    """ADR-0076 决策 3 / 7：两档附件各有各的说法——图片＝消息里的 image_url，
+    文件＝平台不代解析，须经 inputs 物化后自行解析，并点名办公三件的库。"""
+    p = build_system_prompt("/ws", "2026-09-17")
+    assert "image_url" in p and "不要假装看过" in p          # 图片档原有告诫不失
+    assert "文件附件" in p and "不代解析" in p
+    assert "inputs" in p and "/scratch/inputs" in p
+    for lib in ("python-docx", "openpyxl", "python-pptx"):
+        assert lib in p
+    assert ".doc" in p and "另存" in p                        # 老 OLE 格式引导另存
+    assert "read_file" in p                                   # 别去工作区找附件
+
+
+def test_run_python_inputs_description_teaches_file_attachments():
+    """工具描述侧同步：inputs 不只收截图，也收文件附件的 upload: 引用。"""
+    import json
+
+    from app.agent import registry
+    spec = registry.spec_of("run_python")
+    assert "upload:" in json.dumps(spec.schema, ensure_ascii=False)
+    assert "文件附件" in json.dumps(spec.schema, ensure_ascii=False)
+    shell = registry.spec_of("run_shell")
+    assert "文件附件" in json.dumps(shell.schema, ensure_ascii=False)
+
+
 def test_prompt_teaches_delegation():
     """ADR-0052 / 规格 §2.6：基础规则里的「委派」小节——何时用、任务书三要素、
     三条禁令（串行依赖/需确认/写盘）与「子 agent 看不到本会话聊天历史」这一硬事实。"""

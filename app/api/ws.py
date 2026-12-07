@@ -226,8 +226,10 @@ async def ws_chat(ws: WebSocket, session_id: int):
                     continue
                 if not text_ and not attachment_ids:
                     continue  # 空消息（无字无图）不打断也不回帧
-                if len(attachment_ids) > attachment_service.MAX_ATTACHMENTS_PER_MESSAGE:
-                    await reject(f"单条消息最多 {attachment_service.MAX_ATTACHMENTS_PER_MESSAGE} 张图片",
+                if len(attachment_ids) > (attachment_service.MAX_ATTACHMENTS_PER_MESSAGE
+                                          + attachment_service.MAX_FILES_PER_MESSAGE):
+                    await reject(f"单条消息最多 {attachment_service.MAX_ATTACHMENTS_PER_MESSAGE} 张图片"
+                                 f"和 {attachment_service.MAX_FILES_PER_MESSAGE} 个文件",
                                  cid, running=session_id in hub.running)
                     continue
 
@@ -245,17 +247,20 @@ async def ws_chat(ws: WebSocket, session_id: int):
                         await reject("上下文压缩中，请稍候", cid, running=True)
                         continue
                     if attachment_ids:
-                        # 能力门按**本 run 实际模型**判定（不是当前默认模型）：
-                        # run 跑的是启动时解析的那个模型，中途换默认不该让插话混进读不懂图的上下文
-                        if hub.run_vision.get(session_id) is not True:
-                            await reject("当前模型不支持图片输入，请切换支持视觉的模型",
-                                         cid, running=True)
-                            continue
+                        # 先解析绑定资格（顺带拿到分档），再判视觉能力：文件附件不进
+                        # 多模态 part，非视觉模型也照样该收（ADR-0076 决策 6）
                         try:
-                            await attachment_service.load_bindable(
+                            bound = await attachment_service.load_bindable(
                                 app.state.session_factory, session_id, attachment_ids)
                         except attachment_service.AttachmentError as e:
                             await reject(str(e), cid, running=True)
+                            continue
+                        # 能力门按**本 run 实际模型**判定（不是当前默认模型）：
+                        # run 跑的是启动时解析的那个模型，中途换默认不该让插话混进读不懂图的上下文
+                        has_image = any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
+                        if has_image and hub.run_vision.get(session_id) is not True:
+                            await reject("当前模型不支持图片输入，请切换支持视觉的模型",
+                                         cid, running=True)
                             continue
                     cfg_now = await config_getter()
                     cap = int(cfg_now.get("agent.steering_queue_max", 20) or 20)
@@ -278,7 +283,7 @@ async def ws_chat(ws: WebSocket, session_id: int):
                     hub.running.add(session_id)
                     try:
                         try:
-                            await attachment_service.load_bindable(
+                            bound = await attachment_service.load_bindable(
                                 app.state.session_factory, session_id, attachment_ids)
                         except attachment_service.AttachmentError as e:
                             hub.running.discard(session_id)
@@ -287,7 +292,9 @@ async def ws_chat(ws: WebSocket, session_id: int):
                         cfg_now = await config_getter()
                         model_cfg = await resolve_model(
                             app.state.session_factory, session_id, cfg_now)
-                        if not model_cfg.get("supports_vision"):
+                        # 视觉门只管图片附件：文件附件走数据引用，非视觉模型也该收
+                        if (any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
+                                and not model_cfg.get("supports_vision")):
                             hub.running.discard(session_id)
                             await reject("当前模型不支持图片输入，请切换支持视觉的模型",
                                          cid, running=False)

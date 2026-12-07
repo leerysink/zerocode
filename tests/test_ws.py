@@ -915,6 +915,43 @@ def test_ws_manual_compact(client):
 # ---------- 聊天图片输入（WS 协议） ----------
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+DOCX = b"PK\x03\x04\x14\x00" + b"\x00" * 64
+
+
+def _upload_doc(client, sid, name="需求.docx"):
+    r = client.post(f"/api/sessions/{sid}/attachments", params={"filename": name},
+                    content=DOCX, headers={"Content-Type": "application/octet-stream"})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_ws_file_message_allowed_without_vision(client, monkeypatch, tmp_path):
+    """US-20：文件附件不进多模态 part，非视觉模型（默认能力位 false）也该收。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    att_row = _upload_doc(client, client.zc_sid)
+    assert att_row["kind"] == "file"
+    client.app.state.llm_factory = lambda cfg: ScriptedLLM([done("读到了")])
+    with client.websocket_connect(f"/ws/chat/{client.zc_sid}") as ws:
+        ws.send_json({"type": "user_message", "content": "这份文档讲了什么",
+                      "attachment_ids": [att_row["id"]], "client_msg_id": "c-doc"})
+        for _ in range(8):
+            if ws.receive_json()["type"] == "status":
+                break
+    rows = client.get(f"/api/sessions/{client.zc_sid}/messages").json()
+    assert [r["role"] for r in rows] == ["user", "assistant"]
+    assert rows[0]["attachments"][0]["kind"] == "file"
+
+
+def test_ws_mixed_message_still_needs_vision(client, monkeypatch, tmp_path):
+    """同一条里只要含图片附件，视觉门照样生效——文件附件不豁免图片的能力要求。"""
+    monkeypatch.setenv("ZEROCODE_DATA_DIR", str(tmp_path / "data"))
+    img, doc = _upload(client, client.zc_sid), _upload_doc(client, client.zc_sid)
+    with client.websocket_connect(f"/ws/chat/{client.zc_sid}") as ws:
+        ws.send_json({"type": "user_message", "content": "",
+                      "attachment_ids": [img["id"], doc["id"]], "client_msg_id": "c-mix"})
+        ev = _reject_event(ws)
+    assert ev["type"] == "busy" and ev["client_msg_id"] == "c-mix"
+    assert client.get(f"/api/sessions/{client.zc_sid}/messages").json() == []
 
 
 def _vision_model(client, vision=True):

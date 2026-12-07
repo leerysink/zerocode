@@ -35,6 +35,8 @@ vi.mock('../composables/useImageAttachments', async () => {
       items: attState.items,
       error: attState.error,
       count: computed(() => attState.items.value.length),
+      imageCount: computed(() => attState.items.value.filter((i) => i.kind !== 'file').length),
+      fileCount: computed(() => attState.items.value.filter((i) => i.kind === 'file').length),
       uploading: computed(() => attState.items.value.some((i) => i.status === 'uploading')),
       hasFailed: computed(() => attState.items.value.some((i) => i.status === 'failed')),
       addFiles: attState.addFiles,
@@ -120,6 +122,48 @@ it('上传中或非视觉模型带附件时发送按钮禁用', async () => {
   await nextTick()
   expect(w.find('.zc-send-btn').attributes('disabled')).toBeDefined()
   expect(w.text()).toContain('当前模型不支持图片输入')
+})
+
+it('文件附件不受视觉门禁限制，且渲染文件卡', async () => {
+  const w = mountInput()
+  useChatStore().visionSupported = false
+  attState.items.value = [{
+    key: 'f', status: 'ready', id: 9, kind: 'file',
+    filename: '需求.docx', size_bytes: 2048, url: '/api/attachments/9',
+  }]
+  await nextTick()
+  expect(w.find('.zc-send-btn').attributes('disabled')).toBeUndefined()
+  expect(w.text()).not.toContain('当前模型不支持图片输入')
+  expect(w.find('.zc-attach-item.is-file').exists()).toBe(true)
+  expect(w.find('.zc-file-ext').text()).toBe('docx')
+  expect(w.find('.zc-file-name').text()).toBe('需求.docx')
+  expect(w.find('.zc-attach-count').text()).toContain('图片 0/4')
+  expect(w.find('.zc-attach-count').text()).toContain('文件 1/4')
+})
+
+it('图片附件在非视觉模型下仍被拦（分档不互相豁免）', async () => {
+  const w = mountInput()
+  useChatStore().visionSupported = false
+  attState.items.value = [{ key: 'i', status: 'ready', id: 8, kind: 'image', url: '/api/attachments/8' }]
+  await nextTick()
+  expect(w.find('.zc-send-btn').attributes('disabled')).toBeDefined()
+  expect(w.find('.zc-attach-item').classes()).toContain('is-image')
+})
+
+it('两档都计满才禁用回形针按钮', async () => {
+  const w = mountInput()
+  attState.items.value = [
+    ...Array.from({ length: 4 }, (_, i) => ({ key: `i${i}`, status: 'ready', kind: 'image', id: i })),
+    ...Array.from({ length: 3 }, (_, i) => ({ key: `f${i}`, status: 'ready', kind: 'file', id: 100 + i })),
+  ]
+  await nextTick()
+  expect(w.find('.zc-attach-btn').classes()).not.toContain('is-disabled')
+  attState.items.value = [
+    ...Array.from({ length: 4 }, (_, i) => ({ key: `i${i}`, status: 'ready', kind: 'image', id: i })),
+    ...Array.from({ length: 4 }, (_, i) => ({ key: `f${i}`, status: 'ready', kind: 'file', id: 100 + i })),
+  ]
+  await nextTick()
+  expect(w.find('.zc-attach-btn').classes()).toContain('is-disabled')
 })
 
 it('发送成功清空文字与附件，失败保留', async () => {

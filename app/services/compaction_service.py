@@ -18,8 +18,8 @@ SUMMARY_PROMPT = (
     "你是会话摘要器。把此前摘要与本段新增对话、工具结果合并为一份覆盖全部历史的摘要，"
     "压缩为继续工作所需的最小上下文。"
     "必须保留：任务目标、关键决策、涉及文件与改动、当前任务清单、遗留问题、"
-    "带图消息记录（消息序号与文件名）。"
-    "摘要里的文件名不等于图片内容，不要写成已经看过图。"
+    "带附件消息记录（消息序号与文件名、分档）。"
+    "摘要里的文件名不等于附件内容：图片没内联就是没看过，文档没解析过就是没读过。"
     "直接输出摘要正文，不要客套；全文不超过 8000 字。")
 
 async def latest(sf, session_id: int) -> tuple[str | None, int]:
@@ -34,9 +34,16 @@ async def rows_after(sf, session_id: int, after_seq: int) -> list[dict]:
         rows = (await s.execute(text(
             "SELECT m.id, m.seq, m.role, COALESCE(m.context_content, m.content) AS content, "
             "m.tool_result, COALESCE(a.cnt, 0) AS attachment_count, "
-            "COALESCE(a.names, '') AS attachment_names "
+            "COALESCE(a.names, '') AS attachment_names, "
+            "COALESCE(a.img_cnt, 0) AS image_count, COALESCE(a.img_names, '') AS image_names, "
+            "COALESCE(a.file_cnt, 0) AS file_count, COALESCE(a.file_names, '') AS file_names "
             "FROM message m LEFT JOIN ("
-            "  SELECT message_id, count(*) AS cnt, string_agg(filename, ', ' ORDER BY id) AS names "
+            "  SELECT message_id, count(*) AS cnt, "
+            "         string_agg(filename, ', ' ORDER BY id) AS names, "
+            "         count(*) FILTER (WHERE kind = 'image') AS img_cnt, "
+            "         string_agg(filename, ', ' ORDER BY id) FILTER (WHERE kind = 'image') AS img_names, "
+            "         count(*) FILTER (WHERE kind = 'file') AS file_cnt, "
+            "         string_agg(filename, ', ' ORDER BY id) FILTER (WHERE kind = 'file') AS file_names "
             "  FROM message_attachment WHERE message_id IS NOT NULL GROUP BY message_id"
             ") a ON a.message_id = m.id "
             "WHERE m.session_id=:i AND m.seq > :a AND m.parent_tool_call_id IS NULL "
@@ -50,7 +57,8 @@ def estimate_chars(rows: list[dict]) -> int:
         n += len(r.get("content") or "")
         if r.get("tool_result") is not None:
             n += len(json.dumps(r["tool_result"], ensure_ascii=False))
-        n += IMAGE_CHAR_EQUIVALENT * int(r.get("attachment_count") or 0)
+        # 等价字符只按图片附件计：文件附件不进上下文，在摘要里就是一行文件名
+        n += IMAGE_CHAR_EQUIVALENT * int(r.get("image_count") or 0)
     return n
 
 async def compact(sf, llm, session_id: int, send, keep_recent: int = 8) -> dict | None:
@@ -72,8 +80,13 @@ async def compact(sf, llm, session_id: int, send, keep_recent: int = 8) -> dict 
         body = r["content"]
         if r["role"] == "tool" and r["tool_result"] is not None:
             body = json.dumps(r["tool_result"], ensure_ascii=False)
-        if r.get("attachment_count"):
-            body = (body or "") + f"\n[图片 ×{r['attachment_count']}：{r['attachment_names']}]"
+        notes = []
+        if r.get("image_count"):
+            notes.append(f"[图片 ×{r['image_count']}：{r['image_names']}]")
+        if r.get("file_count"):
+            notes.append(f"[文件 ×{r['file_count']}：{r['file_names']}]")
+        if notes:
+            body = (body or "") + "\n" + "\n".join(notes)
         lines.append(f"[{r['seq']}][{r['role']}] {body}")
     body = "\n".join(lines)
     digest = (f"[此前摘要]\n{prev}\n\n[本段新增]\n{body}" if prev else body)[:120_000]

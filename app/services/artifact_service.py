@@ -45,7 +45,7 @@ async def _resolve_upload(ctx, payload: str) -> dict:
         raise ArtifactError("当前上下文没有会话库，附件引用无处解析")
     async with ctx.session_factory() as s:
         row = (await s.execute(text(
-            "SELECT filename, storage_path FROM message_attachment "
+            "SELECT filename, kind, storage_path FROM message_attachment "
             "WHERE id=:i AND session_id=:sid"),
             {"i": int(payload), "sid": ctx.session_id})).mappings().first()
     if row is None:
@@ -54,6 +54,9 @@ async def _resolve_upload(ctx, payload: str) -> dict:
     if p is None or not p.is_file():
         raise ArtifactError("附件文件已清理，请重新上传")
     data = p.read_bytes()
-    if len(data) > att.MAX_ATTACHMENT_BYTES:
-        raise ArtifactError(f"附件超过 {att.MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB 上限")
+    # 上限按档取：文件附件（20MB）与图片附件（5MB）不是一个预算，
+    # 写死单一常量会让大 pptx「能传进来、喂不进沙箱」（ADR-0076 决策 5）
+    limit = att.max_bytes_for(row["kind"])
+    if len(data) > limit:
+        raise ArtifactError(f"单个{att.kind_noun(row['kind'])}附件不能超过 {att.fmt_size(limit)}")
     return {"name": row["filename"], "data": data}

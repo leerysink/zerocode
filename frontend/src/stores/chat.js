@@ -629,8 +629,9 @@ export const useChatStore = defineStore('chat', {
         this.hint = COMPACT_HINT
         return false
       }
-      // 非视觉模型带图会被后端拒或把图片丢掉：本地先拦下，既不产生气泡也不进 outbox
-      if (attachments.length && !this.visionSupported) {
+      // 非视觉模型带图会被后端拒或把图片丢掉：本地先拦下，既不产生气泡也不进 outbox。
+      // 只管图片附件——文件附件不进多模态 part，非视觉模型也照样能发（ADR-0076）
+      if (attachments.some((a) => a.kind !== 'file') && !this.visionSupported) {
         this.hint = '当前模型不支持图片输入，请切换支持视觉的模型'
         return false
       }
@@ -704,7 +705,7 @@ export const useChatStore = defineStore('chat', {
         const texts = stranded.map((m) => m.content).filter(Boolean)
         this.rejectedDraft = texts.join('\n\n')
         this.rejectedAttachments = stranded.flatMap((m) => m.attachments || [])
-        this.hint = `本轮已停止：${stranded.length} 条插话未送达，文本与图片已退回输入框`
+        this.hint = `本轮已停止：${stranded.length} 条插话未送达，文本与附件已退回输入框`
       }
       this.pendingOutbox = {}
       this.pendingEcho = ''
@@ -741,7 +742,7 @@ export const useChatStore = defineStore('chat', {
             if (this.currentSessionId !== sid) return
             this.rejectedDraft = text
             this.rejectedAttachments = atts
-            this.hint = '图片重新上传失败，请重新粘贴后再发'
+            this.hint = '附件重新上传失败，请重新拖入后再发'
             return
           }
           if (this.currentSessionId !== sid) return

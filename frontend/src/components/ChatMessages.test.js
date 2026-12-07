@@ -106,6 +106,34 @@ it('排队角标与图片共存', () => {
   expect(w.find('.zc-bubble-images').exists()).toBe(true)
 })
 
+it('文件附件渲染下载卡而不是图片预览', () => {
+  const w = mountMessages([{
+    role: 'user', content: '读这份文档',
+    attachments: [
+      { id: 1, filename: 'a.png', kind: 'image', url: '/api/attachments/1' },
+      { id: 2, filename: '需求.docx', kind: 'file', size_bytes: 4096, url: '/api/attachments/2' },
+    ],
+  }])
+  const file = w.find('.zc-bubble-file')
+  expect(file.exists()).toBe(true)
+  expect(file.attributes('href')).toBe('/api/attachments/2')
+  expect(file.attributes('download')).toBe('需求.docx')
+  expect(file.find('.zc-bubble-file-ext').text()).toBe('docx')
+  expect(file.text()).toContain('4.0 KB')
+  // 图片仍走预览组，文件不会被喂进 a-image
+  expect(w.findAll('.zc-bubble-images img').length).toBe(1)
+})
+
+it('无扩展名的文件附件角标回落为「文件」', () => {
+  const w = mountMessages([{
+    role: 'user', content: '',
+    attachments: [{ id: 3, filename: 'dump', kind: 'file', url: '/api/attachments/3' }],
+  }])
+  expect(w.find('.zc-bubble-file').exists()).toBe(true)
+  expect(w.find('.zc-bubble-images').exists()).toBe(true)
+  expect(w.find('.zc-bubble-file-ext').text()).toBe('文件')
+})
+
 // ---- 预览工具结果卡与重启确认卡（规格 2026-10-29-agent-preview-tools §8）----
 
 describe('预览工具在消息流里的渲染', () => {

@@ -13,7 +13,7 @@ import ChatAppActions from './ChatAppActions.vue'
 import { activeMentionToken, applyMention } from '../utils/mentions'
 import { flattenTree } from '../utils/tree'
 import { useImageAttachments } from '../composables/useImageAttachments'
-import { MAX_ATTACHMENTS, formatBytes } from '../utils/imageAttachments'
+import { MAX_ATTACHMENTS, MAX_FILES, fileExt, formatBytes } from '../utils/imageAttachments'
 
 // running 只驱动「停止/发送」切换与占位文案；能不能发由 store.send 判定（并回 hint/草稿）
 defineProps({ running: { type: Boolean, default: false } })
@@ -23,30 +23,33 @@ const chatStore = useChatStore()
 const text = ref('')
 const textareaRef = ref(null)
 
-// ---- 图片附件：粘贴 / 拖拽 / 文件选择三入口共用同一条 校验→压缩→上传 队列 ----
+// ---- 聊天附件：粘贴 / 拖拽 / 文件选择三入口共用同一条 校验→（候选图片）压缩→上传 队列 ----
 const fileInputRef = ref(null)
 const dragOver = ref(false)
 const {
   items: attachmentItems, error: attachmentError, count: attachmentCount,
+  imageCount: imageAttachCount, fileCount: fileAttachCount,
   uploading: attachmentsUploading, hasFailed: attachmentsFailed,
   addFiles, remove: removeAttachment, retry: retryAttachment,
   clear: clearAttachments, readyItems, mergeRejected,
 } = useImageAttachments(() => chatStore.currentSessionId)
 
+// 视觉能力只管图片附件：文件附件不进多模态 part，非视觉模型也该发（ADR-0076 决策 6）
+const hasReadyImage = computed(() => readyItems().some((a) => a.kind !== 'file'))
 const visionBlocked = computed(
-  () => attachmentCount.value > 0 && !chatStore.visionSupported)
+  () => attachmentItems.value.some((i) => i.kind !== 'file') && !chatStore.visionSupported)
 const canSend = computed(() => {
   const ready = readyItems().length
   return (!!text.value.trim() || ready > 0)
     && !attachmentsUploading.value
     && !attachmentsFailed.value
     && !chatStore.compacting
-    && (ready === 0 || chatStore.visionSupported)
+    && (!hasReadyImage.value || chatStore.visionSupported)
 })
 const hintText = computed(() => {
   if (chatStore.hint) return chatStore.hint
   if (attachmentError.value) return attachmentError.value
-  if (attachmentsUploading.value) return '图片上传中…'
+  if (attachmentsUploading.value) return '附件上传中…'
   return 'Enter 发送 / Shift+Enter 换行'
 })
 
@@ -205,8 +208,12 @@ function requestCompact() {
         当前模型不支持图片输入，请切换支持视觉的模型
       </div>
       <div class="zc-attach-list">
-        <div v-for="it in attachmentItems" :key="it.key" class="zc-attach-item" :class="`is-${it.status}`">
-          <img class="zc-attach-thumb" :src="it.previewUrl" :alt="it.filename" />
+        <div v-for="it in attachmentItems" :key="it.key" class="zc-attach-item" :class="[`is-${it.status}`, it.kind === 'file' ? 'is-file' : 'is-image']">
+          <template v-if="it.kind === 'file'">
+            <span class="zc-file-ext">{{ fileExt(it.filename) || '文件' }}</span>
+            <span class="zc-file-name" :title="it.filename">{{ it.filename }}</span>
+          </template>
+          <img v-else class="zc-attach-thumb" :src="it.previewUrl" :alt="it.filename" />
           <a-spin v-if="it.status === 'compressing' || it.status === 'uploading'" size="small" class="zc-attach-spin" />
           <div v-else-if="it.status === 'failed'" class="zc-attach-fail">
             <a-button type="link" size="small" @click="retryAttachment(it.key)">重试</a-button>
@@ -216,7 +223,9 @@ function requestCompact() {
           <span v-if="it.size_bytes" class="zc-attach-size">{{ formatBytes(it.size_bytes) }}</span>
         </div>
       </div>
-      <span class="zc-attach-count">{{ attachmentCount }}/{{ MAX_ATTACHMENTS }}</span>
+      <span class="zc-attach-count">
+        图片 {{ imageAttachCount }}/{{ MAX_ATTACHMENTS }} · 文件 {{ fileAttachCount }}/{{ MAX_FILES }}
+      </span>
     </div>
     <div class="zc-input-wrap">
       <a-textarea
@@ -247,7 +256,7 @@ function requestCompact() {
         <a-button
           size="small"
           class="zc-attach-btn"
-          :disabled="attachmentCount >= MAX_ATTACHMENTS"
+          :disabled="imageAttachCount >= MAX_ATTACHMENTS && fileAttachCount >= MAX_FILES"
           @click="openFilePicker"
         >
           <template #icon><paper-clip-outlined /></template>
@@ -255,7 +264,6 @@ function requestCompact() {
         <input
           ref="fileInputRef"
           type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
           multiple
           class="zc-file-input"
           @change="onFileChange"
@@ -377,6 +385,22 @@ function requestCompact() {
   overflow: hidden; background: var(--zc-bg-attach);
 }
 .zc-attach-thumb { width: 56px; height: 56px; object-fit: cover; display: block; }
+/* 文件附件卡：文件名要看得全，所以横向铺开而不是方块 */
+.zc-attach-item.is-file {
+  display: flex; align-items: center; gap: 6px;
+  width: auto; max-width: 210px; padding: 0 20px 0 4px;
+  border: 1px solid var(--zc-border);
+}
+.zc-file-ext {
+  flex: none; width: 34px; height: 34px; border-radius: 4px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  color: var(--zc-primary); background: var(--zc-overlay-light);
+}
+.zc-file-name {
+  max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--zc-text);
+}
 .zc-attach-spin { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--zc-overlay-light); }
 .zc-attach-remove { position: absolute; top: 0; right: 0; min-width: 18px; height: 18px; padding: 0; line-height: 18px; }
 .zc-attach-fail {

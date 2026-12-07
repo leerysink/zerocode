@@ -25,6 +25,11 @@ import WebDownloadCard from './WebDownloadCard.vue'
 import RunPythonCard from './RunPythonCard.vue'
 import ImportArtifactCard from './ImportArtifactCard.vue'
 import ChatPromptRail from './ChatPromptRail.vue'
+import { fileExt, formatBytes } from '../utils/imageAttachments'
+
+// 附件两档：图片走预览组，文件走下载卡（服务端 kind 说了算，ADR-0076）
+const imageAtts = (atts) => (atts || []).filter((a) => a.kind !== 'file')
+const fileAtts = (atts) => (atts || []).filter((a) => a.kind === 'file')
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -252,9 +257,21 @@ onBeforeUnmount(cancelFill)
           <div v-if="item.m.role === 'user'" class="zc-msg is-user" :data-prompt-index="item.i">
             <div class="zc-bubble">
               <div v-if="item.m.attachments && item.m.attachments.length" class="zc-bubble-images">
-                <a-image-preview-group>
-                  <a-image v-for="a in item.m.attachments" :key="a.id" :src="a.url" :alt="a.filename" :width="160" />
+                <a-image-preview-group v-if="imageAtts(item.m.attachments).length">
+                  <a-image v-for="a in imageAtts(item.m.attachments)" :key="a.id" :src="a.url" :alt="a.filename" :width="160" />
                 </a-image-preview-group>
+                <a
+                  v-for="a in fileAtts(item.m.attachments)"
+                  :key="a.id"
+                  class="zc-bubble-file"
+                  :href="a.url"
+                  :download="a.filename"
+                  :title="a.filename"
+                >
+                  <span class="zc-bubble-file-ext">{{ fileExt(a.filename) || '文件' }}</span>
+                  <span class="zc-bubble-file-name">{{ a.filename }}</span>
+                  <span v-if="a.size_bytes" class="zc-bubble-file-size">{{ formatBytes(a.size_bytes) }}</span>
+                </a>
               </div>
               <span v-if="item.m.content" class="zc-bubble-text">{{ item.m.content }}</span>
               <span v-if="item.m.queued" class="zc-queued">排队中</span>
@@ -432,6 +449,26 @@ onBeforeUnmount(cancelFill)
   overflow: hidden;
   border-radius: 8px;
 }
+/* 文件附件卡：整行铺开，文件名要看得全；href 即下载（服务端回 attachment） */
+.zc-bubble-file {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--zc-border); background: var(--zc-bg-attach);
+  color: inherit; text-decoration: none;
+}
+.zc-bubble-file:hover { border-color: var(--zc-primary); }
+.zc-bubble-file-ext {
+  flex: none; min-width: 30px; height: 22px; padding: 0 4px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 600; text-transform: uppercase;
+  color: var(--zc-primary); background: var(--zc-overlay-light);
+}
+.zc-bubble-file-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px;
+}
+.zc-bubble-file-size { flex: none; font-size: 10px; color: var(--zc-text-sub); }
 .zc-bubble-images :deep(img) {
   width: 160px;
   height: 160px;

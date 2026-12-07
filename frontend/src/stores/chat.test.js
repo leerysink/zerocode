@@ -240,6 +240,26 @@ describe('chat store 图片发送（票 001/003/006）', () => {
     assert.deepEqual(Object.keys(s.pendingOutbox), [])
   })
 
+  it('非视觉模型带文件附件仍可发送（ADR-0076 决策 6）', () => {
+    const s = wsStore()
+    s.visionSupported = false
+    const doc = { id: 7, filename: '需求.docx', kind: 'file', mime: 'application/octet-stream', size_bytes: 4096, url: '/api/attachments/7' }
+    assert.equal(s.send({ text: '读这个', attachments: [doc] }), true)
+    assert.equal(s.messages.length, 1)
+    const payload = JSON.parse(s._ws.send.mock.calls[0][0])
+    assert.deepEqual(payload.attachment_ids, [7])
+    assert.deepEqual(s.messages[0].attachments, [doc])
+  })
+
+  it('图片与文件混合时视觉门照样生效，文件不豁免图片', () => {
+    const s = wsStore()
+    s.visionSupported = false
+    const doc = { id: 8, filename: 'a.docx', kind: 'file' }
+    assert.equal(s.send({ text: '一起看', attachments: [att, doc] }), false)
+    assert.equal(s.messages.length, 0)
+    assert.deepEqual(Object.keys(s.pendingOutbox), [])
+  })
+
   it('busy 带 client_msg_id 时回滚对应气泡并恢复文字与附件', () => {
     const s = wsStore()
     s.visionSupported = true

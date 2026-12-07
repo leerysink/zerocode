@@ -309,7 +309,9 @@ _INPUTS_SCHEMA = {"type": "array", "maxItems": INPUTS_MAX_ITEMS,
                                            "path": {"type": "string",
                                                     "maxLength": INPUTS_PATH_MAX_CHARS}},
                             "required": ["ref"]},
-                  "description": "输入件（≤10 条）：本会话数据引用（截图 shot:/附件 upload:），"
+                  "description": "输入件（≤10 条）：本会话数据引用——截图 shot:<文件名>、"
+                                 "聊天附件 upload:<附件ID>（图片附件与文件附件都可；"
+                                 "文件附件平台不代解析，物化后自行读），"
                                  "平台在容器启动前物化到 /scratch/inputs/；path 为可选相对目标名"}
 
 _RUN_PYTHON = _fn(

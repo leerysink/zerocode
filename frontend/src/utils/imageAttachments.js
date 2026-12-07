@@ -1,20 +1,44 @@
-// 聊天图片附件：类型/体积校验、浏览器端压缩与客户端消息 ID。
-// 纯决策函数与 canvas 压缩分开，happy-dom 只测前者。
+// 聊天附件：图片附件 / 文件附件两档的类型判定、体积校验与浏览器端压缩。
+// 分档权威在服务端的魔数（ADR-0076），这里的候选判定只决定「要不要走 canvas 压缩」，
+// 不是准入闸——任何类型都收。纯决策函数与 canvas 压缩分开，happy-dom 只测前者。
 export const MAX_ATTACHMENTS = 4
+export const MAX_FILES = 4
 export const MAX_SOURCE_BYTES = 20 * 1024 * 1024
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+export const MAX_FILE_BYTES = 20 * 1024 * 1024
 export const MAX_MESSAGE_BYTES = 10 * 1024 * 1024
 export const MAX_IMAGE_EDGE = 2048
 export const TARGET_IMAGE_BYTES = 1.5 * 1024 * 1024
-export const ACCEPTED_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+export const CANDIDATE_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+
+export function isImageCandidate(file) {
+  return CANDIDATE_IMAGE_MIMES.includes(file.type)
+}
+
+export function fileExt(name) {
+  const base = String(name || '').split(/[\\/]/).pop()
+  const i = base.lastIndexOf('.')
+  return i > 0 ? base.slice(i + 1).toLowerCase() : ''
+}
 
 export function validateImageFile(file, currentCount) {
   if (currentCount + 1 > MAX_ATTACHMENTS) return `最多 ${MAX_ATTACHMENTS} 张图片`
-  if (!ACCEPTED_IMAGE_MIMES.includes(file.type)) {
-    return '不支持的文件类型，仅支持 PNG / JPEG / WebP / GIF'
-  }
   if (file.size > MAX_SOURCE_BYTES) return '单张图片不能超过 20MB'
   return null
+}
+
+export function validateFileEntry(file, currentCount) {
+  if (currentCount + 1 > MAX_FILES) return `最多 ${MAX_FILES} 个文件`
+  if (!file.size) return '文件内容为空'
+  if (file.size > MAX_FILE_BYTES) return '单个文件不能超过 20MB'
+  return null
+}
+
+// 入口统一分档：候选图片走压缩链的校验，其余走文件档
+export function validateIncoming(file, counts = {}) {
+  return isImageCandidate(file)
+    ? validateImageFile(file, counts.image || 0)
+    : validateFileEntry(file, counts.file || 0)
 }
 
 export function validateCompressed(blob, items) {
