@@ -1,5 +1,6 @@
 """Task 10：系统提示词包含新能力约定。"""
 from app.agent.prompts import build_system_prompt
+from tests.prompt_asserts import has_skills_block
 
 def test_prompt_mentions_new_capabilities():
     p = build_system_prompt("/ws", "2026-09-17")
@@ -18,7 +19,7 @@ def test_available_skills_block_rendered():
     # 附渐进披露规则（相关时才 read_file 读 SKILL.md 全文）
     p = build_system_prompt("/ws", "2026-09-17", skills=[
         {"name": "PDF 导出", "description": "生成 PDF", "path": "/data/users/1/skills/pdf"}])
-    assert "<available_skills>" in p and "</available_skills>" in p
+    assert has_skills_block(p) and "</available_skills>" in p
     assert "PDF 导出" in p and "生成 PDF" in p and "/data/users/1/skills/pdf" in p
     assert "read_file" in p and "SKILL.md" in p
     assert "run_python" in p and "skill_dir" in p   # ADR-0060：技能脚本执行入口要教会模型
@@ -26,7 +27,7 @@ def test_available_skills_block_rendered():
 
 def test_no_available_skills_block_when_empty():
     # 反例守卫：无启用技能不渲染空块（省 token，与 <current_todos> 同惯例）
-    assert "<available_skills>" not in build_system_prompt("/ws", "2026-09-17", skills=[])
+    assert not has_skills_block(build_system_prompt("/ws", "2026-09-17", skills=[]))
     assert "<available_skills>" not in build_system_prompt("/ws", "2026-09-17")
 
 

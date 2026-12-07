@@ -4,6 +4,7 @@ from app.db import make_session_factory
 from app.agent.llm import ScriptedLLM
 from app.agent.loop import AgentRunner
 from app.services.message_service import add_message
+from tests.prompt_asserts import has_skills_block
 
 def delta(t):
     return {"type": "content_delta", "content": t}
@@ -707,7 +708,7 @@ async def test_enabled_skill_injected(test_engine, tmp_path):
     await _add_skill(test_engine, uid, "pdf", "PDF 导出", "生成 PDF 报告",
                      str(tmp_path / "skills" / "pdf"), enabled=True)
     c = await _system_content(test_engine, sf, sid)
-    assert "<available_skills>" in c and "PDF 导出" in c and "生成 PDF 报告" in c
+    assert has_skills_block(c) and "PDF 导出" in c and "生成 PDF 报告" in c
     assert str(tmp_path / "skills" / "pdf") in c  # 母本目录绝对路径入清单
 
 
@@ -730,7 +731,7 @@ async def test_no_available_skills_block_without_enabled(test_engine, tmp_path):
     sf = make_session_factory(test_engine)
     await _add_skill(test_engine, uid, "off", "停用技能", "停用", str(tmp_path / "b"), enabled=False)
     c = await _system_content(test_engine, sf, sid)
-    assert "<available_skills>" not in c
+    assert not has_skills_block(c)
 
 
 @pytest.mark.asyncio

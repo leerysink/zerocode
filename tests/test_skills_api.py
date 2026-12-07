@@ -10,6 +10,8 @@ import re
 import pytest
 from pathlib import Path
 
+from tests.prompt_asserts import has_skills_block
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -491,7 +493,7 @@ async def test_full_chain_install_inject_read_disable_delete(client, tmp_path):
     assert status == "idle", evs
     assert not [e for e in evs if e["type"] == "error"]
     sys_text = llm.received[0][0]["content"]
-    assert "<available_skills>" in sys_text and sk["name"] in sys_text and str(skill_dir) in sys_text
+    assert has_skills_block(sys_text) and sk["name"] in sys_text and str(skill_dir) in sys_text
 
     # 3) 受控读面经生产接线生效：读取路径从注入文本里抽取（真数据流绑定，复审 Minor-4），
     #    脚本轮次发 read_file tool_call，由 loop 内 _skills_root_of 拼的 ToolContext 执行
@@ -523,7 +525,7 @@ async def test_full_chain_install_inject_read_disable_delete(client, tmp_path):
     status3, evs3, llm3 = await _e2e_run(sf, sid, [_e2e_turn("再看")])
     assert status3 == "idle", evs3
     sys2_text = llm3.received[0][0]["content"]
-    assert "<available_skills>" not in sys2_text and sk["name"] not in sys2_text
+    assert not has_skills_block(sys2_text) and sk["name"] not in sys2_text
 
     # 6) 删除→行与盘同清（故事8 先删盘后删行）
     rd = await client.delete(f"/api/skills/{sk['id']}")
