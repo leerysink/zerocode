@@ -215,8 +215,13 @@
   无功能损害，接受该代价，换取不做浏览器端魔数读取的复杂度。
 - **磁盘占用面扩大是明确接受的**：单条消息最多 4 个 20MB 文件，清理机制沿用（未绑定 24h、删会话清目录）。
   文件附件不占模型 token，只占数据区。
-- **`inputs` 体量待实测**：10 条 × 20MB 物化进一次性容器 scratch，与镜像 mem/disk 限额是否冲突需要跑一轮
-  真实 pptx/xlsx 验收；若冲突，收口方式是调 `inputs` 条数而非附件单件上限。
+- **`inputs` 体量已实测（2026-12-07，探针 `.scratch/chat-file-attachment/measure_inputs.py`）**：
+  真正的约束不是容器限额，而是既有的 `SCRATCH_BYTES_CAP = 100MB`（`app/agent/python_tools.py:39`）。
+  5 × 20MB = 100MB 物化 + 一次容器执行 **1.9s、exit 0**，容器内字节与库里 `size_bytes` 逐字节相符；
+  10 × 20MB = 200MB 在物化前就被总量闸拒掉（3.6s 返回，scratch 零写入），错因是模型可自修的
+  「输入件总量超出 scratch 配额，请减少输入件」。因此**不需要收紧文件单件 20MB 上限**——
+  一条消息的额度（4 × 20MB = 80MB）恒在配额之内，只有跨多条消息累计才会撞闸。
+  容器的 `--memory 1g / --cpus 1 / --pids-limit 256` 是脚本执行限额，与 scratch 占用无关。
 - **不改列名与函数名**：`MAX_ATTACHMENT_BYTES`、`sniff_image_mime`、`ALLOWED_IMAGE_MIMES` 等既有标识符保留
   （前者语义变窄、后者降级为分档表），避免一次功能改动带上全库改名噪声。新增常量建议 `MAX_FILE_BYTES`、
   `MAX_FILES_PER_MESSAGE`、`KIND_IMAGE` / `KIND_FILE`。
