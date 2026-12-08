@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.deploy import provision, scaffold
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK   # 导入应用的栈键（单点定义在 manifest，勿另立字面量）
 from app.deploy.nics import app_url
 from app.deploy.ports import allocate_pair
 from app.deploy import quota

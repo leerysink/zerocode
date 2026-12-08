@@ -955,3 +955,45 @@ def test_dev_compose_blank_mirror_env_counts_as_unset(monkeypatch, value):
     y = compose.render_dev_compose(META)
     assert "PIP_INDEX_URL" not in y and "NPM_CONFIG_REGISTRY" not in y
     assert 'APP_PORT: "8000"\n    command:' in y
+
+
+# ==== 票 001：渲染入参从「栈键字典」扩成「清单对象」，五栈产物一个字节都不许动 ====
+
+def test_springboot_and_mobile_match_golden_files():
+    """补齐五栈的产物级钉子：springboot dev/prod 与移动栈 dev 此前只有模板级断言。
+
+    golden 是仓外硬事实（重构前生成），要动它必须显式重生；这三条是「渲染器改造不许扰动存量栈」
+    的牙齿——没有它们，`render_dev_compose` 内部换成读清单字段时不会有任何用例变红。
+    """
+    golden = Path(__file__).parent / "golden"
+    assert compose.render_dev_compose(META_SB) == \
+        (golden / "dev-compose.springboot.yml").read_text(encoding="utf-8")
+    assert compose.render_prod_compose(META_SB) == \
+        (golden / "prod-compose.springboot.yml").read_text(encoding="utf-8")
+    assert compose.render_dev_compose(META_SB_MOBILE) == \
+        (golden / "dev-compose.mobile.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("meta", [META, META_SB, META_SB_MOBILE, META_NODE, META_STATIC],
+                         ids=["fastapi", "springboot", "mobile", "node", "static"])
+def test_manifest_entry_point_renders_byte_identical_to_dict(meta):
+    """两条入口必须同产物：字典（存量调用点）与清单对象（导入应用与后续改造）。"""
+    from app.deploy.manifest import manifest_from_stack
+    m = manifest_from_stack(meta)
+    assert compose.render_dev_compose(m) == compose.render_dev_compose(meta)
+    assert compose.render_prod_compose(m) == compose.render_prod_compose(meta)
+
+
+def test_render_rejects_imported_manifest_until_delivered():
+    """导入应用的渲染在后续票交付；此票只允许它显式失败，不许悄悄按某个存量栈渲染。
+
+    悄悄渲染的代价不是报错而是「用户以为导入成功、跑的却是别人的模板」——比 500 贵得多。
+    """
+    from app.deploy.manifest import IMPORTED_STACK, manifest_from_stack
+    m = manifest_from_stack({**META, "stack": IMPORTED_STACK})
+    with pytest.raises(DeployError) as ei:
+        compose.render_dev_compose(m)
+    assert IMPORTED_STACK in str(ei.value)
+    with pytest.raises(DeployError) as ei2:
+        compose.render_prod_compose(m)
+    assert IMPORTED_STACK in str(ei2.value)

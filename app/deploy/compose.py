@@ -8,9 +8,23 @@ import re
 import secrets
 
 from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK, as_manifest
 
 VOLUME_NAME = "fe_node_modules"   # 具名卷唯一事实源：挂载条目与顶层 volumes: 声明都由它派生
 FE_MOUNT_PATH = "/src/node_modules"
+
+
+def _v1_raw(meta) -> dict:
+    """把渲染入参收敛成 v1 的原始 meta 字典（存量字典与清单对象两条入口同产物）。
+
+    v1 渲染刻意继续读原始字典而不是清单字段：逐字节兼容靠的是「不搬字段」，搬一遍就多一处漂移面。
+    导入应用（stack=imported）的渲染在后续票交付，此处**显式失败**——悄悄按某个存量栈渲染的代价是
+    「用户以为导入成功、跑的却是别人的模板」，比一次 500 贵得多。
+    """
+    m = as_manifest(meta)
+    if m.stack == IMPORTED_STACK:
+        raise DeployError(f"导入应用（{IMPORTED_STACK}）的 compose 渲染尚未交付", status=500)
+    return m.raw
 
 
 def _fe_volume() -> str:
@@ -479,7 +493,8 @@ def _markers_of(templates: str) -> set:
     return set(_MARKER_RE.findall(templates))
 
 
-def render_dev_compose(meta: dict) -> str:
+def render_dev_compose(meta) -> str:
+    meta = _v1_raw(meta)
     slug, dev_port = meta["slug"], meta["ports"]["dev"]
     stack = meta.get("stack")
     if stack == "static":
@@ -522,9 +537,10 @@ def render_dev_compose(meta: dict) -> str:
         raise DeployError(f"compose 渲染标记残留: {residue}", status=500)
     return y
 
-def render_prod_compose(meta: dict) -> str:
+def render_prod_compose(meta) -> str:
     """prod 栈（规格 03 §4.3 / 07）：镜像即产物，不挂源码卷、无 dev server 命令；
     仅前端对外（prod 端口 -> 容器 80，backend 经 nginx 反代，T3b）；migrate 闸门指 PROD_*。"""
+    meta = _v1_raw(meta)
     stack = meta.get("stack")
     if stack == "static":
         tpl, fragments = _PROD_COMPOSE_STATIC, ()
