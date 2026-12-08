@@ -59,7 +59,7 @@
 | **导入端点**（最高接缝） | `POST /api/apps/import`（新，`app/api/apps.py`） | multipart zip + 清单 JSON → 201 + app dict；与 `POST /api/apps` 同形。**失败零副作用**：探测与校验在分配端口、建目录、建库之前完成 |
 | **清单解析与校验** | `app/deploy/manifest.py`（新） | `load_manifest(root) -> Manifest`、`validate(manifest) -> list[问题]`（纯函数，不写盘） |
 | **compose 渲染** | `app/deploy/compose.py` 扩 `imported` 分支 | `render_dev_compose(manifest)` / `render_prod_compose(manifest)`；入参从「栈键 + 两个固定服务」变成「清单对象」 |
-| **探测** | `app/import/detect.py`（新） | `detect(root) -> ManifestDraft`（纯函数：输入目录，输出草稿 dict，不写盘） |
+| **探测** | `app/importer/detect.py`（新） | `detect(root) -> ManifestDraft`（纯函数：输入目录，输出草稿 dict，不写盘） |
 | **基线与反向生成** | `app/deploy/baseline.py`（新） | `run_baseline(app_dir, cred, sql_file)`、`generate_schema_sql(cred) -> str \| None`、`verify_generated(...)`（复用 `schemacheck`） |
 | **库分层** | `app/deploy/provision.py` 扩 `db_mode` 分派 | `provision_env` / `drop_env` / 重建 dev 库按 `db_mode` 走两条路径；`drop_env` 对 `'external'` 一律跳过 |
 | **AI 契约** | `app/deploy/contract.py::build_app_contract` | 按 `app.json` 的 `schema` 值分派：`zc-app/1` 走现有栈契约，`zc-app/2` 走导入版契约 |
@@ -68,6 +68,9 @@
 **优先复用已有接缝**：铺源仍走 `create_app_project(materialize=...)`（商店安装用的同一条缝），
 端口分配、app.json 落盘、原子回滚全部复用；本票不新开第二条创建路径。
 
+**包名为什么是 `app/importer/` 而不是 `app/import/`**：`import` 是 Python 关键字，
+`from app.import import x` 直接是 SyntaxError——目录名建得出来，模块永远 import 不动。
+
 ## 3. 用户故事
 
 ### 导入通道
@@ -75,13 +78,16 @@
 - **US-01** 用户在「导入现有项目」向导里填名称与标识、上传 zip、确认清单后创建导入应用；成功返回 201 与
   app dict，形态与 `POST /api/apps` 一致。
 - **US-02** zip 守卫分两类，共同不变式是**都不静默丢弃**：
-  - **拒收整包**（安全与正确性）：绝对路径、`..` 段、Windows 盘符、符号链接条目、总体积或文件数超限、
-    顶层出现 `deploy/`（与平台保留区冲突，铺进来会盖掉平台生成的 compose 与 `.env`）。
-  - **跳过并报告**（构建产物与凭据）：复用 `app/workspace_ignore.py` 的 `IGNORE_DIRS`
+  - **拒收整包**（安全）：绝对路径、`..` 段、Windows 盘符、符号链接条目、总体积或文件数超限。
+    这类东西一旦落地就是事故，不是噪声。
+  - **跳过并报告**（产物、凭据、平台保留名）：复用 `app/workspace_ignore.py` 的 `IGNORE_DIRS`
     （`.git` / `node_modules` / `__pycache__` / `dist` / `.venv` / `build`，**不另抄一份名单**），
-    再加 `target` / `.idea` / `.vscode` / `.next` / `.nuxt` / `coverage` / `__MACOSX`，
-    以及 `.env` 与私钥类文件。报告里单列文件名与原因——`.env` 不导入意味着凭据要走清单的环境变量重填，
-    静默丢掉等于交付一个跑不起来的应用；而为了清理 `node_modules` 拒收整包是把成本推给用户。
+    再加 `target` / `.idea` / `.vscode` / `.next` / `.nuxt` / `coverage` / `__MACOSX`；
+    `.env` 与私钥类；以及顶层 `app.json` / `deploy/` / `releases/`（平台保留名）。
+    报告里单列文件名与原因——`.env` 不导入意味着凭据要走清单的环境变量重填，
+    静默丢掉等于交付一个跑不起来的应用；而为清理 `node_modules` 或改一个 `deploy/` 目录名
+    就拒收整包，是把成本推给用户。
+    `.env.example` / `.sample` / `.template` 是给人看的模板，**不算凭据**，照常导入。
 - **US-03** 自动探测生成清单草稿：扫 `Dockerfile` / `pom.xml` / `package.json` / `requirements.txt` /
   `go.mod` / 启动脚本，推断服务划分、构建方式、容器端口、健康路径、环境变量与 dev 跑法。
 - **US-04** 清单确认：用户可改草稿的任何字段；探测不到或不确定的字段显式标为**待确认**，不允许留空提交。
@@ -270,5 +276,5 @@
 `app/deploy/contract.py`（按 `schema` 值分派）、`app/deploy/schemacheck.py`（复用等价校验）、
 `app/api/apps.py`（新端点）、`changelog/`（`db_mode` 列；`stack` 宽度 40 已够）、
 `frontend/src/views/AppsView.vue` 与新组件（导入向导、来源标记）。
-新增模块：`app/deploy/manifest.py`、`app/deploy/baseline.py`、`app/import/detect.py`、
-`app/import/zipguard.py`、`frontend/src/utils/importForm.js`、`frontend/src/components/ImportWizard.vue`。
+新增模块：`app/deploy/manifest.py`、`app/deploy/baseline.py`、`app/importer/detect.py`、
+`app/importer/zipguard.py`、`frontend/src/utils/importForm.js`、`frontend/src/components/ImportWizard.vue`。

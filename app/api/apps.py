@@ -24,6 +24,7 @@ from app.deploy import tasks as deploy_tasks
 from app.deploy.errors import DeployError
 from app.deploy.provision import read_cred
 from app.deploy.slugs import suggest_slug, validate_slug
+from app.importer import probe as import_probe
 from app.services import app_service
 from app.source import ingest as source_ingest
 
@@ -152,6 +153,20 @@ async def validate(request: Request, body: SlugIn):
     if body.slug in taken:
         return {"ok": False, "suggest": suggest_slug(body.slug, taken)}
     return {"ok": True}
+
+
+@router.post("/import/probe")
+async def import_probe_package(request: Request, file: UploadFile = File(...)):
+    """导入两步入口的第一步：上传 zip → 守卫解压 → 探测清单草稿（不建应用）。
+
+    必须声明在 `/{app_id}` 之前（与 `/shared` 同一条路由顺序要求）。
+    零副作用是顺序给的：这里既不分配端口、也不建 `app_project` 行、更不碰 `apps/`，
+    所以探测失败不需要回滚——探针只留在临时暂存区，TTL 到点自己清。
+    """
+    try:
+        return import_probe.probe(file.file, filename=file.filename or "")
+    except DeployError as e:
+        raise _http(e)
 
 
 @router.get("")
