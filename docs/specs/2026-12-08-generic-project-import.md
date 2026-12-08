@@ -63,7 +63,7 @@
 | **基线与反向生成** | `app/deploy/baseline.py`（新） | `run_baseline(app_dir, cred, sql_file)`、`generate_schema_sql(cred) -> str \| None`、`verify_generated(...)`（复用 `schemacheck`） |
 | **库分层** | `app/deploy/provision.py` 扩 `db_mode` 分派 | `provision_env` / `drop_env` / 重建 dev 库按 `db_mode` 走两条路径；`drop_env` 对 `'external'` 一律跳过 |
 | **AI 契约** | `app/deploy/contract.py::build_app_contract` | 按 `app.json` 的 `schema` 值分派：`zc-app/1` 走现有栈契约，`zc-app/2` 走导入版契约 |
-| **前端** | `frontend/src/utils/importForm.js`（新）+ `components/apps/ImportWizard.vue`（新） | 纯函数做校验与载荷组装；组件只收集与 `emit('submit', payload)`，不打桩网络 |
+| **前端** | `frontend/src/utils/importForm.js`（新）+ `frontend/src/components/ImportWizard.vue`（新，平铺是仓库约定） | 纯函数做校验与载荷组装；组件只收集与 `emit('submit', payload)`，不打桩网络 |
 
 **优先复用已有接缝**：铺源仍走 `create_app_project(materialize=...)`（商店安装用的同一条缝），
 端口分配、app.json 落盘、原子回滚全部复用；本票不新开第二条创建路径。
@@ -74,9 +74,14 @@
 
 - **US-01** 用户在「导入现有项目」向导里填名称与标识、上传 zip、确认清单后创建导入应用；成功返回 201 与
   app dict，形态与 `POST /api/apps` 一致。
-- **US-02** zip 守卫：体积上限、文件数上限、路径穿越、符号链接、忽略名单（`node_modules` / `.git` /
-  `target` / `dist` / `.venv` / `build` / `__pycache__`）、`deploy/` 保留区、密钥文件（`.env` / `*.pem` /
-  `id_rsa` 一类）。命中即拒收并**列出具体文件名**，不静默丢弃。
+- **US-02** zip 守卫分两类，共同不变式是**都不静默丢弃**：
+  - **拒收整包**（安全与正确性）：绝对路径、`..` 段、Windows 盘符、符号链接条目、总体积或文件数超限、
+    顶层出现 `deploy/`（与平台保留区冲突，铺进来会盖掉平台生成的 compose 与 `.env`）。
+  - **跳过并报告**（构建产物与凭据）：复用 `app/workspace_ignore.py` 的 `IGNORE_DIRS`
+    （`.git` / `node_modules` / `__pycache__` / `dist` / `.venv` / `build`，**不另抄一份名单**），
+    再加 `target` / `.idea` / `.vscode` / `.next` / `.nuxt` / `coverage` / `__MACOSX`，
+    以及 `.env` 与私钥类文件。报告里单列文件名与原因——`.env` 不导入意味着凭据要走清单的环境变量重填，
+    静默丢掉等于交付一个跑不起来的应用；而为了清理 `node_modules` 拒收整包是把成本推给用户。
 - **US-03** 自动探测生成清单草稿：扫 `Dockerfile` / `pom.xml` / `package.json` / `requirements.txt` /
   `go.mod` / 启动脚本，推断服务划分、构建方式、容器端口、健康路径、环境变量与 dev 跑法。
 - **US-04** 清单确认：用户可改草稿的任何字段；探测不到或不确定的字段显式标为**待确认**，不允许留空提交。
@@ -266,4 +271,4 @@
 `app/api/apps.py`（新端点）、`changelog/`（`db_mode` 列；`stack` 宽度 40 已够）、
 `frontend/src/views/AppsView.vue` 与新组件（导入向导、来源标记）。
 新增模块：`app/deploy/manifest.py`、`app/deploy/baseline.py`、`app/import/detect.py`、
-`app/import/zipguard.py`、`frontend/src/utils/importForm.js`、`frontend/src/components/apps/ImportWizard.vue`。
+`app/import/zipguard.py`、`frontend/src/utils/importForm.js`、`frontend/src/components/ImportWizard.vue`。
