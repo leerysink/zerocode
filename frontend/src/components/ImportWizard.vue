@@ -121,11 +121,11 @@ defineExpose({ step, draft, probeId, form, problems, pending, upload, onPick, su
       </table>
 
       <p v-if="draft.sql && draft.sql.length" class="zc-import-sql">
-        发现 {{ draft.sql.length }} 个 .sql 文件（最大
+        包里发现 {{ draft.sql.length }} 个 .sql 文件（最大
         {{ formatBytes(Math.max(...draft.sql.map((s) => s.bytes))) }}），
-        下一步选择作为初始化 SQL 导入。
+        已列出供参考——平台不会自动执行它们。
       </p>
-      <p v-else class="zc-import-sql">未发现 .sql 文件：将建空库，表结构由后续数据轨建立。</p>
+      <p v-else class="zc-import-sql">包里未发现 .sql 文件。</p>
 
       <div v-if="skippedTotal" class="zc-import-skipped">
         <p v-if="skipped.secret.length" class="zc-import-skip secret">

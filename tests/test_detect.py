@@ -129,17 +129,22 @@ def test_only_one_entry_when_two_backends_and_no_frontend(tmp_path):
     assert any("入口" in n for n in draft["notes"]), draft["notes"]
 
 
-def test_sql_files_are_collected_for_the_user_to_choose(tmp_path):
+def test_sql_files_are_listed_as_information_only(tmp_path):
     w(tmp_path, "backend/requirements.txt", FASTAPI_REQ)
     w(tmp_path, "db/init.sql", "CREATE TABLE t (id int);")
     w(tmp_path, "sql/seed.sql", "INSERT INTO t VALUES (1);")
     w(tmp_path, "node_modules/junk/x.sql", "DROP TABLE t;")     # 产物目录里的不算
     w(tmp_path, "backend/migrations/0001_x.sql", "ALTER TABLE t ADD COLUMN c int;")
-    found = detect.detect(tmp_path)["sql"]
+    draft = detect.detect(tmp_path)
+    found = draft["sql"]
     paths = {s["path"] for s in found}
     assert {"db/init.sql", "sql/seed.sql"} <= paths
     assert not any(p.startswith("node_modules/") for p in paths)
     assert all("bytes" in s for s in found)
+    # 语义半边（ADR-0083）：只报「包里有哪些」，不给「选一个去执行」——
+    # 让用户以为选了就会建表，比整段不列更糟。
+    assert any("不会自动执行" in n for n in draft["notes"]), draft["notes"]
+    assert not any("请选择" in n and ".sql" in n for n in draft["notes"]), draft["notes"]
 
 
 def test_redis_usage_proposes_an_infra_container(tmp_path):

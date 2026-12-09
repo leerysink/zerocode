@@ -260,9 +260,8 @@ def compute_schema_diff(root: Path, prev_version: str | None) -> dict | None:
 async def structure_snapshot(sf, app: dict) -> str | None:
     """导入应用「本版结构」的唯一取法：**dev 活库的结构 dump**。
 
-    为什么不是 `schema/schema.sql`：导入应用没有那份文件（票 006a 的既定态——原样基线
-    进了数据轨，再写一份结构真相会让 scratch 校验先 fold 结构再跑基线、撞在
-    不带 IF NOT EXISTS 的 CREATE TABLE 上，红的原因不是用户写错任何一行）。
+    为什么不是 `schema/schema.sql`：导入应用没有那份文件——平台不为它生成结构真相（票 006b
+    的实现更正），也不执行导入包里的 SQL（ADR-0083：库是使用者已有的，数据已经在里面）。
     权威结构在库里（ADR-0082 / 票 008 让 AI 读 db_schema 也是同一判断），
     所以破坏性闸门的比对端改用活库 dump，删表删列照样拦。
     """

@@ -162,6 +162,13 @@ describe('createPayload', () => {
   it('未选数据库模式时落 null，不落 undefined 让后端分不出「没填」和「填了空」', () => {
     expect(createPayload({ probeId: 't', name: 'n', slug: 's', draft: {} }).db_mode).toBeNull()
   })
+
+  it('载荷里没有 sql 相关键：平台不从导入包里挑一份 SQL 去执行（ADR-0083）', () => {
+    const got = createPayload({ probeId: 't1', name: 'n', slug: 's', draft: DRAFT })
+    expect(got).not.toHaveProperty('sql')
+    expect(got).not.toHaveProperty('sql_file')
+    expect(Object.keys(got).sort()).toEqual(['db_mode', 'infra', 'name', 'probe_id', 'services', 'slug'])
+  })
 })
 
 describe('formatBytes', () => {

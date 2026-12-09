@@ -109,17 +109,6 @@ async def test_the_same_shapes_still_get_patched_for_v1_apps(client, tmp_path, q
     assert {"prod_proxy", "build_mirror", "build_script"} <= codes, items
 
 
-async def test_no_baseline_snapshot_skips_the_destructive_gate(tmp_path):
-    """导入应用没有 `schema/schema.sql`，破坏性闸门自然返回 None 而不是误报。
-
-    这是当前（票 006a 之后、006b 之前）的**既定语义**：没有结构真相就没有可比的两版，
-    闸门跳过比拿一个不存在的东西去 diff 后红灯更诚实。
-    """
-    assert prod.compute_schema_diff(tmp_path, None) is None
-    (tmp_path / "releases").mkdir()
-    assert prod.compute_schema_diff(tmp_path, "b1") is None
-
-
 async def test_imported_app_still_uses_the_data_track_parity(client, tmp_path):
     """数据轨判据对 imported 是「铺轨」：它确实有 sqlchange/，等价校验该跑而不是跳过。"""
     from app.deploy.scaffold import has_data_track
@@ -127,11 +116,15 @@ async def test_imported_app_still_uses_the_data_track_parity(client, tmp_path):
     assert has_data_track("static") is False
 
 
-async def test_sqlchange_naming_gate_accepts_the_imported_baseline(client, tmp_path):
-    """基线文件名必须过命名闸，否则导入应用第一次发布红在我们自己造的灯上。"""
+async def test_sqlchange_naming_gate_accepts_a_legitimate_v_name(client, tmp_path):
+    """导入应用的 sqlchange/ 由用户自己追加，命名闸不能把规范名判成违规。
+
+    原用例钉的是平台自动落的 `_00_baseline` 文件名（票 006a）；ADR-0083 之后平台不再
+    往导入应用的 sqlchange/ 里写任何东西，这条只剩「用户写的规范名要过闸」这一层意义。
+    """
     d = tmp_path / "sqlchange"
     d.mkdir()
-    (d / "V20261209_00_baseline.sql").write_text("CREATE TABLE a (i int);\n", encoding="utf-8")
+    (d / "V20261209_01_init.sql").write_text("CREATE TABLE a (i int);\n", encoding="utf-8")
     (d / "D20261209_01_种子.sql").write_text("INSERT INTO a VALUES (1);\n", encoding="utf-8")
     assert prod.scan_sqlchange(tmp_path) == []
     # 反向半边：乱名仍要被抓住，说明上一条不是因为闸门整体失效

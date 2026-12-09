@@ -292,11 +292,13 @@ def test_imported_contract_declares_the_manifest_read_only(tmp_path):
     assert "应用页的导入清单" in got
 
 
-def test_imported_contract_keeps_the_data_track_rules_but_protects_the_baseline(tmp_path):
+def test_imported_contract_keeps_the_data_track_rules(tmp_path):
     got = _imported(tmp_path)
     assert "sqlchange/D<YYYYMMDD>_" in got
     assert "sqlchange/dev/" in got and "sqlchange/prod/" in got
-    assert "不要改它，也不要往里追加" in got
+    # 反向半边：平台不再往导入应用里落基线文件（ADR-0083），契约不许再提它——
+    # 留着就是让模型去找一个根本不存在、也不该存在的文件。
+    assert "00_baseline" not in got
 
 
 def test_imported_contract_for_an_external_database_says_so(tmp_path):

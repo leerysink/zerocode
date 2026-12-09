@@ -158,6 +158,18 @@ describe('第二步：草稿确认', () => {
     expect(payload.services.map((s) => s.name).sort()).toEqual(['backend', 'frontend'])
     expect(payload.services[0]).not.toHaveProperty('needs_confirm')
     expect(payload.services[0]).toHaveProperty('container_port')
+    // 反向半边（ADR-0083）：向导不再往提交载荷里带任何 SQL 选择
+    expect(payload).not.toHaveProperty('sql_file')
+    expect(payload).not.toHaveProperty('sql')
+  })
+
+  it('包里的 .sql 只报「有哪些」，不许承诺「选一个去执行」', async () => {
+    const w = await ready()
+    const line = w.find('.zc-import-sql').text()
+    expect(line).toContain('1 个 .sql')
+    expect(line).toContain('不会自动执行')
+    expect(line).not.toContain('初始化 SQL')
+    expect(line).not.toContain('下一步')
   })
 
   it('未导入的凭据要把用户指向环境变量——只说「已跳过」等于交付一个连不上库的应用', async () => {

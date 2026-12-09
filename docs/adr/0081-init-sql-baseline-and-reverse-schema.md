@@ -1,5 +1,10 @@
 # 0081 导入的初始化 SQL 做基线，结构真相由库反向生成
 
+> 决策 1（init SQL 执行一次做基线）已被 [ADR-0083](0083-imported-apps-attach-to-third-party-db.md)
+> 撤掉：导入应用直连使用者已有的库，平台不执行导入包里的任何 SQL。实现侧的
+> `app/deploy/baseline.py`、`after_provision` 钩子与 `sql_file` 链路随之删除（票 010-A）。
+> 决策 2 与 3 早已被文末「实现更正」推翻。本文保留作决策过程记录，读时以两处更正为准。
+
 - 状态：Accepted
 - 日期：2026-12-08
 - 关联：ADR-0077（PG 档全套双轨）、ADR-0040（数据轨三段）、CONTEXT「基线」「平台托管档 / 轻量档」

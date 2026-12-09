@@ -1,5 +1,13 @@
 # 通用程序接入（外部项目导入纳管，2026-12-08）
 
+> **2026-12-09 口径变更（ADR-0083）**：导入应用改为**直连使用者已有的两个库**，平台不建库、
+> 不建角色、不执行初始化 SQL。因此本文以下内容对导入应用**已作废**，按 ADR-0083 为准：
+> US-14 / US-16（init SQL 做基线、反向生成 `schema.sql`）、共识表决策 2 与 10、
+> 接缝表的「基线与反向生成」一行（`app/deploy/baseline.py` 已删除）、验收清单第 8 条的
+> 「基线 append-only」、以及「一个 PG 单体项目能导入」里的平台托管档前提。
+> 保留有效的部分是问题陈述、服务清单模型（ADR-0078）、不改导入项目文件（ADR-0079）、
+> 能力边界（ADR-0082）与探测/渲染/预览那条主链。平台自建的五栈一行不改。
+
 - 术语：CONTEXT「导入应用」「服务清单」「入口服务」「平台托管档 / 轻量档」「外部实例」「基线」「平台占位符」
 - 前置共识：grill 访谈 2026-12-08（解读 → 20 条逐项对齐 → 共识确认）
 - 关联 ADR：[0077](../adr/0077-import-db-tiered-by-engine.md)（库分层）、
@@ -7,7 +15,8 @@
   [0079](../adr/0079-platform-never-edits-imported-files.md)（不改导入文件）、
   [0080](../adr/0080-external-instance-boundaries.md)（外部实例边界）、
   [0081](../adr/0081-init-sql-baseline-and-reverse-schema.md)（基线与反向生成）、
-  [0082](../adr/0082-imported-app-capability-boundary.md)（能力边界）
+  [0082](../adr/0082-imported-app-capability-boundary.md)（能力边界）、
+  [0083](../adr/0083-imported-apps-attach-to-third-party-db.md)（改直连，与本文冲突处以此为准）
 
 ## 1. 问题陈述
 

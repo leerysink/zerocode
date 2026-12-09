@@ -1,10 +1,11 @@
 # tests/test_import_snapshot.py
 """票 006b（方案 C）：导入应用的破坏性闸门两端改为「活库结构 dump」。
 
-为什么不生成 `schema/schema.sql`：`sqlrunner/run.sh` 先全量 fold 结构、再跑数据轨，
-而基线是外部项目的原样 SQL（`CREATE TABLE foo` 不带 IF NOT EXISTS）。
-两边并存时 scratch 校验必然在基线那句上撞表——**红的原因是我们自己生成的文件，
-不是用户写错的任何一行**。所以本版结构从库里取（ADR-0082 同一判断：外部项目的
+为什么不生成 `schema/schema.sql`：`sqlrunner/run.sh` 先全量 fold 结构、再跑数据轨，而当年
+票 006a 落进数据轨的那份原样 SQL 带的是不带 `IF NOT EXISTS` 的 `CREATE TABLE foo`；
+两边并存时 scratch 校验必然在它那句上撞表——**红的原因是我们自己生成的文件，
+不是用户写错的任何一行**。（那份基线已由 ADR-0083 撤掉，撞表的具体场景不再成立，
+但「结构真相不落脚本文件」的结论留着。）所以本版结构从库里取（ADR-0082 同一判断：外部项目的
 权威结构在库里，`db_schema` 读它也永不过期）。
 
 两个必须守住的性质：比对两端**同源**（都是 dump），以及 dev 还没起过预览时

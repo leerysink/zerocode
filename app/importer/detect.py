@@ -273,8 +273,10 @@ def detect(root) -> dict:
 
     sql = _collect_sql(root)
     if sql:
-        notes.append(f"发现 {len(sql)} 个 .sql 文件，请选择作为初始化 SQL 导入（未选则建空库）。")
+        # 只作信息性列出（ADR-0083）：平台不再从导入包里挑一份 SQL 去执行——库是使用者已有的，
+        # 数据已经在里面。列出来但不给「选一个跑」的语义，否则用户会以为选了就会建表。
+        notes.append(f"发现 {len(sql)} 个 .sql 文件，已列出供参考；平台不会自动执行它们。")
     else:
-        notes.append("未发现 .sql 文件：将建空库，表结构由后续数据轨建立。")
+        notes.append("未发现 .sql 文件：库结构由后续数据轨建立。")
 
     return {"services": services, "infra": infra, "sql": sql, "notes": notes}

@@ -60,7 +60,6 @@ class ImportIn(BaseModel):
     db_mode: str | None = None
     services: list[dict] = []
     infra: list[dict] = []
-    sql_file: str = ""
 
 
 class AppRenameIn(BaseModel):
@@ -194,7 +193,7 @@ async def create_imported_app(request: Request, body: ImportIn):
         return await importer_create.create_from_probe(
             request.app.state.session_factory, probe_id=body.probe_id, name=body.name,
             slug=body.slug, db_mode=body.db_mode, services=body.services, infra=body.infra,
-            sql_file=body.sql_file, owner_user_id=request.state.actor["id"])
+            owner_user_id=request.state.actor["id"])
     except DeployError as e:
         raise _http(e)
 

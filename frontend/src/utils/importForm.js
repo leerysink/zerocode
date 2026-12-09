@@ -105,7 +105,6 @@ export function createPayload({ probeId, name, slug, dbMode, draft }) {
     db_mode: dbMode || null,
     services: (draft?.services || []).map(({ needs_confirm, ...rest }) => rest),
     infra: (draft?.infra || []).map(({ needs_confirm, ...rest }) => rest),
-    sql: draft?.sql || [],
   }
 }
 

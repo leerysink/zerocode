@@ -153,9 +153,7 @@ def _build_imported_contract(meta: dict) -> str:
         "`sqlchange/dev/` 只进 dev，`sqlchange/prod/` 只进 prod。"
         "**新表/新列请写进顶层公共段并用幂等写法**"
         "（`CREATE TABLE IF NOT EXISTS`、`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`、"
-        "`CREATE INDEX IF NOT EXISTS`）——写进 `dev/` 会让线上缺表。"
-        "另外 `sqlchange/V<日期>_00_baseline.sql` 是导入时带进来的原始初始化脚本，"
-        "已经应用并记账：**不要改它，也不要往里追加**（改了会被迁移的篡改校验拒掉）。")
+        "`CREATE INDEX IF NOT EXISTS`）——写进 `dev/` 会让线上缺表。")
 
     return (
         f"\n\n【应用契约】当前工作区是 zerocode **导入的外部项目**「{meta.get('name')}」"
