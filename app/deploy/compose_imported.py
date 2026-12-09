@@ -143,8 +143,14 @@ class _Render:
         if env:
             block["environment"] = env
         block["networks"] = ["default"] + (["zcnet"] if needs_db else [])
+        # 依赖顺序只给 `service_started`：平台不知道别人家的服务什么时候「就绪」，
+        # 谎报 service_healthy 会让整栈卡在等一个不存在的健康检查上。
+        # 迁移闸门是唯一例外——那个容器是平台的，退出码就是就绪信号。
+        deps: dict[str, dict] = {d: {"condition": "service_started"} for d in svc.depends_on}
         if needs_db:
-            block["depends_on"] = {"migrate": {"condition": "service_completed_successfully"}}
+            deps["migrate"] = {"condition": "service_completed_successfully"}
+        if deps:
+            block["depends_on"] = deps
         if svc.expose:
             host_port = self.m.ports["dev"] if dev else self.m.ports["prod"]
             block["ports"] = [f"{host_port}:{port}"]
@@ -168,6 +174,8 @@ class _Render:
         if vols:
             block["volumes"] = vols
         block["networks"] = ["default"]
+        if inf.depends_on:
+            block["depends_on"] = {d: {"condition": "service_started"} for d in inf.depends_on}
         if not dev:
             block["restart"] = "unless-stopped"
         return block

@@ -38,6 +38,7 @@ class Service:
     container_port: int | None = None
     dev_port: int | None = None         # 挂卷跑法下开发服务器监听的容器内端口（缺省同 container_port）
     runtime: str | None = None          # node | python | jvm | None：挂卷跑法靠它选基座镜像与依赖卷
+    depends_on: tuple[str, ...] = ()    # 启动顺序：注册中心/配置中心一类要先起来的依赖（票 014）
     health: tuple[str, ...] | None = None   # None = 未声明（缺省 /）；() = 声明了但为空（校验报错）
     env: dict[str, str] = field(default_factory=dict)
     dev_mode: str = "build"            # mount（挂卷跑开发命令）| build（构建镜像跑）
@@ -50,6 +51,7 @@ class Infra:
     command: str | None = None
     volumes: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    depends_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,14 @@ def manifest_from_stack(meta: dict) -> Manifest:
                     services=services, raw=meta)
 
 
+def _deps_of(raw) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        return (raw,)
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(x) for x in raw)
+    return ()
+
+
 def manifest_from_v2(meta: dict) -> Manifest:
     """zc-app/2 → 清单对象。字段形态不对不抛，交给 `validate` 统一报。"""
     services = tuple(
@@ -120,13 +130,15 @@ def manifest_from_v2(meta: dict) -> Manifest:
                 dev_port=s.get("dev_port") if isinstance(s.get("dev_port"), int) else None,
                 runtime=s.get("runtime") or None,
                 health=_health_of(s.get("health")), env=_env_of(s.get("env")),
-                dev_mode=str(s.get("dev_mode") or "build"))
+                dev_mode=str(s.get("dev_mode") or "build"),
+                depends_on=_deps_of(s.get("depends_on")))
         for s in (meta.get("services") or []) if isinstance(s, dict))
     infra = tuple(
         Infra(name=str(i.get("name") or ""), image=str(i.get("image") or ""),
               command=i.get("command") or None,
               volumes=tuple(str(v) for v in (i.get("volumes") or [])),
-              env=_env_of(i.get("env")))
+              env=_env_of(i.get("env")),
+              depends_on=_deps_of(i.get("depends_on")))
         for i in (meta.get("infra") or []) if isinstance(i, dict))
     db_mode = meta.get("db_mode")
     return Manifest(schema=SCHEMA_V2, slug=meta.get("slug") or "", name=meta.get("name") or "",
@@ -182,6 +194,18 @@ def validate(m: Manifest, *, require_ports: bool = True) -> list[str]:
     exposed = [s.name for s in m.services if s.expose]
     if len(exposed) != 1:
         problems.append(f"入口服务必须恰好一个，当前 {len(exposed)} 个：{'、'.join(exposed) or '无'}")
+    known = {s.name for s in m.services} | {i.name for i in m.infra}
+    for node in (*m.services, *m.infra):
+        for dep in node.depends_on:
+            if dep == node.name:
+                problems.append(f"{node.name} 不能依赖自己")
+            elif dep not in known:
+                # 引用不存在的服务不是「忽略就好」：compose 会在起栈时报一句
+                # "service X depends on undefined service Y"，那是一条英文的、
+                # 发生在用户已经点了启动之后的失败。
+                problems.append(f"{node.name} 依赖了不存在的服务 {dep}"
+                                f"（可用：{'、'.join(sorted(known)) or '无'}）")
+
     for s in m.services:
         if not _SERVICE_NAME_RE.fullmatch(s.name or ""):
             problems.append(f"服务名非法（需 ^[a-z][a-z0-9_-]{{0,39}}$）：{s.name!r}")
