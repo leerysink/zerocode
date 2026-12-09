@@ -206,11 +206,12 @@ def test_imported_stack_is_not_one_of_the_five_template_stacks():
     assert app_service.IMPORTED_STACK not in app_service.STACKS
 
 
-async def test_db_mode_column_is_nullable_varchar_20(test_engine):
-    async with test_engine.begin() as conn:
-        row = (await conn.execute(text(
-            "SELECT data_type, character_maximum_length, is_nullable "
-            "FROM information_schema.columns "
-            "WHERE table_name = 'app_project' AND column_name = 'db_mode'"))).first()
-    assert row is not None, "changelog 未给 app_project 加 db_mode 列"
-    assert row[0] == "character varying" and row[1] == 20 and row[2] == "YES"
+async def test_db_mode_lives_in_the_manifest_not_on_a_speculative_column():
+    """库模式记在 app.json 清单里，不记在 app_project 的列上。
+
+    票 001 曾加过一列 `db_mode`，但删除链路本来就不删库（M1 裁定：删应用只删平台记录、
+    库与目录保留），于是那列既无读者也无写者——一条「看着像安全边界、实际没人消费」的
+    死 schema，反而比没有更危险。外部实例真正落地时（票 010）连同消费方一起加回来。
+    """
+    assert manifest_from_v2(_v2(db_mode="external")).db_mode == "external"
+    assert as_manifest(_v2(db_mode="external")).db_mode == "external"

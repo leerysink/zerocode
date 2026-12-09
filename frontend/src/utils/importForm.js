@@ -20,7 +20,20 @@ export function skippedGroups(skipped = []) {
   return out
 }
 
-/** 摊成表格行：服务在前、基础设施在后，入口服务排在最前（它是用户唯一要记住的地址）。 */
+/** 卡片上的栈标签。
+ *
+ * 导入应用的 `scale` 与 `stack` 两个字段都是 `'imported'`，照存量写法拼出来是
+ * 「imported · imported」——重复且没有信息量。这里换成中文来源标记，
+ * 让人一眼看出这张卡不是脚手架生成的（规格 US-30）。
+ */
+export function cardStackTag(app) {
+  if (isImported(app)) return '导入的外部项目'
+  const scale = app?.scale === 'large' ? '大型' : '小型'
+  const stack = app?.stack || ''
+  return stack ? `${scale} · ${stack}` : scale
+}
+
+/** 探测草稿的表格行：服务在前、基础设施在后，入口服务排在最前（它是用户唯一要记住的地址）。 */
 export function draftRows(draft) {
   const svc = (draft?.services || []).map((s) => ({
     key: `svc:${s.name}`,

@@ -81,15 +81,14 @@ async def created(client, apps_root):
 async def test_row_carries_the_imported_identity(created, client):
     app = created["app"]
     assert app["stack"] == "imported"
-    # origin / scale / db_mode 都不在 get_app 的返回列里（那份投影面向卡片），这里按库内事实断言；
-    # 把它们放进列表响应是票 009 的来源标记一起做，本票不顺手扩投影。
+    # origin/scale 不在 get_app 的返回列里（那份投影面向卡片），这里按库内事实断言；
+    # 把它们放进列表响应是 UI 角标的事，本票不顺手扩投影。
     async with client.app.state.session_factory() as s:
         row = (await s.execute(
-            text("SELECT origin, scale, db_mode FROM app_project WHERE id = :i"),
+            text("SELECT origin, scale FROM app_project WHERE id = :i"),
             {"i": app["id"]})).first()
     assert row[0] == "import:zip"
     assert row[1] == "imported"
-    assert row[2] is None                      # 平台托管档
 
 
 async def test_app_json_is_zc_app_v2_with_the_confirmed_manifest(created):

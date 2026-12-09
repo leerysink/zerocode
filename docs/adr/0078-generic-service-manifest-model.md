@@ -24,7 +24,7 @@
    （探测到开发命令就挂卷跑，否则构建镜像跑）。
 2. **对外仍只一个入口**：只有**入口服务**占宿主端口对并接受网关 `{slug}.{域名}` 路由，其余服务走容器
    网络。单体、前后端分离、Spring Cloud 都是这个模型的特例。
-3. **导入应用的身份**：`stack='imported'`、`origin='import:zip'`，新增可空列 `db_mode`
+3. **导入应用的身份**：`stack='imported'`、`origin='import:zip'`，库模式记在清单的 `db_mode` 字段上
    （NULL = 存量应用或平台托管档，`'external'` = 外部实例）。创建走独立入口，绕过 `_check_scale_stack`；
    按 stack 分派的七处（compose 渲染、`prod_roles`、健康/构建超时、数据轨判定、契约、`PUBLISHABLE_STACKS`）
    新增 `imported` 分支，改为读清单。

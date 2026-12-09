@@ -35,7 +35,7 @@ import { usePagedList } from '../composables/usePagedList'
 import { openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFolder'
 import { DEFAULT_STORE_CATEGORY } from '../utils/storeCategories'
 import { canPublish } from '../utils/publishableStacks'
-import { isImported } from '../utils/importForm'
+import { isImported, cardStackTag } from '../utils/importForm'
 import { isMobileApp } from '../utils/mobileApp'
 import { useConfigStore } from '../stores/config'
 import { useCategoryStore } from '../stores/categories'
@@ -765,7 +765,7 @@ function openUninstall(a) {
                  :color="a.store.channel === 'detached' ? 'orange' : undefined">
             {{ a.store.channel === 'detached' ? '已定制' : `来自商店 ${a.store.release_version || ''}` }}
           </a-tag>
-          <a-tag class="zc-card-tag">{{ a.scale === 'large' ? '大型' : '小型' }} · {{ a.stack }}</a-tag>
+          <a-tag class="zc-card-tag">{{ cardStackTag(a) }}</a-tag>
         </template>
         <template #extra>
           <!-- S3 待审角标：有 pending 发布申请就在 ☰ 上点一颗红点；随 5s 轮询消失于批准/驳回/撤回之后 -->
@@ -925,7 +925,7 @@ function openUninstall(a) {
             <span class="zc-dot" :style="{ background: statusColor(a.status_dev) }" />
             <span class="zc-card-name">{{ a.name }}</span>
             <a-tag class="zc-share-owner-tag">所有者：{{ a.owner_nickname }}</a-tag>
-            <a-tag class="zc-card-tag">{{ a.scale === 'large' ? '大型' : '小型' }} · {{ a.stack }}</a-tag>
+            <a-tag class="zc-card-tag">{{ cardStackTag(a) }}</a-tag>
           </template>
           <template #extra>
             <!-- 共享卡 ☰ 只有「退出共享」一个动作（S13）：协作方唯一的离开方式，不删任何数据 -->

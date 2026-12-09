@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import {
-  confirmCount, createPayload, draftRows, formatBytes, isImported, skippedGroups, validateDraft,
+  cardStackTag, confirmCount, createPayload, draftRows, formatBytes, isImported,
+  skippedGroups, validateDraft,
 } from './importForm.js'
+
+describe('cardStackTag', () => {
+  it('存量应用保持原样（标签格式是既有约定，不顺手改）', () => {
+    expect(cardStackTag({ scale: 'large', stack: 'vue3-springboot' })).toBe('大型 · vue3-springboot')
+    expect(cardStackTag({ scale: 'small', stack: 'vue3-fastapi' })).toBe('小型 · vue3-fastapi')
+  })
+
+  it('导入应用不再渲染「imported · imported」', () => {
+    // 导入应用的 scale 与 stack 两个字段同值，照存量模板拼就是重复且无信息量
+    const got = cardStackTag({ scale: 'imported', stack: 'imported' })
+    expect(got).toBe('导入的外部项目')
+    expect(got).not.toContain('imported')
+  })
+
+  it('字段缺失时不炸出 undefined，也不留悬空分隔符', () => {
+    expect(cardStackTag({})).toBe('小型')
+    expect(cardStackTag(undefined)).toBe('小型')
+  })
+})
 
 describe('isImported', () => {
   it('只认 stack，不看 origin（origin 是来源事实，stack 才是能力分派的依据）', () => {

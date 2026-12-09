@@ -61,7 +61,7 @@
 | **compose 渲染** | `app/deploy/compose.py` 扩 `imported` 分支 | `render_dev_compose(manifest)` / `render_prod_compose(manifest)`；入参从「栈键 + 两个固定服务」变成「清单对象」 |
 | **探测** | `app/importer/detect.py`（新） | `detect(root) -> ManifestDraft`（纯函数：输入目录，输出草稿 dict，不写盘） |
 | **基线与反向生成** | `app/deploy/baseline.py`（新） | `run_baseline(app_dir, cred, sql_file)`、`generate_schema_sql(cred) -> str \| None`、`verify_generated(...)`（复用 `schemacheck`） |
-| **库分层** | `app/deploy/provision.py` 扩 `db_mode` 分派 | `provision_env` / `drop_env` / 重建 dev 库按 `db_mode` 走两条路径；`drop_env` 对 `'external'` 一律跳过 |
+| **库分层** | `app/deploy/provision.py` 扩库模式分派（判据取清单 `db_mode`） | `provision_env` / `drop_env` / 重建 dev 库按 `db_mode` 走两条路径；`drop_env` 对 `'external'` 一律跳过 |
 | **AI 契约** | `app/deploy/contract.py::build_app_contract` | 按 `app.json` 的 `schema` 值分派：`zc-app/1` 走现有栈契约，`zc-app/2` 走导入版契约 |
 | **前端** | `frontend/src/utils/importForm.js`（新）+ `frontend/src/components/ImportWizard.vue`（新，平铺是仓库约定） | 纯函数做校验与载荷组装；组件只收集与 `emit('submit', payload)`，不打桩网络 |
 
@@ -179,7 +179,7 @@
 | 14 | 删除应用与导入失败：永不在外部实例上 DROP | 只删平台侧产物 + 清理提示（ADR-0080） |
 | 15 | AI 契约：清单只读，AI 改业务代码与 SQL | 加服务 / 改端口要人改清单 |
 | 16 | 能力边界：部署与修改全开，禁商店与移动端 | 判据在服务层（ADR-0082） |
-| 17 | 身份：`stack='imported'` + `origin='import:zip'` + 新增可空列 `db_mode` | 按 stack 分派的七处新增 `imported` 分支 |
+| 17 | 身份：`stack='imported'` + `origin='import:zip'` + 清单字段 `db_mode`（表列随票 010 连同消费方一起加） | 按 stack 分派的七处新增 `imported` 分支 |
 | 18 | 轻量档 AI 靠只读 `db_query` 连外部实例获知结构 | 每引擎一个驱动 + 一份 `information_schema` 方言 |
 | 19 | 外部实例管理员凭据不长期存，重建 dev 库时重填 | 平台不长期持有高权限凭据（ADR-0080） |
 | 20 | 外部实例允许「重建 dev 库」（用户显式高危动作） | #14 的唯一例外，需高危确认 |
@@ -198,7 +198,7 @@
 
 ### 红线测试（不可逆后果的钉子）
 
-1. **外部实例永不 DROP**：`db_mode='external'` 时，删除应用与导入失败回滚都**不得**调用 `drop_env`。
+1. **外部实例永不 DROP**：清单 `db_mode='external'` 时，删除应用与导入失败回滚都**不得**调用 `drop_env`。
    用变异测试钉住——把分派去掉，测试必须红（纯函数有测试 ≠ 被调用）。
 2. **平台不改导入文件**：preflight 对 `imported` 不产出任何 `fix` 项；且一次完整发布前后，导入应用目录
    （排除 `deploy/`、`app.json`、`schema/`、`sqlchange/`、`releases/`、`README.md` 的发布块）的文件哈希必须一致。
@@ -272,9 +272,9 @@
 
 `app/services/app_service.py`（旁路 `_check_scale_stack`、新创建入口）、`app/deploy/compose.py`
 （`imported` 分支 + 按清单渲染）、`app/deploy/prod.py`（preflight 分派、按清单遍历 role）、
-`app/deploy/engine.py`（健康判据分派）、`app/deploy/provision.py`（`db_mode` 分派）、
+`app/deploy/engine.py`（健康判据分派）、`app/deploy/provision.py`（库模式分派）、
 `app/deploy/contract.py`（按 `schema` 值分派）、`app/deploy/schemacheck.py`（复用等价校验）、
-`app/api/apps.py`（新端点）、`changelog/`（`db_mode` 列；`stack` 宽度 40 已够）、
+`app/api/apps.py`（新端点）、`changelog/`（票 010 才加 `db_mode` 列；`stack` 宽度 40 已够）、
 `frontend/src/views/AppsView.vue` 与新组件（导入向导、来源标记）。
 新增模块：`app/deploy/manifest.py`、`app/deploy/baseline.py`、`app/importer/detect.py`、
 `app/importer/zipguard.py`、`frontend/src/utils/importForm.js`、`frontend/src/components/ImportWizard.vue`。

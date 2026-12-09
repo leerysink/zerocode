@@ -1270,7 +1270,7 @@ README-deploy 与 developer-guide；Agent 工具的参数级参考不在本卷�
 ## 导入应用（imported app）
 
 `app_project.stack = 'imported'` 的应用：由用户上传 zip 导入的外部工程，不是平台五个模板栈渲染出来的。
-身份由 `origin='import:zip'` 与可空列 `db_mode` 共同标记；`db_mode` 为 NULL 表示存量应用或平台托管档，
+身份由 `origin='import:zip'` 与清单字段 `db_mode` 共同标记；`db_mode` 缺省表示平台托管档，
 `'external'` 表示库在用户提供的外部实例上。
 导入应用**不与自建应用同权**：不能上架商店、不能打移动端壳与小程序包；预览、发布、启停、网关域名、
 AI 修改、工作台文件、打包下载、只读分享照常可用。口语里的「通用程序」「外部项目」「纳管项目」都指它。
