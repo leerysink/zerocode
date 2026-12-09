@@ -438,19 +438,23 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
                "message": f"sqlchange 文件名不规范：{bad}（应为 V<日期>_<两位序号>_<说明>.sql）"}
     if not (root / "app.json").is_file():
         yield {"kind": "block", "code": "app_json", "message": "app.json 缺失，无法发布"}
-    if await _ensure_prod_proxy_conf(root, app.get("stack") or "vue3-fastapi",
-                                     dry_run=read_only):
-        yield {"kind": "fix", "code": "prod_proxy",
-               "message": "✓ 已为存量应用补齐 frontend 生产反代（nginx.conf / Dockerfile COPY 接线）",
-               "report": "frontend 生产反代接线缺失（nginx.conf / Dockerfile COPY），发布时平台会自动补齐"}
-    if ensure_prod_build_mirror(root, dry_run=read_only):
-        yield {"kind": "fix", "code": "build_mirror",
-               "message": "✓ 已为存量应用补齐 prod 构建期依赖镜像源接线（Dockerfile ARG/ENV）",
-               "report": "prod 构建期依赖镜像源接线缺失（Dockerfile ARG/ENV），发布时平台会自动补齐"}
-    if ensure_prod_build_script(root, dry_run=read_only):
-        yield {"kind": "fix", "code": "build_script",
-               "message": "✓ 已为存量应用摘掉 prod 构建的类型检查闸门（frontend build → vite build）",
-               "report": "frontend 构建脚本仍带 vue-tsc 闸门，发布时平台会摘成 vite build"}
+    # ADR-0079 的显式跳过：下面三处「存量回填」都会改应用自己的文件，原先只靠
+    # 「形状不认识所以放过」兜着——但外部项目里 `FROM nginx` 的 Dockerfile、逐字命中
+    # 那句 build 的 package.json 都很常见，形状一撞上，平台就在别人的工程里动刀。
+    if app.get("stack") != IMPORTED_STACK:
+        if await _ensure_prod_proxy_conf(root, app.get("stack") or "vue3-fastapi",
+                                         dry_run=read_only):
+            yield {"kind": "fix", "code": "prod_proxy",
+                   "message": "✓ 已为存量应用补齐 frontend 生产反代（nginx.conf / Dockerfile COPY 接线）",
+                   "report": "frontend 生产反代接线缺失（nginx.conf / Dockerfile COPY），发布时平台会自动补齐"}
+        if ensure_prod_build_mirror(root, dry_run=read_only):
+            yield {"kind": "fix", "code": "build_mirror",
+                   "message": "✓ 已为存量应用补齐 prod 构建期依赖镜像源接线（Dockerfile ARG/ENV）",
+                   "report": "prod 构建期依赖镜像源接线缺失（Dockerfile ARG/ENV），发布时平台会自动补齐"}
+        if ensure_prod_build_script(root, dry_run=read_only):
+            yield {"kind": "fix", "code": "build_script",
+                   "message": "✓ 已为存量应用摘掉 prod 构建的类型检查闸门（frontend build → vite build）",
+                   "report": "frontend 构建脚本仍带 vue-tsc 闸门，发布时平台会摘成 vite build"}
     cfg = await deploy_cfg(sf)
     # 1.x dev/prod 结构等价校验（P1 止血；并入 preflight，不改步序）：
     #     dev 实际结构必须等于 fold(sqlchange 文件)，否则视为漂移，硬阻断发布。
