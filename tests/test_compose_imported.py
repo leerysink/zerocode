@@ -206,6 +206,18 @@ def test_two_env_namespaces_do_not_collide(tmp_path):
     assert "ZC_SVC_WORKER_APP_NAME=乙" in env
 
 
+def test_row_dict_is_refused_for_imported_apps():
+    """`app_project` 行字典不是清单：它没有 services，v1 适配器会凭空造一对 frontend/backend，
+    于是渲染出不存在的构建上下文和 `8211:None` 这种废端口映射，而且一路不报错——
+    直到 docker compose up 才炸。所以在这里就响。"""
+    row = {"id": 3, "name": "订单中心", "slug": "orderimp", "stack": IMPORTED_STACK,
+           "prod_port": 8210, "dev_port": 8211, "ports": {"prod": 8210, "dev": 8211}}
+    for render in (compose.render_dev_compose, compose.render_prod_compose):
+        with pytest.raises(DeployError) as ei:
+            render(row)
+        assert "load_manifest" in str(ei.value)
+
+
 def test_v1_stacks_are_untouched_by_the_imported_branch(tmp_path):
     """反向钉子：加了 imported 分支之后，v1 的渲染产物仍逐字节等于 golden。"""
     from pathlib import Path

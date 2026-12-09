@@ -141,8 +141,15 @@ def as_manifest(meta) -> Manifest:
         return meta
     if not isinstance(meta, dict):
         raise DeployError(f"应用清单形态非法：{type(meta).__name__}", status=500)
-    if meta.get("schema") == SCHEMA_V2:
+    if meta.get("schema") == SCHEMA_V2 or "services" in meta:
         return manifest_from_v2(meta)
+    if meta.get("stack") == IMPORTED_STACK:
+        # 导入应用没有「按栈推导服务」这条路：它的服务住在 app.json 里。走到这里说明调用方
+        # 把 app_project 行字典当成了清单——v1 适配器会凭空造一对 frontend/backend，
+        # 渲染出不存在的构建上下文与 `8211:None` 这种废端口映射，而且一声不响。
+        raise DeployError(
+            "导入应用的 compose 渲染需要 zc-app/2 清单：请先 load_manifest(应用目录)，"
+            "不要把 app_project 行字典直接传进来", status=500)
     return manifest_from_stack(meta)
 
 
