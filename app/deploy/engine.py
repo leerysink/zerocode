@@ -14,7 +14,7 @@ import httpx
 from sqlalchemy import text
 from app.deploy import compose as compose_mod
 from app.deploy.errors import DeployError
-from app.deploy.manifest import IMPORTED_STACK, load_manifest
+from app.deploy.manifest import IMPORTED_STACK, load_manifest, validate
 # provision_env 按模块级名字引入（同 D-1）：惰性供给在单测里可被 monkeypatch 接管，
 # 否则用例会在共享测试实例上真建库建角色（副作用跨用例泄漏）。
 from app.deploy.ports import explain_start_failure, port_free
@@ -375,6 +375,9 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         await _notify(notify, app_id, {"type": "dev_status", "status": "starting"})
         await _set_status(sf, app_id, "starting")
         root = await _app_root(sf, app)
+        bad = manifest_problems(app, root)
+        if bad:
+            raise DeployError("导入清单有问题，预览未启动：" + "；".join(bad), status=400)
         cred = await read_cred(sf, app["slug"], "dev")
         if not cred:
             cred = await _ensure_dev_cred(sf, app_id, app["slug"], notify, t0)
@@ -501,6 +504,22 @@ async def prod_roles_for(sf, app: dict) -> tuple[str, ...]:
     if app.get("stack") != IMPORTED_STACK:
         return compose_mod.prod_roles(app.get("stack"))
     return compose_mod.prod_roles(load_manifest(await _app_root(sf, app)))
+
+
+def manifest_problems(app: dict, root: Path) -> list[str]:
+    """起栈/发布前重判一遍清单（规格 US-06）。
+
+    为什么不能省：清单对 AI 只读、由**人**在工作台改（票 008 的设计），而创建时那一次
+    校验早就过去了。人改坏一格（两个入口服务、上下文越界、依赖指向不存在的服务）如果不
+    在这里拦住，症状是 `docker compose up` 甩一句英文的 undefined service——发生在用户
+    已经点了启动之后。
+
+    **刻意不放进 `render_meta`**：那条函数停止链路也在用，而停栈是栈卡死时唯一的自救通道
+    （见 stop_dev 的注释）。清单坏了要能停得下来，所以只在启动与发布两处判。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return []
+    return validate(load_manifest(root))
 
 
 async def stop_dev(sf, app: dict, notify=None) -> dict:

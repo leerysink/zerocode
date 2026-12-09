@@ -483,6 +483,11 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
                "message": f"sqlchange 文件名不规范：{bad}（应为 V<日期>_<两位序号>_<说明>.sql）"}
     if not (root / "app.json").is_file():
         yield {"kind": "block", "code": "app_json", "message": "app.json 缺失，无法发布"}
+    # 导入应用的清单可被人手改（AI 只读），创建时那次校验早已过去——这里重判一遍（US-06）。
+    bad_manifest = engine.manifest_problems(app, root)
+    if bad_manifest:
+        yield {"kind": "block", "code": "import_manifest",
+               "message": "导入清单有问题，已阻断发布：" + "；".join(bad_manifest)}
     # ADR-0079 的显式跳过：下面三处「存量回填」都会改应用自己的文件，原先只靠
     # 「形状不认识所以放过」兜着——但外部项目里 `FROM nginx` 的 Dockerfile、逐字命中
     # 那句 build 的 package.json 都很常见，形状一撞上，平台就在别人的工程里动刀。
