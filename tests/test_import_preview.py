@@ -8,6 +8,7 @@
    否则用户看到「预览已就绪」与「healthy: false」并存，只能靠猜。
 """
 import json
+import pathlib
 from pathlib import Path
 
 import pytest
@@ -159,3 +160,61 @@ def _fake_sf(app_dir: Path):
             return _Res()
 
     return lambda: _S()
+
+# ---- 发布侧的角色遍历与健康（票 005） ----
+
+def test_prod_roles_come_from_the_manifest_for_imported_apps(app_dir):
+    """写死两个 role 的后果不在发布期，在之后：回滚只校验两个旧 tag、
+    keep-N 白跑一轮 rmi、记账里的 images 清单多一个不存在的镜像。"""
+    m = load_manifest(app_dir)
+    assert compose.prod_roles(m) == ('gateway', 'user')
+
+
+async def test_prod_roles_for_reads_the_manifest_only_when_needed(app_dir):
+    assert await engine.prod_roles_for(_fake_sf(app_dir), ROW) == ('gateway', 'user')
+    # v1 不碰磁盘：行上的栈名就够了，多读一次 app.json 只会多一处失败面
+    assert await engine.prod_roles_for(None, V1_ROW) == ('frontend', 'backend')
+
+
+async def test_prod_health_uses_the_declared_entry_path(app_dir, monkeypatch):
+    from app.deploy import prod as prod_mod
+    seen = {}
+
+    async def fake_wait(port, timeout, paths, host=None):
+        seen['paths'] = tuple(paths)
+        return True, ''
+    monkeypatch.setattr(engine, 'wait_health', fake_wait)
+    ok, checks = await prod_mod.app_health(_fake_sf(app_dir), ROW, app_dir, 8210, 1)
+    assert ok is True
+    assert seen['paths'] == ('/actuator/health',)
+    assert checks['paths'] == ['/actuator/health']
+
+
+async def test_prod_health_respects_a_tcp_declaration(app_dir, monkeypatch):
+    from app.deploy import prod as prod_mod
+    monkeypatch.setattr(engine, 'health_paths', lambda *a, **k: _ret(('tcp',)))
+    called = {}
+
+    async def fake_tcp(port, timeout, host=None):
+        called['port'] = port
+        return True, ''
+    monkeypatch.setattr(engine, 'wait_tcp_health', fake_tcp)
+    ok, checks = await prod_mod.app_health(_fake_sf(app_dir), ROW, app_dir, 8210, 1)
+    assert ok is True and checks['mode'] == 'tcp' and called['port'] == 8210
+
+
+def _ret(v):
+    async def _f():
+        return v
+    return _f()
+
+
+async def test_v1_health_path_is_untouched(monkeypatch):
+    """反向钉子：v1 必须继续走 wait_prod_health 的那份 checks，不共用导入分支。"""
+    from app.deploy import prod as prod_mod
+
+    async def fake(root, port, timeout, stack):
+        return True, {'frontend': True, 'api': True}
+    monkeypatch.setattr(prod_mod, 'wait_prod_health', fake)
+    ok, checks = await prod_mod.app_health(None, V1_ROW, pathlib.Path('.'), 8210, 1)
+    assert ok is True and checks == {'frontend': True, 'api': True}

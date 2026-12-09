@@ -218,6 +218,18 @@ def test_row_dict_is_refused_for_imported_apps():
         assert "load_manifest" in str(ei.value)
 
 
+def test_build_mode_services_get_an_explicit_dev_image_name():
+    """dev 构建产物必须有个我们自己定的名字。
+
+    不写 `image:` 时 compose 会按「项目名-服务名:latest」隐式命名，那个名字不由我们决定；
+    删除链路要能指名 rmi，靠上游命名规则就等于把清理押在别人不改行为上。
+    """
+    m = manifest(services=[{**DRAFT["services"][0], "dev_mode": "build"}])
+    doc = yaml.safe_load(compose.render_dev_compose(m))
+    assert doc["services"]["frontend"]["image"] == "zc-order-frontend:dev"
+    assert doc["services"]["frontend"]["build"] == "../frontend"
+
+
 def test_v1_stacks_are_untouched_by_the_imported_branch(tmp_path):
     """反向钉子：加了 imported 分支之后，v1 的渲染产物仍逐字节等于 golden。"""
     from pathlib import Path

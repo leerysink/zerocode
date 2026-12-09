@@ -492,6 +492,17 @@ async def _ensure_dev_cred(sf, app_id: int, slug: str, notify, t0: float) -> dic
     return cred
 
 
+async def prod_roles_for(sf, app: dict) -> tuple[str, ...]:
+    """按应用取 prod 镜像角色：导入应用从 app.json 取服务名，其余从栈映射取。
+
+    单点在这里，是因为调用方手上通常只有 `app_project` 行——让它们各自记得先去读清单，
+    就一定有人漏，而漏了的症状是「删记录时白 rmi 一个不存在的 tag」这种没人会去查的空跑。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return compose_mod.prod_roles(app.get("stack"))
+    return compose_mod.prod_roles(load_manifest(await _app_root(sf, app)))
+
+
 async def stop_dev(sf, app: dict, notify=None) -> dict:
     """停止 dev 栈（幂等：栈本就不在时 compose 返回 0，状态同样落 stopped）。
 

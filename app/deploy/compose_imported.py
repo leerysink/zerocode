@@ -130,6 +130,9 @@ class _Render:
             block["volumes"] = vols
         else:
             if dev:
+                # 显式命名而不是让 compose 按「项目名-服务名:latest」隐式起名：删除链路要能
+                # 指名清掉它，而隐式名一旦跟着 compose 版本变，就留下一批没人认领的镜像。
+                block["image"] = f"zc-{self.m.slug}-{svc.name}:dev"
                 block["build"] = f"../{svc.context}"
             else:
                 block["image"] = f"zc-{self.m.slug}-{svc.name}:prod-${{PROD_VERSION}}"

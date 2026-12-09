@@ -16,8 +16,9 @@ from app.deploy import engine, records
 from app.deploy import gateway_routes
 from app.deploy.compose import ensure_deploy_files, prod_roles
 from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK
 from app.deploy.scaffold import has_data_track
-from app.deploy.engine import (preflight_docker, _app_root, _compose_meta, _notify, render_meta,
+from app.deploy.engine import (preflight_docker, _app_root, _compose_meta, _notify, prod_roles_for, render_meta,
                                LOG_PREFIX)
 from app.deploy.ports import explain_start_failure
 from app.deploy.provision import read_cred, provision_env
@@ -105,6 +106,22 @@ async def wait_prod_health(root: Path, port: int, timeout: int,
     return False, checks
 
 
+async def app_health(sf, app: dict, root: Path, port: int, timeout: int) -> tuple[bool, dict]:
+    """发布体检：判据与预览共用 `engine.health_paths`，不再各写一份路径。
+
+    v1 继续走 `/` + `/api/health`（`wait_prod_health` 的既有形状与 checks 文案不动）；
+    导入应用用清单入口服务声明的那些，`tcp` 则只看端口通不通——不假装那条路径存在。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return await wait_prod_health(root, port, timeout, app.get("stack", ""))
+    paths = await engine.health_paths(app, sf)
+    if paths == ("tcp",):
+        ok, verdict = await engine.wait_tcp_health(port, timeout)
+        return ok, {"mode": "tcp", "port": port, "verdict": verdict}
+    ok, verdict = await engine.wait_health(port, timeout, paths)
+    return ok, {"mode": "http", "paths": list(paths), "verdict": verdict}
+
+
 def _prod_compose_args(root: Path):
     return ("compose", "-f", str(root / "deploy" / "prod-compose.yml"))
 
@@ -135,7 +152,7 @@ async def prod_start(sf, app: dict, notify=None) -> dict:
         if code != 0:
             raise DeployError(f"正式栈启动失败: {await explain_start_failure(log, _docker)}")
         timeout = health_timeout(await deploy_cfg(sf), app.get("stack", ""))
-        ok, checks = await wait_prod_health(root, _prod_port(app), timeout, app.get("stack", ""))
+        ok, checks = await app_health(sf, app, root, _prod_port(app), timeout)
         if not ok:
             raise DeployError(f"正式环境体检未通过（{checks}），容器保持运行供排查")
         await set_status(sf, app_id, "running")
@@ -577,7 +594,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
         # 6 health：失败自动回退旧 tag（04 §4.3 / S-04-2）——程序回退，数据库永不回滚
         await _step_ev(app_id, notify, rst, "health", "running")
         timeout = health_timeout(await deploy_cfg(sf), app.get("stack", ""))
-        ok, checks = await wait_prod_health(root, _prod_port(app), timeout, app.get("stack", ""))
+        ok, checks = await app_health(sf, app, root, _prod_port(app), timeout)
         if not ok:
             has_prev = bool(prev_version)
             rolled_back = has_prev and await image_exists(
@@ -661,12 +678,12 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             await _step(app_id, notify, f"✗ README 发布块刷新失败（不影响发布结果）：{re_}",
                         level=logging.WARNING)
         await records.finish(sf, rid, "success", step="record", detail={
-            "images": [f"zc-{slug}-{r}:prod-{version}" for r in prod_roles(app.get("stack"))],
+            "images": [f"zc-{slug}-{r}:prod-{version}" for r in await prod_roles_for(sf, app)],
             "sqlApplied": sql_applied, "durationMs": int((time.monotonic() - t0) * 1000),
             "health": checks, "url": url})
         try:
             await cleanup_images(sf, app_id, slug, notify=notify,
-                                 stack=app.get("stack"))   # keep-N：发布收尾顺手清旧镜像
+                                 roles=await prod_roles_for(sf, app))   # keep-N：发布收尾顺手清旧镜像
         except Exception as ce:  # noqa: BLE001  清理本就有下次发布兜底，抛上来不把成功改判
             await _step(app_id, notify, f"✗ 旧镜像清理异常（下次发布兜底重试）：{ce}",
                         level=logging.WARNING)
@@ -716,7 +733,7 @@ async def rollback(sf, app: dict, version: str, notify=None) -> dict:
                                        "url": "", "error": message})
         raise DeployError(message, status=status)
 
-    for role in prod_roles(app.get("stack")):
+    for role in await prod_roles_for(sf, app):
         if not await image_exists(f"zc-{slug}-{role}:prod-{version}"):
             await _reject(f"该版本镜像已清理（{role}），无法回滚", 400)
     root = await _app_root(sf, app)
@@ -733,7 +750,7 @@ async def rollback(sf, app: dict, version: str, notify=None) -> dict:
         if code != 0:
             raise DeployError(f"回滚起栈失败: {await explain_start_failure(log, _docker)}")
         timeout = health_timeout(await deploy_cfg(sf), app.get("stack", ""))
-        ok, checks = await wait_prod_health(root, _prod_port(app), timeout, app.get("stack", ""))
+        ok, checks = await app_health(sf, app, root, _prod_port(app), timeout)
         async with sf() as s:
             await s.execute(text("UPDATE app_project SET current_version=:v, status_prod=:st, "
                                  "updated_at=now() WHERE id=:i"),
@@ -772,7 +789,8 @@ async def rollback(sf, app: dict, version: str, notify=None) -> dict:
         raise DeployError(f"回滚失败: {e}") from e
 
 
-async def cleanup_images(sf, app_id: int, slug: str, notify=None, stack: str | None = None) -> list[str]:
+async def cleanup_images(sf, app_id: int, slug: str, notify=None, stack: str | None = None,
+                     roles: tuple[str, ...] | None = None) -> list[str]:
     """keep-N 镜像清理（FR4-05）：rmi 尽力而为，返回**实删** tag（删失败不算数）。
 
     role 集合按栈取：static 只有一个前端镜像，写死两个就在不存在的 tag 上白跑一轮 rmi
@@ -781,7 +799,7 @@ async def cleanup_images(sf, app_id: int, slug: str, notify=None, stack: str | N
     keep = int((await deploy_cfg(sf)).get("deploy.keep_versions", 5))
     removed: list[str] = []
     for v in await records.versions_for_cleanup(sf, app_id, keep):
-        for role in prod_roles(stack):
+        for role in (roles or prod_roles(stack)):
             tag = f"zc-{slug}-{role}:prod-{v}"
             code, _ = await _docker("image", "rm", tag, timeout=120)
             if code == 0:

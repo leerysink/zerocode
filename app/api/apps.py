@@ -1047,7 +1047,7 @@ async def delete_record(request: Request, app_id: int, rid: int):
         raise HTTPException(404, "发布记录不存在")
     version = row[0]
     if version:
-        for role in compose.prod_roles(app.get("stack")):
+        for role in await engine.prod_roles_for(sf, app):
             tag = f"zc-{app['slug']}-{role}:prod-{version}"
             try:
                 code, log = await prod._docker("image", "rm", tag, timeout=120)

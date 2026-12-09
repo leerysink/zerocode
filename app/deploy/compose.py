@@ -9,7 +9,7 @@ import secrets
 
 from app.deploy import compose_imported
 from app.deploy.errors import DeployError
-from app.deploy.manifest import IMPORTED_STACK, as_manifest
+from app.deploy.manifest import IMPORTED_STACK, Manifest, as_manifest
 
 VOLUME_NAME = "fe_node_modules"   # 具名卷唯一事实源：挂载条目与顶层 volumes: 声明都由它派生
 FE_MOUNT_PATH = "/src/node_modules"
@@ -92,9 +92,15 @@ _ROLES_BY_STACK = {"static": ("frontend",)}
 DEFAULT_PROD_ROLES = ("frontend", "backend")
 
 
-def prod_roles(stack: str | None) -> tuple[str, ...]:
-    """该栈在 prod 侧产出应用镜像的服务角色（回滚体检 / 记账 / keep-N 清理 / 删记录的遍历面）。"""
-    return _ROLES_BY_STACK.get(stack, DEFAULT_PROD_ROLES)
+def prod_roles(stack_or_manifest) -> tuple[str, ...]:
+    """该应用在 prod 侧产出应用镜像的服务角色（回滚体检 / 记账 / keep-N 清理 / 删记录的遍历面）。
+
+    收清单时按清单给：导入应用的服务数量由项目决定，写死两位的后果不在发布期，在之后——
+    回滚只校验两个旧 tag、旧 prod-compose 却引用第三个已被清理的 tag，回滚当场起不来。
+    """
+    if isinstance(stack_or_manifest, Manifest):
+        return tuple(s.name for s in stack_or_manifest.services)
+    return _ROLES_BY_STACK.get(stack_or_manifest, DEFAULT_PROD_ROLES)
 
 # 栈私有运行密钥：缺则生成、有则保留。口令不进数据库、不进仓库、AI 禁读（deploy/ 是禁区）。
 # 唯一事实源：.env 的密钥位与生成循环都从 STACK_SECRETS 派生，
