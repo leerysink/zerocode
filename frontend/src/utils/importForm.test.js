@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
-  confirmCount, createPayload, draftRows, formatBytes, skippedGroups, validateDraft,
+  confirmCount, createPayload, draftRows, formatBytes, isImported, skippedGroups, validateDraft,
 } from './importForm.js'
+
+describe('isImported', () => {
+  it('只认 stack，不看 origin（origin 是来源事实，stack 才是能力分派的依据）', () => {
+    expect(isImported({ stack: 'imported', origin: 'import:zip' })).toBe(true)
+    expect(isImported({ stack: 'vue3-fastapi', origin: null })).toBe(false)
+    // 商店安装的应用带 origin，但它仍是自建形态的栈，能力不许被这条误伤
+    expect(isImported({ stack: 'vue3-springboot', origin: 'store:12' })).toBe(false)
+    expect(isImported(undefined)).toBe(false)
+  })
+})
 
 const DRAFT = {
   services: [

@@ -1536,6 +1536,13 @@ describe('AppsView 列表分页', () => {
       .toEqual(['应用207', '应用208', '应用209'])
     expect(w.find('.zc-shared-count').text()).toBe('9')
   })
+  it('商店入口的判据排除导入应用（真闸门在 app/store/release.py 的闸门 0b）', () => {
+    // 断言判据而不是断言某个 DOM 位置：菜单项要不要展开、在哪个弹层里，都是布局的事；
+    // 会漂的是「排除条件有没有跟着 predicate 走」，这条钉的就是它。
+    const line = TEMPLATE.split('\n').find((l) => l.includes('const canReleaseToStore'))
+    expect(line).toBeTruthy()
+    expect(line).toContain('!isImported(a)')
+  })
 })
 
 describe('导入现有项目入口（票 003）', () => {

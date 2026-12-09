@@ -9,6 +9,7 @@ from pathlib import Path
 from sqlalchemy import text
 from app.deploy import prod, records
 from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK
 from app.deploy.provision import read_cred
 from app.deploy.scaffold import has_data_track
 from app.deploy.settings import REPO_ROOT, deploy_cfg
@@ -63,6 +64,14 @@ async def create_release(sf, *, app_id: int, title: str, summary: str,
         if not has_data_track(app.get("stack")):
             raise DeployError("纯前端静态页应用暂不支持上架商店"
                               "（商店版本包要求后端镜像与 prod 迁移历史作为升级基线）")
+        # 闸门 0b（ADR-0082）：导入的外部项目不进商店。商店安装要在**别人机器上**重放基线
+        # （install_release 对 dev/prod 各跑一遍 run_sqlchange），而导入应用的库可能是外部实例
+        # 上的非 PG 方言、或服务端没有的那套建库前提；失败发生在「别人已经装了这个应用」之后，
+        # 损害的是商店的口碑而不是某个应用。这条闸留在服务层，前端置灰只是呈现。
+        if app.get("stack") == IMPORTED_STACK:
+            raise DeployError("导入的外部项目暂不支持上架商店"
+                              "（商店安装会在使用者机器上重放数据库基线，"
+                              "而外部项目的库方言与建库前提由原项目决定）")
         # 闸门 1：必须是「真实在服的 prod 版本」——没发布过就没有可信的库状态与镜像
         if not version:
             raise DeployError("该应用还没有正式发布过，请先点「发布」再上架商店")

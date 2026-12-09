@@ -4,6 +4,10 @@
 
 export const RE_SLUG = /^[a-z][a-z0-9]{1,39}$/
 
+/** 导入的外部应用：它与自建应用不同权（ADR-0082），入口置灰的判据统一走这里。
+ * 真闸门在后端（app/store/release.py 的闸门 0b 与 mobile 的 is_mobile），这里只是呈现。 */
+export const isImported = (app) => app?.stack === 'imported'
+
 const SKIPPED_KINDS = ['artifact', 'secret', 'reserved']
 
 /** 探测报告里的跳过项按处置原因分组：三类都要给用户看，但解释的话不一样。 */

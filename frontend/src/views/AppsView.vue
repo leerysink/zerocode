@@ -35,6 +35,7 @@ import { usePagedList } from '../composables/usePagedList'
 import { openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFolder'
 import { DEFAULT_STORE_CATEGORY } from '../utils/storeCategories'
 import { canPublish } from '../utils/publishableStacks'
+import { isImported } from '../utils/importForm'
 import { isMobileApp } from '../utils/mobileApp'
 import { useConfigStore } from '../stores/config'
 import { useCategoryStore } from '../stores/categories'
@@ -619,7 +620,10 @@ async function copyProdUrl(a) {
 }
 
 // ---------- M3-a 商店：发布到商店（只认真实在服的 prod 版本，闸门在后端） ----------
-const canReleaseToStore = (a) => canPublish(a) && !!a.current_version && !a.store
+// 导入的外部项目不进商店（ADR-0082）：商店安装会在使用者机器上重放数据库基线，而外部项目的
+// 库方言与建库前提由原项目决定。真闸门在 app/store/release.py 的闸门 0b；这里整条入口收起，
+// 是「别让人点开一个必然失败的对话框」，不是把判据搬到前端。
+const canReleaseToStore = (a) => canPublish(a) && !!a.current_version && !a.store && !isImported(a)
 function openRelease(a) {
   Object.assign(rel, { app: a, title: a.name, summary: '', category: DEFAULT_STORE_CATEGORY, shots: [], open: true })
 }
