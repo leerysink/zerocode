@@ -814,7 +814,7 @@ async def sql_apply(request: Request, app_id: int):
     hub = request.app.state.deploy_hub
     try:
         app = await _require_app_owner(request, app_id)
-        if await _db_mode_of(sf, app) == "external":
+        if await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL:
             raise DeployError("这个应用直连你自己的库，平台不替它执行迁移："
                               "结构变更请在你自己的库里执行（平台侧的迁移接线在下一版本交付）",
                               status=409)
@@ -868,7 +868,7 @@ async def dev_reset(request: Request, app_id: int):
     hub = request.app.state.deploy_hub
     try:
         app = await _require_app_owner(request, app_id)
-        if await _db_mode_of(sf, app) == "external":
+        if await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL:
             raise DeployError("这个应用直连你自己的库，平台不建库、因此也不提供「重建 dev 库」——"
                               "需要清空请到库里操作", status=409)
         _spawn(request, app_id, lambda: _reset_dev(sf, app, hub))

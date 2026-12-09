@@ -66,7 +66,7 @@ async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: 
     # 若先归一再判，一条被塞进来的口令就成了「静静消失的一个键」——用户以为登记了，
     # 实际平台用的是另一份值。判据本身仍住在 externaldb，清单校验那里也还会再判一次
     # （人改 app.json 那条路要靠它，见 manifest.validate）。
-    if (db_mode or "") == "external":
+    if (db_mode or "") == externaldb.DB_MODE_EXTERNAL:
         raw_problems = externaldb.connection_problems(dbs)
         if raw_problems:
             raise DeployError("导入清单还有未解决的问题：" + "；".join(raw_problems), status=400)

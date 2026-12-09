@@ -240,7 +240,7 @@ def validate(m: Manifest, *, require_ports: bool = True) -> list[str]:
     # **dev ≠ prod 是硬校验不是提示**——同库时预览期写入直达生产数据且不会报错，
     # 这是整个设计里唯一能造成不可逆数据损失的路径。判据本身住在 externaldb，
     # 这里只挂那道闸：平台托管档（db_mode=None）与五栈一条都不判。
-    if m.db_mode == "external":
+    if externaldb.is_external(m):
         problems.extend(externaldb.connection_problems(m.dbs))
     return problems
 

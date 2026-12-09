@@ -136,7 +136,8 @@ def _build_imported_contract(meta: dict) -> str:
     ports = meta.get("ports") if isinstance(meta.get("ports"), dict) else {}
     services = meta.get("services") if isinstance(meta.get("services"), list) else []
     services = [s for s in services if isinstance(s, dict)]
-    external = meta.get("db_mode") == "external"
+    from app.deploy import externaldb
+    external = externaldb.is_external(meta)
     names = "、".join(str(s.get("name")) for s in services) or "（清单为空）"
     entry = next((s for s in services if s.get("expose")), None) or {}
     health = entry.get("health") or ["/"]

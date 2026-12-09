@@ -16,6 +16,9 @@
 from __future__ import annotations
 
 ENVS = ("dev", "prod")
+# 清单里「直连客户库」那个取值的唯一定义处：比较一律走 `is_external`，
+# 字符串场景（拿到的就是 db_mode 本身）也比这个常量，别再把字面量抄第五遍。
+DB_MODE_EXTERNAL = "external"
 
 # 容器视角地址的缺省值。**只在填表时兜一次，不做任何别名改写或地址翻译**：
 # `host.docker.internal` 仅在 Docker Desktop（Win/Mac）开箱可解析，Linux 侧要么由
