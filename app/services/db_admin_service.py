@@ -11,6 +11,7 @@ import time
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.deploy import externaldb
 from app.deploy.errors import DeployError
 
 ENV_WHITELIST = ("dev", "prod")
@@ -53,10 +54,13 @@ def has_executable_content(sql: str) -> bool:
 
 
 def target_engine_url(request, cred: dict) -> str:
-    """以当前平台引擎 URL 为底座，仅替换 database/user/password 为应用凭据（host/port 沿用同实例）。"""
-    base = request.app.state.engine.url
-    return (base.set(database=cred["db"], username=cred["user"], password=cred["password"])
-            .render_as_string(hide_password=False))
+    """以当前平台引擎 URL 为底座派生目标库连接。
+
+    没有 `host` 的凭据（平台自建的五个栈与托管档导入应用）仍沿用同实例的 host/port——
+    那条假设对它们是**对的**。外部直连的登记带 host（ADR-0084），派生规则收在
+    `externaldb.cred_engine_url`，与 Agent 侧共用一份。
+    """
+    return externaldb.cred_engine_url(request.app.state.engine.url, cred)
 
 
 async def log_operation(sf, *, app_id: int, actor_user_id, env: str, op_type: str,

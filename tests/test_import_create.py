@@ -168,11 +168,17 @@ async def test_unknown_probe_is_rejected(client, apps_root):
     assert not apps_root.exists() or list(apps_root.iterdir()) == []
 
 
-async def test_external_db_mode_is_not_offered_yet(client, apps_root):
+async def test_external_mode_needs_a_registration_and_leaves_nothing_behind(client, apps_root):
+    """票 010-B 之后外部直连已经开放，但它**必须带连接登记**——这条从「未开放」改成了「缺登记」。
+
+    原用例（票 003）断言的是 `db_mode='external'` 直接 400「尚未开放」；那条分支已随
+    ADR-0083 消失。保留的是它真正要钉的那件事：**被拒时零副作用**（一个目录都不许落盘）。
+    """
     draft = await probe_draft(client)
     r = await client.post("/api/apps/import",
                           json=payload(draft["probe_id"], draft, db_mode="external"))
-    assert r.status_code == 400 and "尚未开放" in r.json()["detail"]
+    assert r.status_code == 400, r.text
+    assert "登记" in r.json()["detail"], r.json()["detail"]
     assert not apps_root.exists() or list(apps_root.iterdir()) == []
 
 

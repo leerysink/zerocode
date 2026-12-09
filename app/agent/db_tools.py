@@ -16,11 +16,11 @@ import logging
 import re
 from decimal import Decimal
 
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app import config as app_config
 from app.agent.preview_tools import fetch_app
+from app.deploy import externaldb
 from app.deploy.provision import read_cred
 from app.services import db_admin_service
 from app.services.memory_service import redact_sensitive
@@ -50,11 +50,10 @@ def _rows_limit_of(cfg: dict | None) -> int:
 
 
 def _engine_url_for(cred: dict) -> str:
-    """以平台引擎 URL 为底座换库/账号——与 db_admin_service.target_engine_url 同一口径，
-    但 Agent 侧没有 request.app.state，从 config 直取底座。"""
-    return (make_url(app_config.database_url())
-            .set(database=cred["db"], username=cred["user"], password=cred["password"])
-            .render_as_string(hide_password=False))
+    """应用库连接串：底座从 config 直取（Agent 侧没有 request.app.state），派生规则与
+    `db_admin_service.target_engine_url` 共用 `externaldb.cred_engine_url` 那一份——
+    两处各写一遍的结果是外部直连的应用「操作台查得到、AI 查不到」。"""
+    return externaldb.cred_engine_url(app_config.database_url(), cred)
 
 
 @contextlib.asynccontextmanager

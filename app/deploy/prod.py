@@ -25,7 +25,7 @@ from app.deploy.provision import read_cred, provision_env
 from app.deploy.settings import deploy_cfg, health_timeout, build_timeout, preview_probe_host, preview_url
 from app.deploy.sqlrun import run_sqlchange
 from app.deploy.schemacheck import verify_dev_matches_files, parity_block_message, dump_schema
-from app.deploy import schemadiff
+from app.deploy import externaldb, schemadiff
 from app.deploy.schemadiff import destructive_changes, destructive_message
 
 logger = logging.getLogger(__name__)
@@ -508,6 +508,7 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
     # 1.x dev/prod 结构等价校验（P1 止血；并入 preflight，不改步序）：
     #     dev 实际结构必须等于 fold(sqlchange 文件)，否则视为漂移，硬阻断发布。
     # 不铺数据轨的栈没有可比的东西（scratch fold 会撞 run_sqlchange 的 fail-closed 闸门），整条跳过。
+    external_db = externaldb.is_external(render_meta(app, root))
     skip_verify = str(cfg.get("deploy.skip_schema_parity", "")).lower() in ("1", "true", "yes")
     if skip_verify:
         yield {"kind": "note", "code": "skip_parity",
@@ -515,6 +516,13 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
     elif not has_data_track(app.get("stack")):
         yield {"kind": "note", "code": "parity_skip",
                "message": "· 该栈不铺数据轨，跳过结构等价校验"}
+    elif external_db:
+        # 外部直连：dev 是客户自己的库，「dev 结构 == fold(sqlchange 文件)」这个命题在这里
+        # 根本不成立——scratch 是在平台实例上 fold 出来的，比的是两个不同实例。
+        # 把它当漂移拦下，等于用一个我们没资格判的红灯挡住发布（ADR-0083 后果：这条不变式
+        # 从「我们保证」变成「我们观察并报告」；告警式的漂移呈现归票 010-D）。
+        yield {"kind": "note", "code": "parity_external",
+               "message": "· 外部直连：dev 是你自己的库，平台不判它的结构等价（漂移情况由你方掌握）"}
     else:
         vp = await verify_dev_matches_files(sf, root, slug)
         block = parity_block_message(vp)
@@ -543,6 +551,22 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
             else:
                 yield {"kind": "note", "code": "destructive_ok",
                        "message": "✓ 结构破坏性校验通过（相对上一版无删/改名/收窄）"}
+
+
+async def prod_cred_source(sf, app: dict, root: Path, slug: str) -> tuple[dict, bool]:
+    """发布第 3 步的凭据来源，返回 `(cred, 是否外部直连)`。
+
+    托管档与五栈：现场 `provision_env(prod)`（幂等，复用 M1 供给）。
+    外部直连：**只读登记**——库是使用者自己的，平台既不建也不删（ADR-0083 的 never-drop
+    靠的是「没有那个权限」，所以这里连调 `provision_env` 的资格都不该有）。
+    """
+    if externaldb.is_external(render_meta(app, root)):
+        cred = await read_cred(sf, slug, "prod")
+        if not (cred or {}).get("db") or not cred.get("password"):
+            raise DeployError("这个应用直连你自己的库，但 prod 侧的库登记缺失："
+                              "请在导入清单的连接表单里补上生产库后再发布", status=409)
+        return cred, True
+    return await provision_env(sf, slug, "prod"), False
 
 
 async def publish(sf, app: dict, notify=None, *, force: bool = False,
@@ -619,15 +643,19 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
         if code != 0:
             raise DeployError(f"镜像构建失败:\n{log[-1500:]}")
         await _step_ev(app_id, notify, rst, "build", "ok")
-        # 3 provision（幂等复用 M1 供给；prod 凭据在这里补齐，随后重渲染把真值写进 .env）
+        # 3 provision（托管档幂等复用 M1 供给；外部直连只读登记，平台不建库）
         await _step_ev(app_id, notify, rst, "provision", "running")
-        cred = await provision_env(sf, slug, "prod")
+        cred, external_db = await prod_cred_source(sf, app, root, slug)
+        if external_db:
+            await _step(app_id, notify, f"· 外部直连：prod 库 {cred.get('db')} 由你方维护，平台不建库")
         ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred}, version=version)
         await _step_ev(app_id, notify, rst, "provision", "ok")
         # 4 migrate（prod 库自有 sqlchange_history，增量语义同 dev；不过应用不起）
         # 不铺数据轨的栈（static）压根没有 sqlchange/：run_sqlchange 的 fail-closed 闸门见不到目录
         # 就 ok=False，挂着它 = 发布必红在迁移步。这一步对它是「不适用」，仍记 ok 让七步进度条走完。
-        if has_data_track(app.get("stack")):
+        run_mig, skip_note = externaldb.data_track_plan(
+            stack_tracked=has_data_track(app.get("stack")), external=external_db)
+        if run_mig:
             await _step_ev(app_id, notify, rst, "migrate", "running")
             mig = await run_sqlchange(root, "prod", cred, on_log=blog)
             if not mig["ok"]:
@@ -635,7 +663,8 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             sql_applied = [ln.split()[1] for ln in mig["log"].splitlines()
                            if ln.startswith("OK ") and len(ln.split()) > 1]
         else:
-            await _step(app_id, notify, "· 该栈不铺数据轨，跳过 prod 迁移")
+            await _step(app_id, notify, skip_note if external_db
+                       else "· 该栈不铺数据轨，跳过 prod 迁移")
         await _step_ev(app_id, notify, rst, "migrate", "ok")
         # 5 deploy：同 tag 已在 build 产出，up -d 只做切换（migrate 闸门已在 compose 内）
         await _step_ev(app_id, notify, rst, "deploy", "running")

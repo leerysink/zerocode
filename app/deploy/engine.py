@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 from sqlalchemy import text
 from app.deploy import compose as compose_mod
+from app.deploy import externaldb
 from app.deploy.errors import DeployError
 from app.deploy.manifest import IMPORTED_STACK, load_manifest, validate
 # provision_env 按模块级名字引入（同 D-1）：惰性供给在单测里可被 monkeypatch 接管，
@@ -380,7 +381,7 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
             raise DeployError("导入清单有问题，预览未启动：" + "；".join(bad), status=400)
         cred = await read_cred(sf, app["slug"], "dev")
         if not cred:
-            cred = await _ensure_dev_cred(sf, app_id, app["slug"], notify, t0)
+            cred = await _ensure_dev_cred(sf, app_id, app, root, notify, t0)
         compose_mod.ensure_deploy_files(root, render_meta(app, root), {"dev": cred})
         port = _dev_port(app)
         await _step(app_id, notify, f"✓ 已渲染 deploy/（dev-compose.yml + .env），dev 端口 {port}",
@@ -389,18 +390,22 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         if notify:
             async def on_log(line):
                 await _notify(notify, app_id, {"type": "dev_log", "line": line})
+        # 迁移跑不跑的判据只有一份（`externaldb.data_track_plan`），dev 与 prod 共用。
+        # 外部直连不跑平台那个迁移容器：`run.sh` 的 TARGET_HOST 缺省是 zerocode-pg16，
+        # 照跑就是把 sqlchange 写进一个平台侧同名空库，而应用连的是客户库——两边都不报错。
         track = has_data_track(app.get("stack"))
+        run_mig, skip_note = externaldb.data_track_plan(
+            stack_tracked=track, external=externaldb.is_external(render_meta(app, root)))
         await _step(app_id, notify,
-                   f"→ 执行 sqlchange 迁移（dev 库 {cred.get('db', '?')}）" if track
-                   else "· 该栈不铺数据轨，跳过迁移")
+                   f"→ 执行 sqlchange 迁移（dev 库 {cred.get('db', '?')}）" if run_mig else skip_note)
         # 不铺数据轨的栈没有 sqlchange/，run_sqlchange 的 fail-closed 闸门会判 ok=False——那不是
         # 「迁移出错」而是「本栈没有迁移」。短路成成功，是为了让下面的 migrate_result 事件与
         # 「闸门不过应用不起」这条既有纪律都按同一形状走完（不发事件，前端迁移面板会悬在「迁移中」）。
-        mig = (await run_sqlchange(root, "dev", cred, on_log=on_log) if track
-               else {"ok": True, "code": 0, "log": "该栈不铺数据轨，无迁移可执行"})
+        mig = (await run_sqlchange(root, "dev", cred, on_log=on_log) if run_mig
+               else {"ok": True, "code": 0, "log": skip_note or "该栈不铺数据轨，无迁移可执行"})
         if not mig["ok"]:
             await _step(app_id, notify, "✗ 迁移失败，dev 栈不启动", since=t0, level=logging.WARNING)
-        elif track:
+        elif run_mig:
             await _step(app_id, notify, "✓ 迁移完成", since=t0)
         await _notify(notify, app_id, {"type": "migrate_result",
                                        "env": "dev", "ok": mig["ok"], "log": mig["log"]})
@@ -468,12 +473,15 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         raise DeployError(f"启动预览失败: {e}") from e
 
 
-async def _ensure_dev_cred(sf, app_id: int, slug: str, notify, t0: float) -> dict:
+async def _ensure_dev_cred(sf, app_id: int, app: dict, root: Path, notify, t0: float) -> dict:
     """dev 凭据惰性供给（ADR-0015）：库里没有 `dbcred.<slug>.dev` 时现场建库建角色并登记。
 
     为什么需要：凭据原先只在 `app_service.create_app` 里生成一次，没有任何补建路径。把应用元数据行
     种子到另一台机器（build-output 预置应用）时，那一行不存在，旧行为是 409「请删除应用后重建」——
     在演示机上等于预置应用全是死的，而重建会连源码目录一起抹掉。
+
+    外部直连的应用**不走这条路**（ADR-0083）：库是使用者自己的，凭据缺位意味着登记丢了。
+    此时现场建一个平台同名空库是最坏的处理——应用连客户库、迁移写平台库，两边都不报错。
 
     三道守卫（缺任一条都比继续跑更便宜）：
     - 供给抛错 → 503：平台库连不上或连接账号无建库权限，属基础设施不可用，与 db_admin 的 503 口径一致；
@@ -481,6 +489,10 @@ async def _ensure_dev_cred(sf, app_id: int, slug: str, notify, t0: float) -> dic
       `${VAR:?}` 会在**文件解析期**拒收，报出来的是 compose 的英文错，比这里早失败难懂得多；
     - 凭据健在时本函数根本不被调用（调用方判空），存量库的口令永不被换掉。
     """
+    slug = app.get("slug") or f"app#{app_id}"
+    if externaldb.is_external(render_meta(app, root)):
+        raise DeployError("这个应用直连你自己的库，但 dev 侧的库登记缺失（凭据没有落进平台库）："
+                          "请在导入清单的连接表单里重新登记 dev 库", status=409)
     await _step(app_id, notify, f"→ dev 凭据缺失，现场供给分库 {slug}_dev")
     try:
         cred = await provision_env(sf, slug, "dev")

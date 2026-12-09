@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from app.deploy import externaldb
 from app.deploy.errors import DeployError
 from app.deploy.slugs import SLUG_RE
 
@@ -64,6 +65,7 @@ class Manifest:
     services: tuple[Service, ...] = ()
     infra: tuple[Infra, ...] = ()
     db_mode: str | None = None         # None = 平台托管 PG；'external' = 用户外部实例
+    dbs: dict = field(default_factory=dict)   # external 时的连接描述（ADR-0084，不含口令）
     raw: dict = field(default_factory=dict)
 
     @property
@@ -141,10 +143,12 @@ def manifest_from_v2(meta: dict) -> Manifest:
               depends_on=_deps_of(i.get("depends_on")))
         for i in (meta.get("infra") or []) if isinstance(i, dict))
     db_mode = meta.get("db_mode")
+    dbs = meta.get("dbs")
     return Manifest(schema=SCHEMA_V2, slug=meta.get("slug") or "", name=meta.get("name") or "",
                     stack=meta.get("stack") or IMPORTED_STACK, ports=_ports_of(meta),
                     services=services, infra=infra,
-                    db_mode=db_mode if isinstance(db_mode, str) else None, raw=meta)
+                    db_mode=db_mode if isinstance(db_mode, str) else None,
+                    dbs=dbs if isinstance(dbs, dict) else {}, raw=meta)
 
 
 def as_manifest(meta) -> Manifest:
@@ -232,6 +236,12 @@ def validate(m: Manifest, *, require_ports: bool = True) -> list[str]:
             problems.append(f"基础设施容器名非法：{i.name!r}")
         if not i.image:
             problems.append(f"基础设施容器 {i.name} 缺镜像")
+    # 外部直连（ADR-0083/0084）：库不归平台建，dev 与 prod 登记的是使用者已有的两个库。
+    # **dev ≠ prod 是硬校验不是提示**——同库时预览期写入直达生产数据且不会报错，
+    # 这是整个设计里唯一能造成不可逆数据损失的路径。判据本身住在 externaldb，
+    # 这里只挂那道闸：平台托管档（db_mode=None）与五栈一条都不判。
+    if m.db_mode == "external":
+        problems.extend(externaldb.connection_problems(m.dbs))
     return problems
 
 

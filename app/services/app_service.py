@@ -8,10 +8,10 @@ import datetime, json, re, shutil
 from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from app.deploy import provision, scaffold
+from app.deploy import externaldb, provision, scaffold
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
-from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2)   # 栈键与清单 schema 的单点定义
+from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2, load_manifest)   # 栈键与清单 schema 的单点定义
 from app.deploy.nics import app_url
 from app.deploy.ports import allocate_pair
 from app.deploy import quota
@@ -154,7 +154,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                              origin: str | None = None, materialize=None,
                              source: dict | None = None,
                              owner_user_id: int | None = None,
-                             manifest: dict | None = None) -> dict:
+                             manifest: dict | None = None,
+                             db_passwords: dict | None = None) -> dict:
     """原子创建一个应用工程：任一步失败即回滚（平台记录 + 供给 + 目录），抛 DeployError。
 
     `materialize(root_path, mapping)`：铺源钩子。默认走栈模板渲染；商店安装传自己的闭包
@@ -168,6 +169,10 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
     `source`：仓库快照载荷（app/source/ingest.py 的返回）。给出时**先**按 materialize（或栈模板）
     铺源，**再**把快照落到 frontend/public/source/ 并给 README 追加溯源段——顺序不能反，
     scaffold 的占位符残留自检跑在铺源里，快照正文里的 `{{APP_NAME}}` 不该被它判成残留。
+
+    `db_passwords`：外部直连（清单 `db_mode='external'`）时使用者给的库口令，按环境给
+    （`{"dev": ..., "prod": ...}`）。它**只进平台凭据库**，不进 `app.json`。这条参数不是通用
+    钩子而是登记事实：库不归平台建，所以这一步不是供给而是登记，回滚也就只能删登记。
     """
     name_stripped = check_name(name)
     validate_slug(slug)
@@ -195,6 +200,10 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
     app_id = None
     workspace_id = None
     provisioned_ok = False   # 本流是否真的供给过 dev 库：回滚只允许删本流自己建的东西（I-1）
+    # 外部直连时本流登记过的环境：回滚删的是**凭据登记**，绝不是客户的库（ADR-0083）。
+    registered_envs: list[str] = []
+    # 判据来自清单本身而不是调用方给的一个开关——否则它可以被绕过。
+    external = imported and externaldb.is_external(manifest)
     try:
         render = materialize or (
             lambda rp, mp: scaffold.render_layers(
@@ -210,8 +219,18 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
         workspace_id = app["workspace_id"]
         # app.json：不含密码；端口来自同一次分配，与库内登记一致
         ports = {"prod": app["prod_port"], "dev": app["dev_port"]}
-        database = {"dev": {"name": f"{slug}_dev", "user": f"{slug}_dev"},
-                    "prod": {"name": f"{slug}_prod", "user": f"{slug}_prod"}}
+        if external:
+            # 外部直连：库名与账号是使用者登记的，不是平台按 slug 拼的。这里若继续写
+            # `<slug>_dev`，AI 契约与数据库操作台会一起报出一个根本不存在的库名。
+            database = {env: {"name": str(conn.get("database") or ""),
+                              "user": str(conn.get("user") or ""),
+                              "host": str(conn.get("host") or ""),
+                              "port": conn.get("port")}
+                        for env, conn in (manifest.get("dbs") or {}).items()
+                        if isinstance(conn, dict)}
+        else:
+            database = {"dev": {"name": f"{slug}_dev", "user": f"{slug}_dev"},
+                        "prod": {"name": f"{slug}_prod", "user": f"{slug}_prod"}}
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         if imported:
             # zc-app/2：形状由清单给，schema/name/slug/ports/database 由平台覆盖，
@@ -226,29 +245,49 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                     "createdAt": now_iso, "platformMin": "1.1"}
         (root_path / "app.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
-        cred = await provision.provision_env(session_factory, slug, "dev")
-        provisioned_ok = True   # 自此本流才是 dev 库的建造者；此后任何失败才允许 drop_env
+        if external:
+            # 这一步**不是供给，是登记**：库里已经有数据，平台既不建库也不建角色，
+            # 所以 `provisioned_ok` 全程保持 False——回滚因此结构上不可能去 drop 客户的库。
+            creds = {}
+            for env in externaldb.ENVS:
+                conn = (manifest.get("dbs") or {}).get(env) or {}
+                await provision.register_cred(
+                    session_factory, slug, env,
+                    externaldb.cred_from_raw(conn, (db_passwords or {}).get(env), env))
+                registered_envs.append(env)
+                creds[env] = await provision.read_cred(session_factory, slug, env)
+            cred = creds.get("dev")
+        else:
+            cred = await provision.provision_env(session_factory, slug, "dev")
+            provisioned_ok = True   # 自此本流才是 dev 库的建造者；此后任何失败才允许 drop_env
+            creds = {"dev": cred}
         # 台账裁定（Task 10 审查遗留）：调用方守卫——凭据不全自动即回滚，不静默产出坏栈
         if not (cred or {}).get("db") or not (cred or {}).get("password"):
-            raise DeployError("数据库供给结果不完整", status=500)
+            raise DeployError("外部库登记的凭据不完整（库名 / 账号 / 口令缺一不可）" if external
+                              else "数据库供给结果不完整", status=500)
         from app.deploy.compose import ensure_deploy_files   # 延迟导入避免环
-        ensure_deploy_files(root_path, meta, {"dev": cred})
+        ensure_deploy_files(root_path, meta, creds if external else {"dev": cred})
         return app
     except DeployError:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,
-                        provisioned=provisioned_ok)
+                        provisioned=provisioned_ok, registered=registered_envs)
         raise
     except Exception as e:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,
-                        provisioned=provisioned_ok)
+                        provisioned=provisioned_ok, registered=registered_envs)
         raise DeployError(f"创建应用失败: {e}") from e
 
 
 async def _rollback(session_factory, root_path: Path, slug: str, app_id: int | None,
-                    workspace_id: int | None, provisioned: bool) -> None:
+                    workspace_id: int | None, provisioned: bool,
+                    registered: list[str] | None = None) -> None:
     """失败回滚：各步互不阻断。删除范围严格限定本流自己的产物——
     app_project 按 id、workspace 按本流登记的 workspace_id（不按 root_path，避免删掉
-    并发窗口内他人插入的同路径行）、库/角色/凭据仅在本流真的供给过时才 drop_env。"""
+    并发窗口内他人插入的同路径行）、库/角色/凭据仅在本流真的供给过时才 drop_env。
+
+    `registered` 是外部直连登记过的环境：清理**只删凭据登记**（`forget_cred`），
+    绝不走 `drop_env`——那个库不是我们建的，也永远不由我们删（ADR-0083）。
+    """
     if app_id:
         try:
             await _delete_rows(session_factory, app_id)
@@ -259,6 +298,11 @@ async def _rollback(session_factory, root_path: Path, slug: str, app_id: int | N
             async with session_factory() as s:
                 await s.execute(text("DELETE FROM workspace WHERE id = :i"), {"i": workspace_id})
                 await s.commit()
+        except Exception:
+            pass
+    for env in registered or []:
+        try:
+            await provision.forget_cred(session_factory, slug, env)
         except Exception:
             pass
     if provisioned:
@@ -574,7 +618,34 @@ async def delete_app(session_factory, app_id: int) -> dict:
     # 应用行已级联删除，刷新网关路由表把该 slug 从 routes.json 摘掉（失败只告警）
     await gateway_routes.refresh(session_factory)
     snap["databases"] = [f"{snap['slug']}_dev", f"{snap['slug']}_prod"]
+    # 外部直连（ADR-0083）：留下的那两个库不是我们建的，也叫不出 `<slug>_dev` 这种名字——
+    # 删除对话框里那句「什么还留着」必须说真话。顺带回收平台自己存着的那份客户口令：
+    # 应用没了以后没有读者会再需要它，留着只剩一个用途。
+    m = _safe_manifest(snap.get("root_path"))
+    if externaldb.is_external(m):
+        snap["db_mode"] = "external"
+        named = [str((m.dbs or {}).get(env, {}).get("database") or "")
+                 for env in externaldb.ENVS]
+        snap["databases"] = [n for n in named if n]
+        for env in externaldb.ENVS:
+            try:
+                await provision.forget_cred(session_factory, snap["slug"], env)
+            except Exception:
+                pass       # 口令回收失败不许把「删得掉的应用」变成删不掉
     return snap
+
+
+def _safe_manifest(root):
+    """读清单，读不出来返回 None。
+
+    这里的 fail-open 与 `api/apps.py::dev_reset` 那条闸门刻意相反：那边判错会放行一次
+    `DROP`，所以判不清必须拒；这里最多是「还留着什么」那句话说得不准，而把一个删除按钮
+    变成要求 app.json 健在的操作更糟。
+    """
+    try:
+        return load_manifest(Path(root)) if root else None
+    except Exception:
+        return None
 
 
 # ---------- 发布申请（规格 §2.3/§5.2，ADR-0050）：状态机与判据只在这里 ----------

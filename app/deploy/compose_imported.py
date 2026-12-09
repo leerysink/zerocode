@@ -15,6 +15,7 @@ import re
 
 import yaml
 
+from app.deploy import externaldb
 from app.deploy.errors import DeployError
 from app.deploy.manifest import Manifest
 
@@ -40,23 +41,43 @@ _VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::[?-][^}]*)?\}")
 _ENVKEY_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
-def _zc_map(side: str, port) -> dict:
+def _external_db_view(m: Manifest, side: str) -> tuple[str, str, str]:
+    """外部直连时的库地址：应用容器住在容器命名空间，所以取登记的**容器视角**那一栏。
+
+    缺登记必须响，不能退回平台别名：那等于让一个直连客户库的应用悄悄去连平台的空库——
+    创建、预检、起栈全是绿的，只有数据不对。
+    """
+    conn = externaldb.conn_from_raw((m.dbs or {}).get(side) or {}, side)
+    if not conn["container_host"] or not conn["database"]:
+        raise DeployError(
+            f"外部直连的应用缺 {side} 侧的库地址登记：请在导入清单的连接表单里补全"
+            "（容器视角地址与库名缺一不可）", status=500)
+    port = conn["container_port"] or conn["port"]
+    scheme = "mysql" if conn["engine"] == "mysql" else "postgresql"
+    return conn["container_host"], str(port or ""), scheme
+
+
+def _zc_map(m: Manifest, side: str, port) -> dict:
     """平台占位符 → 渲染值。多数解析成 compose 的 `${}` 插值引用，真值留在 deploy/.env。"""
     up = side.upper()
+    if externaldb.is_external(m):
+        host, db_port, scheme = _external_db_view(m, side)
+    else:
+        host, db_port, scheme = DB_HOST, DB_PORT, "postgresql"
     return {
         "${ZC_ENV}": side,
-        "${ZC_DB_HOST}": DB_HOST,
-        "${ZC_DB_PORT}": DB_PORT,
+        "${ZC_DB_HOST}": host,
+        "${ZC_DB_PORT}": db_port,
         f"${{ZC_DB_NAME}}": f"${{{up}_DB}}",
         "${ZC_DB_USER}": f"${{{up}_USER}}",
         "${ZC_DB_PASSWORD}": f"${{{up}_PASSWORD}}",
-        "${ZC_DB_URL}": (f"postgresql://${{{up}_USER}}:${{{up}_PASSWORD}}"
-                         f"@{DB_HOST}:{DB_PORT}/${{{up}_DB}}"),
+        "${ZC_DB_URL}": (f"{scheme}://${{{up}_USER}}:${{{up}_PASSWORD}}"
+                         f"@{host}:{db_port}/${{{up}_DB}}"),
         "${ZC_PORT}": str(port),
     }
 
 
-def _resolve(value, side: str, port, svc: str) -> str | None:
+def _resolve(m: Manifest, value, side: str, port, svc: str) -> str | None:
     """含平台占位符 → 就地解析成内联值；不含 → None，表示该值要落 deploy/.env。
 
     未知占位符必须响：原样透传会让 compose 在起栈时报一句看不懂的「变量未定义」，
@@ -65,8 +86,8 @@ def _resolve(value, side: str, port, svc: str) -> str | None:
     s = str(value)
     if "${ZC_" not in s:
         return None
-    table = _zc_map(side, port)
-    unknown = sorted({m for m in _ZC_RE.findall(s) if m not in table})
+    table = _zc_map(m, side, port)
+    unknown = sorted({ph for ph in _ZC_RE.findall(s) if ph not in table})
     if unknown:
         raise DeployError(
             f"服务 {svc} 的环境变量用了不认识的平台占位符：{'、'.join(unknown)}"
@@ -100,7 +121,7 @@ class _Render:
         for k, v in (env or {}).items():
             if _env_key(k) in RESERVED_ENV:
                 raise DeployError(f"{svc} 的环境变量 {k} 与平台保留键冲突，请改名")
-            got = _resolve(v, self.side, port, svc)
+            got = _resolve(self.m, v, self.side, port, svc)
             if got is not None:
                 out[k] = got
                 continue
@@ -116,7 +137,7 @@ class _Render:
     def service(self, svc, *, dev: bool) -> dict:
         port = (svc.dev_port or svc.container_port) if dev else svc.container_port
         env = self.env_of(svc.name, svc.env, port, namespaced=True)
-        needs_db = self.wants_db(svc.env) and self.m.db_mode != "external"
+        needs_db = self.wants_db(svc.env) and not externaldb.is_external(self.m)
         block: dict = {}
         rt = RUNTIMES.get(svc.runtime or "")
         if dev and svc.dev_mode == "mount" and rt:
@@ -193,7 +214,7 @@ class _Render:
         entry = [s for s in m.services if s.expose]
         if len(entry) != 1:
             raise DeployError(f"清单的入口服务必须恰好一个，当前 {len(entry)} 个", status=500)
-        managed = m.db_mode != "external"
+        managed = not externaldb.is_external(m)
         services: dict[str, dict] = {}
         if managed:
             services["migrate"] = self.migrate()

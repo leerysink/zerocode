@@ -36,6 +36,15 @@ DRAFT = {
 }
 
 
+# 外部直连的登记（票 010-B）：容器视角地址 + 各自的库名，缺一都被渲染器拒。
+EXT_DBS = {
+    "dev": {"host": "10.0.0.5", "port": 5433, "database": "cust_dev", "user": "cust_ro",
+            "engine": "postgres", "container_host": "host.docker.internal"},
+    "prod": {"host": "10.0.0.9", "port": 5433, "database": "cust_prod", "user": "cust_rw",
+             "engine": "postgres", "container_host": "192.168.65.254"},
+}
+
+
 def manifest(**over):
     return manifest_from_v2({**DRAFT, **over})
 
@@ -127,10 +136,14 @@ def test_prod_is_always_image_based_and_tags_every_service():
 
 
 def test_migrate_gate_only_for_platform_managed_db():
-    """平台托管档才有双轨：迁移闸门是它的一部分，外部实例上没有可跑的迁移。"""
+    """平台托管档才有双轨：迁移闸门是它的一部分，外部实例上没有可跑的迁移。
+
+    外部那份必须带**完整登记**：票 010-B 之后 `db_mode='external'` 不再是个占位分支，
+    渲染器对缺地址的登记是 fail-loud（compose 会把未定义变量静默展成空串）。
+    """
+    ext = manifest(db_mode="external", dbs=EXT_DBS)
     assert "migrate" in dev()["services"]
     assert "migrate" in prod()["services"]
-    ext = manifest(db_mode="external")
     assert "migrate" not in yaml.safe_load(compose.render_dev_compose(ext))["services"]
     assert "migrate" not in yaml.safe_load(compose.render_prod_compose(ext))["services"]
 

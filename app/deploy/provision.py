@@ -31,6 +31,24 @@ async def read_cred(session_factory, slug: str, env: str) -> dict | None:
             {"k": f"dbcred.{slug}.{env}"})).first()
     return dict(row[0]) if row else None
 
+
+async def register_cred(session_factory, slug: str, env: str, cred: dict) -> None:
+    """登记**使用者给的**库凭据（外部直连，ADR-0084 决策 5）。
+
+    与 `provision_env` 的区别不是少写几行，而是这里没有建库建角色那一步：平台拿到的
+    就是目标库账号，因此也从来没有删库的能力——never-drop 由权限事实保证，不靠 `if`。
+    多带的 `host` / `port` 是给运行时读取侧的（`db_query`、操作台、迁移记账）。
+    """
+    await _app_config_set(session_factory, f"dbcred.{slug}.{env}", cred)
+
+
+async def forget_cred(session_factory, slug: str, env: str) -> None:
+    """只删登记，不碰库。外部直连的回滚唯一允许的清理动作。"""
+    async with session_factory() as s:
+        await s.execute(text("DELETE FROM app_config WHERE key = :k"),
+                        {"k": f"dbcred.{slug}.{env}"})
+        await s.commit()
+
 async def provision_env(session_factory, slug: str, env: str) -> dict:
     assert env in ENVS
     name, user = f"{slug}_{env}", f"{slug}_{env}"

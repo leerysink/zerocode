@@ -22,6 +22,8 @@ from app.deploy import provision
 from app.deploy import quota
 from app.deploy import tasks as deploy_tasks
 from app.deploy.errors import DeployError
+from app.deploy import externaldb
+from app.deploy.manifest import IMPORTED_STACK
 from app.deploy.provision import read_cred
 from app.deploy.slugs import suggest_slug, validate_slug
 from app.importer import create as importer_create
@@ -53,13 +55,23 @@ class SlugIn(BaseModel):
 
 class ImportIn(BaseModel):
     """导入创建的请求体：services/infra 是**用户确认后的清单**，不是探测原样回传——
-    向导里改过的值以此为准，探针只负责给出暂存树与草稿。"""
+    向导里改过的值以此为准，探针只负责给出暂存树与草稿。
+    `dbs` 是外部直连的连接描述（**不含口令**，它会原样进 `app.json`）；
+    `db_passwords` 按环境给口令，只进平台凭据库，永不落进工作区。"""
     probe_id: str
     name: str
     slug: str
     db_mode: str | None = None
     services: list[dict] = []
     infra: list[dict] = []
+    dbs: dict = {}
+    db_passwords: dict = {}
+
+
+class ExternalConnectionsIn(BaseModel):
+    """外部库连通性预检的请求体：登记但未创建的连接也能探（向导在提交之前就要看到结果）。"""
+    dbs: dict = {}
+    db_passwords: dict = {}
 
 
 class AppRenameIn(BaseModel):
@@ -181,6 +193,27 @@ async def import_probe_package(request: Request, file: UploadFile = File(...)):
         raise _http(e)
 
 
+@router.post("/import/probe-connections")
+async def import_probe_connections(request: Request, body: ExternalConnectionsIn):
+    """外部库连通性预检：**宿主侧与容器侧各探一次**，返回分好类的失败原因。
+
+    为什么不能只探一次：平台进程住在宿主命名空间，应用容器住在容器命名空间，同一个地址串
+    在两边会给出相反的答案（`127.0.0.1:3306` 宿主通、容器 CLOSED）。只在前者探的实现
+    交付的是「预检全绿、起栈后连不上」。
+
+    这是**只读**端点：不建库、不建角色、不写任何平台侧产物（ADR-0083 的最小权限）。
+    必须声明在 `/{app_id}` 之前，否则会被路径参数路由吃掉。
+    """
+    problems = externaldb.connection_problems(body.dbs)
+    if problems:
+        raise HTTPException(400, "；".join(problems))
+    passwords = {k: str(v or "") for k, v in (body.db_passwords or {}).items()}
+    try:
+        return await externaldb.probe_all(body.dbs, passwords)
+    except DeployError as e:
+        raise _http(e)
+
+
 @router.post("/import", status_code=201)
 async def create_imported_app(request: Request, body: ImportIn):
     """导入两步入口的第二步：确认清单 → 铺工程、建分库、写 zc-app/2 清单与 deploy/。
@@ -193,6 +226,7 @@ async def create_imported_app(request: Request, body: ImportIn):
         return await importer_create.create_from_probe(
             request.app.state.session_factory, probe_id=body.probe_id, name=body.name,
             slug=body.slug, db_mode=body.db_mode, services=body.services, infra=body.infra,
+            dbs=body.dbs, db_passwords=body.db_passwords,
             owner_user_id=request.state.actor["id"])
     except DeployError as e:
         raise _http(e)
@@ -432,7 +466,10 @@ async def remove(request: Request, app_id: int):
     with suppress(Exception):
         mpbuild.cleanup_app(snap["slug"])
     return {"ok": True, "kept": {"root_path": snap["root_path"], "slug": snap["slug"],
-                                 "databases": snap["databases"]}}
+                                 "databases": snap["databases"],
+                                 # 外部直连时确认文案要换一套说法：那两个库归用户自己，
+                                 # 「平台保留了你的库」和「你自己的库没被动过」是两件事（ADR-0083）
+                                 "db_mode": snap.get("db_mode")}}
 
 
 # ---------- dev 生命周期（Task 12 / 规格 03 §4.4）：202 受理 + 后台执行，进度走 WS ----------
@@ -793,13 +830,33 @@ async def _reset_dev(sf, app: dict, hub) -> None:
     hub.publish(app_id, {"app_id": app_id, "type": "dev_reset_result", "env": "dev", "ok": ok, **res})
 
 
+async def _db_mode_of(sf, app) -> str | None:
+    """库模式住在清单里（`app_project.db_mode` 那条死列已在票 010 前撤掉）。
+
+    读不出来时**往上抛而不是回 False**：调用它的都是破坏性路径的闸门，
+    「判不清就当不是外部库」等于把 never-drop 的闸门交给一次 IO 失败来放行。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return None
+    root = await engine._app_root(sf, app)
+    return engine.load_manifest(root).db_mode
+
+
 @router.post("/{app_id}/dev/reset", status_code=202)
 async def dev_reset(request: Request, app_id: int):
-    """一键重建 dev 库（drop+provision+fold sqlchange）：202 受理 + 后台执行，进度走 dev_log/dev_reset_result。"""
+    """一键重建 dev 库（drop+provision+fold sqlchange）：202 受理 + 后台执行，进度走 dev_log/dev_reset_result。
+
+    外部直连的应用**没有这件事可做**：库不是平台建的，重建 = 删掉使用者自己的生产/开发库。
+    这条闸门是路径上的唯一防线（`drop_env` 自己按 slug 拼库名，对不上客户库名只是巧合，
+    不是判据），所以它在受理之前就判，不给后台留机会。
+    """
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
         app = await _require_app_owner(request, app_id)
+        if await _db_mode_of(sf, app) == "external":
+            raise DeployError("这个应用直连你自己的库，平台不建库、因此也不提供「重建 dev 库」——"
+                              "需要清空请到库里操作", status=409)
         _spawn(request, app_id, lambda: _reset_dev(sf, app, hub))
     except DeployError as e:
         raise _http(e)
