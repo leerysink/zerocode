@@ -122,6 +122,62 @@ def _db_facts(db) -> str:
             "库名与用户仅供理解，代码与 SQL 不得引用库名/用户名）：\n"
             + "\n".join(lines) + "\n")
 
+def _build_imported_contract(meta: dict) -> str:
+    """导入应用（`zc-app/2`）的契约（票 008 / ADR-0078）。
+
+    外部项目的形状是**项目自己**定的，所以这里注入的是「事实 + 边界」，不是平台模板的编码规范：
+    不提 ant-design-vue、不提 RBAC 基座、不提「三件套」——那些对别人的工程是无意义噪声，
+    更糟的是模型会照着改（把项目自己的 UI 库换成 antd 是很真实的风险）。
+
+    与 v1 契约最实质的一条差别：**没有结构真相文件**。v1 让模型「写查询前先读
+    `schema/schema.sql`」，导入应用没有那个文件，权威结构在库里——所以指向
+    `db_schema` / `db_query`（读活库，且永不过期）。
+    """
+    ports = meta.get("ports") if isinstance(meta.get("ports"), dict) else {}
+    services = meta.get("services") if isinstance(meta.get("services"), list) else []
+    services = [s for s in services if isinstance(s, dict)]
+    external = meta.get("db_mode") == "external"
+    names = "、".join(str(s.get("name")) for s in services) or "（清单为空）"
+    entry = next((s for s in services if s.get("expose")), None) or {}
+    health = entry.get("health") or ["/"]
+    health_txt = "、".join(str(h) for h in health)
+    entry_name = entry.get("name") or "入口服务"
+
+    data_rule = (
+        "本应用的库在**外部实例**上：平台不跑迁移、不做结构闸门。"
+        "表结构变更由使用者在库里执行，你不要生成 DDL，也不要用工具改结构；"
+        "需要现状就用 `db_query` 只读查。" if external else
+        "数据与结构变更走数据轨：追加 `sqlchange/D<YYYYMMDD>_<两位序号>_<说明>.sql`"
+        "（写前先看目录取下一个序号；一个文件一个逻辑变更；一经应用不得修改也不得删除；幂等）。"
+        "三段语义与平台应用一致：`sqlchange/` 顶层是公共段（dev 与 prod 两库都跑），"
+        "`sqlchange/dev/` 只进 dev，`sqlchange/prod/` 只进 prod。"
+        "**新表/新列请写进顶层公共段并用幂等写法**"
+        "（`CREATE TABLE IF NOT EXISTS`、`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`、"
+        "`CREATE INDEX IF NOT EXISTS`）——写进 `dev/` 会让线上缺表。"
+        "另外 `sqlchange/V<日期>_00_baseline.sql` 是导入时带进来的原始初始化脚本，"
+        "已经应用并记账：**不要改它，也不要往里追加**（改了会被迁移的篡改校验拒掉）。")
+
+    return (
+        f"\n\n【应用契约】当前工作区是 zerocode **导入的外部项目**「{meta.get('name')}」"
+        f"（{meta.get('slug')}；服务：{names}；dev 预览端口 {ports.get('dev')}）。\n"
+        "1) 这是别人写好的工程，不是平台生成的脚手架：技术栈、目录结构、UI 库、代码风格"
+        "**一律以项目现状为准**。不要引入平台的页面规范、后台基座、菜单/权限表或目录约定；"
+        "要加功能就跟着项目已有的写法走。\n"
+        "2) 服务清单住在 `app.json`（`schema=zc-app/2`），由平台生成并维护，**禁止读写**。"
+        "要加服务、改端口、改健康路径、改变量，请让用户在应用页的导入清单里改——"
+        "你改不动它（写保护），硬试只会浪费一轮。\n"
+        + _db_facts(meta.get("database")) +
+        "3) 连接一律从环境变量读，代码与 SQL 里**不得硬编码**主机、端口、库名、用户或口令。\n"
+        "4) **表结构以库的实际结构为准**：本项目没有 `schema/schema.sql` 那种结构真相文件。"
+        "写后端查询前先用 `db_schema`（表与列）或 `db_query`（只读，dev/prod 都可看），"
+        "**不要猜表名列名**。\n"
+        f"5) {data_rule}\n"
+        f"6) 后端必须保持清单声明的健康路径可用（入口服务 {entry_name}：{health_txt}），"
+        "否则预览与发布体检都不会通过。\n"
+        "7) deploy/ 与 app.json 由平台管理，禁止读写。\n"
+        "8) 完成功能后告知用户：可点「预览」查看效果，正式使用请点「发布」。")
+
+
 def build_app_contract(root: Path) -> str | None:
     """读 root/app.json 渲染契约文本；任何损坏/异常形态（缺文件、非法 JSON、顶层非对象、
     字段形态错乱、读取 IO 错误）都不向调用方抛异常，统一返回 None 表示「不注入」。
@@ -134,8 +190,13 @@ def build_app_contract(root: Path) -> str | None:
         if not isinstance(meta, dict):          # 合法 JSON 但顶层非对象（如 [1,2]、"x"）
             logger.warning("app.json 顶层不是对象，契约未注入: %s", root)
             return None
-        if meta.get("schema") != "zc-app/1" or not meta.get("slug"):
-            logger.warning("app.json 非 zc-app/1 清单或缺 slug，契约未注入: %s", root)
+        if not meta.get("slug"):
+            logger.warning("app.json 缺 slug，契约未注入: %s", root)
+            return None
+        if meta.get("schema") == "zc-app/2":
+            return _build_imported_contract(meta)
+        if meta.get("schema") != "zc-app/1":
+            logger.warning("app.json 非平台清单 schema，契约未注入: %s", root)
             return None
         stack = meta.get("stack", "")
         ports = meta.get("ports")

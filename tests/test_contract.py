@@ -49,11 +49,15 @@ VALID_META = {"schema": "zc-app/1", "name": "来料登记", "slug": "lailiao", "
               "health": {"frontend": "/", "backend": "/api/health"}}
 
 def test_contract_gate_requires_zc_app_manifest(tmp_path):
-    """M-1 准入闸门收紧：非 zc-app/1 清单（含外来 app.json）或缺 slug → 不注入，杜绝占位文本。"""
+    """M-1 准入闸门收紧：非平台清单 schema（含外来 app.json）或缺 slug → 不注入，杜绝占位文本。
+
+    原来这一条拿 `zc-app/2` 当「未来版本」的例子；票 008 起 zc-app/2 是导入应用的一等清单，
+    所以例子换成 zc-app/3——**闸门本身没放宽**，只是不再拿一个已支持的版本当反例。
+    """
     foreign = {"name": "小程序", "pages": ["pages/index"]}   # 小程序/Electron 同名配置，无 schema
     (tmp_path / "app.json").write_text(json.dumps(foreign, ensure_ascii=False), encoding="utf-8")
     assert build_app_contract(tmp_path) is None
-    for tampered in ({**VALID_META, "schema": "zc-app/2"},      # 版本漂移不盲渲染
+    for tampered in ({**VALID_META, "schema": "zc-app/3"},      # 版本漂移不盲渲染
                      {k: v for k, v in VALID_META.items() if k != "schema"},   # 缺清单标识
                      {**VALID_META, "slug": ""}):               # slug 空 → 不再出「」（，…）占位
         (tmp_path / "app.json").write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
@@ -231,3 +235,101 @@ def test_contract_fastapi_text_is_not_touched_by_the_new_stacks(tmp_path):
     assert _contract(tmp_path, VALID_META) == before
     for anchor in ("纯", "pg-promise", "localStorage", "{*path}"):
         assert anchor not in before, anchor
+
+
+# ==== 票 008：导入应用（zc-app/2）的契约 ====
+
+IMPORTED = {"schema": "zc-app/2", "name": "订单中心", "slug": "orderimp",
+            "stack": "imported", "ports": {"prod": 8210, "dev": 8211},
+            "db_mode": None,
+            "database": {"dev": {"name": "orderimp_dev", "user": "orderimp_dev"},
+                         "prod": {"name": "orderimp_prod", "user": "orderimp_prod"}},
+            "services": [
+                {"name": "gateway", "context": "svc/gateway", "expose": True,
+                 "container_port": 8080, "health": ["/actuator/health"]},
+                {"name": "user", "context": "svc/user", "expose": False,
+                 "container_port": 8081},
+            ],
+            "infra": [{"name": "appredis", "image": "redis:7-alpine"}]}
+
+
+def _imported(tmp_path, meta=None):
+    (tmp_path / "app.json").write_text(
+        json.dumps(meta or IMPORTED, ensure_ascii=False), encoding="utf-8")
+    return build_app_contract(tmp_path)
+
+
+def test_imported_contract_is_injected(tmp_path):
+    got = _imported(tmp_path)
+    assert got and "导入的外部项目" in got
+    assert "orderimp" in got and "8211" in got
+
+
+def test_imported_contract_names_the_services_from_the_manifest(tmp_path):
+    got = _imported(tmp_path)
+    assert "gateway" in got and "user" in got and "appredis" not in got.split("服务：")[1][:40]
+
+
+def test_imported_contract_does_not_carry_the_platform_template_rules(tmp_path):
+    """v1 的编码规范对外部项目是噪声，更糟的是模型会照着改（把项目 UI 库换成 antd）。"""
+    got = _imported(tmp_path)
+    for v1_only in ("ant-design-vue", "sys_menu", "三件套", "pg-promise", "vue-tsc"):
+        assert v1_only not in got, v1_only
+
+
+def test_imported_contract_points_structure_truth_at_the_live_db(tmp_path):
+    """外部项目没有 schema.sql，权威结构在库里——读活库还永不过期。"""
+    got = _imported(tmp_path)
+    assert "db_schema" in got and "db_query" in got
+    assert "没有 `schema/schema.sql`" in got
+    assert "先读 `schema/schema.sql`" not in got
+
+
+def test_imported_contract_declares_the_manifest_read_only(tmp_path):
+    got = _imported(tmp_path)
+    assert "服务清单住在 `app.json`" in got
+    assert "禁止读写" in got
+    assert "应用页的导入清单" in got
+
+
+def test_imported_contract_keeps_the_data_track_rules_but_protects_the_baseline(tmp_path):
+    got = _imported(tmp_path)
+    assert "sqlchange/D<YYYYMMDD>_" in got
+    assert "sqlchange/dev/" in got and "sqlchange/prod/" in got
+    assert "不要改它，也不要往里追加" in got
+
+
+def test_imported_contract_for_an_external_database_says_so(tmp_path):
+    """外部实例是另一套语义：不跑迁移、不做闸门，模型不该生成 DDL。"""
+    got = _imported(tmp_path, {**IMPORTED, "db_mode": "external"})
+    assert "外部实例" in got and "不要生成 DDL" in got
+    assert "sqlchange/D<YYYYMMDD>_" not in got
+
+
+def test_imported_contract_states_the_declared_health_path(tmp_path):
+    got = _imported(tmp_path)
+    assert "/actuator/health" in got and "gateway" in got
+
+
+def test_unknown_schema_still_injects_nothing(tmp_path):
+    (tmp_path / "app.json").write_text(json.dumps({"schema": "zc-app/9", "slug": "x"}),
+                                        encoding="utf-8")
+    assert build_app_contract(tmp_path) is None
+
+
+def test_missing_slug_still_injects_nothing(tmp_path):
+    (tmp_path / "app.json").write_text(json.dumps({"schema": "zc-app/2"}), encoding="utf-8")
+    assert build_app_contract(tmp_path) is None
+
+
+def test_manifest_write_guard_covers_an_imported_workspace(tmp_path):
+    """清单只读不是文案承诺：写保护由 deploy/guard 兜，这里钉它对 zc-app/2 同样生效。"""
+    from app.deploy import guard
+    _imported(tmp_path)
+    assert guard.is_protected(tmp_path, "app.json") is True
+    assert guard.is_protected(tmp_path, "deploy/dev-compose.yml") is True
+    # 项目自己的文件不在保护区：AI 要能改业务代码
+    assert guard.is_protected(tmp_path, "svc/gateway/pom.xml") is False
+    # 读面只禁 deploy（凭据），app.json 可读——契约里也说了清单在哪
+    assert guard.is_secret_read(tmp_path, "app.json") is False
+    assert guard.is_secret_read(tmp_path, "deploy/.env") is True
