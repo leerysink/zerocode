@@ -41,9 +41,13 @@ def _materializer(src_tree: Path, *, managed_db: bool):
 
 
 def build_manifest(*, name: str, slug: str, db_mode, services, infra, dbs=None) -> dict:
+    # 连接描述按白名单归一后再落盘：这份 dict 会原样进 `app.json`，而工作区里的文件 AI 读得到。
+    # 校验（`connection_problems`）负责把越界的键报出来，这里兜住的是绕过校验直接构造清单的路径。
+    clean = {env: {k: v for k, v in conn.items() if k in externaldb.CONN_KEYS}
+             for env, conn in (dbs or {}).items() if isinstance(conn, dict)}
     return {"schema": SCHEMA_V2, "name": name, "slug": slug, "stack": IMPORTED_STACK,
             "db_mode": db_mode or None, "services": list(services or []),
-            "infra": list(infra or []), "dbs": dict(dbs or {})}
+            "infra": list(infra or []), "dbs": clean}
 
 
 async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: str,
@@ -57,6 +61,15 @@ async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: 
         raise DeployError("探针已过期或不存在，请重新上传导入包", status=400)
 
     tree_root = Path(entry["dir"])
+
+    # 外部直连先按**原样**判一遍，再做归一：`build_manifest` 会把白名单外的键丢掉，
+    # 若先归一再判，一条被塞进来的口令就成了「静静消失的一个键」——用户以为登记了，
+    # 实际平台用的是另一份值。判据本身仍住在 externaldb，清单校验那里也还会再判一次
+    # （人改 app.json 那条路要靠它，见 manifest.validate）。
+    if (db_mode or "") == "external":
+        raw_problems = externaldb.connection_problems(dbs)
+        if raw_problems:
+            raise DeployError("导入清单还有未解决的问题：" + "；".join(raw_problems), status=400)
 
     # 判不过就一个副作用都不产生，所以端口此时还不存在——`require_ports=False` 只跳过
     # 「平台稍后分配的那个封套字段」，服务/入口/上下文/变量照判。外部库的两条硬判据

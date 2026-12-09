@@ -127,3 +127,21 @@ def test_both_read_sides_share_one_rule():
     monkey_url = db_tools._engine_url_for(EXT_CRED)
     for u in (url_a, monkey_url):
         assert "@10.0.0.5:5433/cust_dev" in u, u
+
+
+def test_ledger_reader_follows_a_registered_host():
+    """迁移台账 / 待办清单读的是第三处派生（`store/anchor.app_db_url`）。
+
+    漏了它的话，外部应用的台账会去连平台上的同名库——多半不存在，于是操作台直接冒 500，
+    或者更坏：给出一个空的「已执行」清单让人以为迁移跑过了。
+    """
+    from app.store import anchor
+    url = anchor.app_db_url(EXT_CRED)
+    assert "10.0.0.5" in url and "cust_dev" in url
+
+
+def test_ledger_reader_keeps_the_platform_instance_for_managed_creds():
+    """反向半边：商店链（安装 / 升级 / 上架锚点）用的凭据没有 host，串必须逐字不变。"""
+    from app.store import anchor
+    url = anchor.app_db_url(MANAGED_CRED)
+    assert "localhost:5433" in url and "order_dev" in url

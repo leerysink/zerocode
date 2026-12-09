@@ -289,6 +289,51 @@ async def test_probe_connections_is_read_only(client, monkeypatch):
     assert await row_count(client) == before
 
 
+# ---- 迁移入口：外部应用不能从平台侧被迁移（第三个入口，最容易漏的那个）----
+
+async def test_sqlchange_apply_refuses_an_external_app(client, apps_root, monkeypatch):
+    """`start_dev` 与 `publish` 都关了，但面板上那个「执行迁移」是**独立入口**。
+
+    漏它的后果正是本票在别处刻意避免的错写：`run_sqlchange` 不传 TARGET_HOST，
+    `run.sh` 缺省打 `zerocode-pg16`，于是拿客户库名在平台实例上跑一遍迁移。
+    """
+    async def no_network(*a, **kw):
+        return {"ok": True, "reason": None, "layer": "handshake", "message": "", "fix": None}
+    monkeypatch.setattr(externaldb, "probe_all", no_network)
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=external_body(pid, slug="extapply"))
+    assert r.status_code == 201, r.text
+    app_id = r.json()["id"]
+    try:
+        from app.deploy import sqlrun
+        called = []
+        real = sqlrun.run_sqlchange
+
+        async def spy(*a, **kw):
+            called.append(a)
+            return await real(*a, **kw)
+        monkeypatch.setattr(sqlrun, "run_sqlchange", spy)
+        got = await client.post(f"/api/apps/{app_id}/sqlchange/apply")
+        assert got.status_code in (400, 409), got.text
+        assert "迁移" in got.json()["detail"], got.text
+        assert called == [], f"仍然去跑迁移容器了: {called}"
+    finally:
+        await client.delete(f"/api/apps/{app_id}")
+
+
+async def test_password_shaped_key_in_the_registration_is_refused(client, apps_root):
+    """换键名（`PASSWORD`）或塞整条 URL 都不许把口令带进工作区。"""
+    before = await row_count(client)
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=external_body(
+        pid, slug="extsneak",
+        dbs={"dev": {**DEV_CONN, "PASSWORD": "sneak"}, "prod": PROD_CONN}))
+    assert r.status_code == 400, r.text
+    assert "口令" in r.json()["detail"]
+    assert "sneak" not in r.json()["detail"]        # 报错文案也不回显
+    assert await row_count(client) == before
+
+
 # ---- 平台不提供「重建 dev 库」：那条链会 drop ----
 
 async def test_dev_reset_refuses_an_external_app(client, apps_root, monkeypatch):

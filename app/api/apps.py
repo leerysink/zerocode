@@ -201,7 +201,10 @@ async def import_probe_connections(request: Request, body: ExternalConnectionsIn
     在两边会给出相反的答案（`127.0.0.1:3306` 宿主通、容器 CLOSED）。只在前者探的实现
     交付的是「预检全绿、起栈后连不上」。
 
-    这是**只读**端点：不建库、不建角色、不写任何平台侧产物（ADR-0083 的最小权限）。
+    它不改任何应用或库的状态（不建库、不建角色、不代跑授权），但**不是零副作用**：
+    容器侧探测会确保 docker 网络 `zcnet` 与探测镜像存在（缺时构建）。另外已登录用户可以让
+    平台向内网任意 `host:port` 发起一次连接——这是本端点的既有暴露面，边界是登录 +
+    有界超时 + 不回显口令，与平台本来就会构建并运行用户给的 Dockerfile 同量级（ADR-0084）。
     必须声明在 `/{app_id}` 之前，否则会被路径参数路由吃掉。
     """
     problems = externaldb.connection_problems(body.dbs)
@@ -800,10 +803,21 @@ async def _run_sqlchange(sf, app: dict, hub) -> None:
 
 @router.post("/{app_id}/sqlchange/apply", status_code=202)
 async def sql_apply(request: Request, app_id: int):
+    """执行 sqlchange 迁移（面板上那个「执行迁移」按钮）。
+
+    外部直连的应用**不走这条路**：`run_sqlchange` 不传 `TARGET_HOST`，`run.sh` 的缺省是
+    `zerocode-pg16`，照跑就是拿客户库名在平台实例上执行一遍迁移。`start_dev` 与 `publish`
+    两处都已按清单分派关掉，这里是第三个入口——它在端点层就拒，不等后台失败。
+    指向外部库的迁移接线在票 010-C。
+    """
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
         app = await _require_app_owner(request, app_id)
+        if await _db_mode_of(sf, app) == "external":
+            raise DeployError("这个应用直连你自己的库，平台不替它执行迁移："
+                              "结构变更请在你自己的库里执行（平台侧的迁移接线在下一版本交付）",
+                              status=409)
         _spawn(request, app_id, lambda: _run_sqlchange(sf, app, hub))
     except DeployError as e:
         raise _http(e)

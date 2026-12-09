@@ -147,3 +147,101 @@ async def test_publish_refuses_an_external_app_without_a_prod_registration(ext_r
     assert "prod" in str(ei.value)
 
 
+# ---- 接线本身要有测试（不是只测判据函数）----
+
+class _Stop(BaseException):
+    """`start_dev` 的 try 会把 Exception 包成 DeployError，哨兵必须避开那条收口。"""
+
+
+async def _ret(value):
+    return value
+
+
+async def test_start_dev_asks_the_migration_plan_with_the_external_flag(client, ext_root,
+                                                                        monkeypatch):
+    """把 `external=` 写死 False，套件里原本没有任何一条会红——这条补上那个洞。
+
+    哨兵放在 `data_track_plan` 上：它是这条路径唯一的迁移判据入口，收到的值错了就说明
+    调用点没把清单传下去（外部直连最会犯的那类错）。
+    """
+    from app.deploy import externaldb as _ext
+    captured = {}
+
+    def sentinel(*, stack_tracked, external):
+        captured["stack_tracked"] = stack_tracked
+        captured["external"] = external
+        raise _Stop()
+
+    async def noop(*a, **kw):
+        return None
+    monkeypatch.setattr(engine, "preflight_docker", noop)
+    monkeypatch.setattr(engine, "_app_root", lambda sf, app: _ret(ext_root))
+    monkeypatch.setattr(engine, "read_cred", lambda sf, slug, env: _ret(
+        {"db": "cust_dev", "user": "u", "password": "p", "host": "10.0.0.5", "port": 5433}))
+    monkeypatch.setattr(engine, "manifest_problems", lambda app, root: [])
+    monkeypatch.setattr(engine.compose_mod, "ensure_deploy_files", lambda *a, **kw: None)
+    monkeypatch.setattr(_ext, "data_track_plan", sentinel)
+    with pytest.raises(_Stop):
+        await engine.start_dev(client.app.state.session_factory, ROW, notify=None)
+    assert captured == {"stack_tracked": True, "external": True}, captured
+
+
+async def test_publish_notes_that_the_destructive_gate_has_no_basis_for_external(client,
+                                                                                 ext_root,
+                                                                                 monkeypatch):
+    """外部应用的破坏性闸门本版**无从比对**（取结构泛化在票 010-D），必须说出来。
+
+    静默不算诚实：dump 取不到 → 差分为 None → 一条都不产出，界面跟「校验通过」长得一样。
+    """
+    from sqlalchemy import text
+    from app.deploy import prod
+    sf = client.app.state.session_factory
+    async with sf() as s:
+        await s.execute(text("INSERT INTO app_config (key, value) "
+                             "VALUES ('deploy.skip_schema_parity', 'true') "
+                             "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
+        await s.commit()
+    monkeypatch.setattr(prod, "compute_schema_diff_for",
+                        lambda sf_, root_, app_, prev: _ret(None))
+    try:
+        items = [i async for i in prod.preflight_checks(sf, ext_root, ROW, "b1")]
+        codes = {i["code"] for i in items}
+        assert "destructive_na" in codes, items
+        note = next(i for i in items if i["code"] == "destructive_na")
+        assert "010-D" in note["message"], note
+        assert not [i for i in items if i["kind"] == "block"], items
+    finally:
+        async with sf() as s:
+            await s.execute(text("DELETE FROM app_config WHERE key = 'deploy.skip_schema_parity' "
+                                 "AND owner_user_id IS NULL"))
+            await s.commit()
+
+
+async def test_publish_stays_silent_about_the_gate_for_managed_apps(client, tmp_path, monkeypatch):
+    """反向半边：那句 note 只属于外部直连，托管档与五栈的发布文案一字不改。"""
+    from sqlalchemy import text
+    from app.deploy import prod
+    root = tmp_path / "managed"
+    root.mkdir()
+    (root / "app.json").write_text(json.dumps({**EXT_MANIFEST, "slug": "managed",
+                                               "db_mode": None, "dbs": {}},
+                                              ensure_ascii=False), encoding="utf-8")
+    sf = client.app.state.session_factory
+    async with sf() as s:
+        await s.execute(text("INSERT INTO app_config (key, value) "
+                             "VALUES ('deploy.skip_schema_parity', 'true') "
+                             "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
+        await s.commit()
+    monkeypatch.setattr(prod, "compute_schema_diff_for",
+                        lambda sf_, root_, app_, prev: _ret(None))
+    try:
+        items = [i async for i in prod.preflight_checks(
+            sf, root, {**ROW, "slug": "managed"}, "b1")]
+        assert "destructive_na" not in {i["code"] for i in items}, items
+    finally:
+        async with sf() as s:
+            await s.execute(text("DELETE FROM app_config WHERE key = 'deploy.skip_schema_parity' "
+                                 "AND owner_user_id IS NULL"))
+            await s.commit()
+
+

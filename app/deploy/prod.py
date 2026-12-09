@@ -551,6 +551,13 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
             else:
                 yield {"kind": "note", "code": "destructive_ok",
                        "message": "✓ 结构破坏性校验通过（相对上一版无删/改名/收窄）"}
+        elif external_db:
+            # 取不到本版结构时**不能一声不响**：外部实例的取结构还写死了平台容器
+            # （`schemacheck.dump_schema` 走 docker exec），泛化到外部库是票 010-D 的活。
+            # 在那之前这道闸门对直连应用没有依据——静默会让界面看起来像「校验通过」。
+            yield {"kind": "note", "code": "destructive_na",
+                   "message": "· 外部直连：本版无从比对结构差异（取结构泛化到外部实例在票 010-D），"
+                              "删表/删列这类变更平台拦不住，请自行确认"}
 
 
 async def prod_cred_source(sf, app: dict, root: Path, slug: str) -> tuple[dict, bool]:

@@ -31,19 +31,27 @@ ENGINE_DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
 
 _REQUIRED = ("host", "database", "user")
 
+# 连接描述**只允许这些键**。白名单不是洁癖：`app.json` 住在工作区里而 AI 读得到目录，
+# 只拦字面 `password` 的话，换个键名（`PASSWORD`）或塞一条 `postgresql://u:p@h` 就带进去了。
+CONN_KEYS = ("host", "port", "database", "user", "engine", "container_host", "container_port")
+_SECRET_HINTS = ("password", "passwd", "pwd", "secret", "token", "url", "dsn", "uri")
+
 # 顺序即优先级：MySQL 的 1130「Host is not allowed」与 1045「Access denied」在库里是两件事，
 # 前者要放开来源、后者要改口令——折成一条都会把人推向一次无效的修改。
 _FAILURE_PATTERNS = (
-    ("source", ("pg_hba.conf", "not allowed to connect", "host is blocked", "1130",
+    ("source", ("pg_hba.conf", "not allowed to connect", "host is blocked",
                 "not authorized to log in")),
-    ("auth", ("password authentication failed", "access denied for user", "1045",
-              "invalid password", "peer authentication", "using password")),
+    ("auth", ("password authentication failed", "access denied for user",
+              "invalid password", "peer authentication")),
     ("database", ("does not exist", "unknown database", "database not found")),
     ("dns", ("could not translate host name", "no such host", "name or service not known",
              "nodename nor servname", "name resolution", "server not found", "getaddrinfo")),
     ("port", ("connection refused", "no route to host", "network is unreachable",
               "timed out", "timeout", "connection reset", "broken pipe")),
 )
+
+# 裸错误码（1130 / 1045）不做匹配依据：MySQL 这两类的原文本身就有明确短语，而裸数字
+# 会撞上「登记端口恰好是 1130」这种详情文本，把一个端口问题报成来源没放开。
 
 REASON_LABELS = {
     "dns": "域名解析不出来",
@@ -106,9 +114,10 @@ def explain_probes(host, container, *, engine="postgres"):
             if not obj or obj.get("ok"):
                 continue
             reason = obj.get("reason") or classify_failure(obj.get("detail"))
-            # 容器侧 TCP 层就不通（而宿主侧通）→ 是那一侧的地址/拓扑问题，不是口令也不是白名单。
-            # 折进 `port` 会让用户去查一个本来就对的密码。
-            if side == "container" and obj.get("layer") == "tcp" and reason == "port":
+            # 容器那一侧的「地址/端口/域名」类失败，说的都是同一件事：**容器到不了这个地址**。
+            # PG 的容器侧探测是 handshake 层，Linux 上 `host.docker.internal` 干脆解析不出来，
+            # 只按 `layer == "tcp"` 触发的话那条 extra_hosts 提示永远出不来。
+            if side == "container" and reason in ("port", "dns"):
                 reason = "container_address"
             failing.append((env, side, reason, obj))
 
@@ -264,9 +273,18 @@ def connection_problems(dbs) -> list[str]:
             problems.append(f"{env} 侧的库端口非法：需在 1-65535")
         if conn.get("container_port") not in (None, "") and _as_port(conn.get("container_port")) is None:
             problems.append(f"{env} 侧的容器视角库端口非法：需在 1-65535")
-        if conn.get("password"):
-            problems.append(f"{env} 侧的库口令不写进服务清单（`app.json` 在工作区里，AI 读得到）——"
-                            f"请只在连接表单里填，平台存进自己的凭据库")
+        for key in conn:
+            low = str(key).lower()
+            if low in CONN_KEYS:
+                continue
+            if any(h in low for h in _SECRET_HINTS):
+                # 只拦字面 `password` 等于没拦：换个键名、或塞一条带密码的连接串，
+                # 一样会跟着清单落进 AI 读得到的目录。文案里**不回显值**。
+                problems.append(f"{env} 侧的连接描述不许带 {key}——口令只进平台凭据库，"
+                                f"连接串由平台注入环境变量")
+            else:
+                problems.append(f"{env} 侧的连接描述有平台不认识的键：{key}"
+                                f"（可用：{' / '.join(CONN_KEYS)}）")
 
     dev, prod = dbs.get("dev"), dbs.get("prod")
     if isinstance(dev, dict) and isinstance(prod, dict) and dev and prod:

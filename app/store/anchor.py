@@ -19,13 +19,15 @@ HISTORY_SQL = ('SELECT filename, checksum FROM sqlchange_history WHERE success '
 
 
 def app_db_url(cred: dict) -> str:
-    """应用库连接串：复用平台实例的 host/port（不写死 5433），只换库名/角色/密码。
+    """应用库连接串：**第三处派生点**，与操作台 / Agent 共用 `externaldb.cred_engine_url`。
 
+    凭据里没有 host 时（平台自建的五栈、托管档导入应用、整条商店链）行为逐字不变——
+    复用平台实例的 host/port，不写死 5433。外部直连的登记带 host，漏了这条就会去连
+    平台上的同名库：多半不存在而冒 500，更坏是给出一个空台账让人以为迁移跑过了。
     SQLAlchemy 默认掩码密码，取串必须 hide_password=False。
     """
-    base = make_url(app_config.database_url())
-    return base.set(database=cred["db"], username=cred["user"],
-                    password=cred["password"]).render_as_string(hide_password=False)
+    from app.deploy import externaldb
+    return externaldb.cred_engine_url(make_url(app_config.database_url()), cred)
 
 
 async def read_history(url: str) -> list[dict]:

@@ -97,6 +97,25 @@ def test_external_rejects_a_password_inside_the_manifest():
     assert "s3cr3t" not in "；".join(got)          # 报错文案里也不许把口令回显出来
 
 
+@pytest.mark.parametrize("extra", [
+    {"PASSWORD": "sneak"},                    # 大小写变体不算新键
+    {"db_password": "sneak"},
+    {"url": "postgresql://u:sneak@10.0.0.5/d"},   # 整条连接串塞进来也一样
+])
+def test_credential_shaped_keys_are_rejected_not_just_the_literal_one(extra):
+    """只拦字面 `password` 键等于没拦：换个键名或塞一条 URL，口令就落进 AI 读得到的目录。"""
+    got = problems_with({"dev": {**DEV_CONN, **extra}, "prod": PROD_CONN})
+    assert any("口令" in p for p in got), got
+    assert "sneak" not in "；".join(got)
+
+
+def test_unknown_keys_in_a_registration_are_reported():
+    """清单是人也能改的（票 008 的设计）：认不出的键必须响，不能静静留在 app.json 里。"""
+    got = problems_with({"dev": {**DEV_CONN, "ssl_mode": "require"}, "prod": PROD_CONN})
+    assert any("ssl_mode" in p for p in got), got
+
+
+
 def test_external_port_out_of_range_is_a_problem():
     got = problems_with({"dev": {**DEV_CONN, "port": 70000}, "prod": PROD_CONN})
     assert any("端口" in p for p in got), got
@@ -181,6 +200,42 @@ def test_container_only_failure_points_at_the_container_address():
     got = report(_side("host", "handshake", True), _side("container", "tcp", False, "port"))
     assert got["reason"] == "container_address"
     assert "容器" in got["message"] and "extra_hosts" in got["fix"]
+
+
+def test_container_side_dns_failure_is_still_a_container_address_problem():
+    """Linux 上 `host.docker.internal` 根本不解析，而 PG 的容器侧探测是 handshake 层。
+
+    只按 `layer == "tcp"` 触发的话，这条会报成「域名解析不出来」，ADR-0084 决策 1 那句
+    extra_hosts 提示就永远出不来——用户面对的是一个他不知道要去改的字段。
+    """
+    got = report(_side("host", "handshake", True),
+                 _side("container", "handshake", False, "dns",
+                       'could not translate host name "host.docker.internal"'))
+    assert got["reason"] == "container_address"
+    assert "extra_hosts" in got["fix"]
+    assert 'could not translate' in got["message"]      # 原文仍要带上，判据不丢信息
+
+
+def test_host_side_dns_failure_is_not_relabeled():
+    """反向半边：换地址的是容器那一侧，宿主侧解析不出来就是域名写错了。"""
+    got = report(_side("host", "handshake", False, "dns", "no such host"), None)
+    assert got["reason"] == "dns"
+
+
+def test_a_port_number_1130_in_the_detail_is_not_read_as_the_source_whitelist():
+    """裸错误码做子串会误伤：登记端口正好是 1130 时，「连不上」会被报成「来源没放开」。"""
+    assert externaldb.classify_failure(
+        "connection to server at \"10.0.0.5:1130\" failed: Connection refused") == "port"
+    assert externaldb.classify_failure(
+        "Host '172.17.0.3' is not allowed to connect to this MySQL server") == "source"
+
+
+def test_a_port_number_1045_in_the_detail_is_not_read_as_a_wrong_password():
+    assert externaldb.classify_failure(
+        "connection to 10.0.0.5:1045 timed out") == "port"
+    assert externaldb.classify_failure(
+        'FATAL: password authentication failed for user "zc_ro"') == "auth"
+
 
 
 def test_container_handshake_refused_points_at_the_source_whitelist():
