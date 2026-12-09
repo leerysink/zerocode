@@ -154,7 +154,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                              origin: str | None = None, materialize=None,
                              source: dict | None = None,
                              owner_user_id: int | None = None,
-                             manifest: dict | None = None) -> dict:
+                             manifest: dict | None = None,
+                             after_provision=None) -> dict:
     """原子创建一个应用工程：任一步失败即回滚（平台记录 + 供给 + 目录），抛 DeployError。
 
     `materialize(root_path, mapping)`：铺源钩子。默认走栈模板渲染；商店安装传自己的闭包
@@ -233,6 +234,10 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
             raise DeployError("数据库供给结果不完整", status=500)
         from app.deploy.compose import ensure_deploy_files   # 延迟导入避免环
         ensure_deploy_files(root_path, meta, {"dev": cred})
+        if after_provision is not None:
+            # 钩子跑在 try 之内：初始化 SQL 跑坏时整个创建回滚（行、目录、库、端口），
+            # 而不是留下一个「已创建但预览必红」的应用。商店安装的基线重放是同一条语义。
+            await after_provision(root_path, meta, cred)
         return app
     except DeployError:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,
