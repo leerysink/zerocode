@@ -24,7 +24,7 @@ from app.deploy.ports import explain_start_failure
 from app.deploy.provision import read_cred, provision_env
 from app.deploy.settings import deploy_cfg, health_timeout, build_timeout, preview_probe_host, preview_url
 from app.deploy.sqlrun import run_sqlchange
-from app.deploy.schemacheck import verify_dev_matches_files, parity_block_message
+from app.deploy.schemacheck import verify_dev_matches_files, parity_block_message, dump_schema
 from app.deploy import schemadiff
 from app.deploy.schemadiff import destructive_changes, destructive_message
 
@@ -241,7 +241,7 @@ async def reconcile(sf, notify=None) -> None:
 
 
 def compute_schema_diff(root: Path, prev_version: str | None) -> dict | None:
-    """结构轨破坏性 diff 的唯一计算口：上一版归档快照 vs 当前 schema.sql。
+    """结构轨破坏性 diff 的唯一计算口（v1）：上一版归档快照 vs 当前 schema.sql。
 
     缺基线（prev_version 空 / 无归档 / 无当前快照）→ None（无从比较）。破坏性闸门
     与回填脚手架端点共用，避免路径口径漂移。
@@ -255,6 +255,51 @@ def compute_schema_diff(root: Path, prev_version: str | None) -> dict | None:
     return schemadiff.schema_diff(
         schemadiff.parse_schema(snap_prev.read_text(encoding="utf-8")),
         schemadiff.parse_schema(snap_cur.read_text(encoding="utf-8")))
+
+
+async def structure_snapshot(sf, app: dict) -> str | None:
+    """导入应用「本版结构」的唯一取法：**dev 活库的结构 dump**。
+
+    为什么不是 `schema/schema.sql`：导入应用没有那份文件（票 006a 的既定态——原样基线
+    进了数据轨，再写一份结构真相会让 scratch 校验先 fold 结构再跑基线、撞在
+    不带 IF NOT EXISTS 的 CREATE TABLE 上，红的原因不是用户写错任何一行）。
+    权威结构在库里（ADR-0082 / 票 008 让 AI 读 db_schema 也是同一判断），
+    所以破坏性闸门的比对端改用活库 dump，删表删列照样拦。
+    """
+    cred = await read_cred(sf, app["slug"], "dev")
+    if not cred:
+        return None
+    try:
+        return await dump_schema(cred)
+    except Exception as e:  # noqa: BLE001  取不到结构就当无从比较，不在这里掀掉整次发布
+        logger.warning("导入应用结构快照取不到（dev dump）: %s", e)
+        return None
+
+
+async def compute_schema_diff_for(sf, root: Path, app: dict,
+                                  prev_version: str | None) -> dict | None:
+    """破坏性 diff 的入口：v1 读文件，导入应用读活库。
+
+    两端**必须同源**——上一版归档是 dump，本版也得是 dump；一边文件一边 dump 会让
+    归一化差异伪装成结构差异。所以导入应用只和「同样是 dump 的归档」比。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return compute_schema_diff(root, prev_version)
+    if not prev_version:
+        return None
+    snap_prev = root / "releases" / prev_version / "schema.sql"
+    if not snap_prev.is_file():
+        return None
+    current = await structure_snapshot(sf, app)
+    if not current:
+        return None
+    prev_parsed = schemadiff.parse_schema(snap_prev.read_text(encoding="utf-8"))
+    cur_parsed = schemadiff.parse_schema(current)
+    if not cur_parsed["tables"] and prev_parsed["tables"]:
+        # dev 还没起过预览（或被重建为空）：拿空结构去比会把「所有表都不在了」
+        # 报成破坏性变更，拦住一次什么都没改的发布。跳过比误拦诚实。
+        return None
+    return schemadiff.schema_diff(prev_parsed, cur_parsed)
 
 # 04 §4.1 状态机进度（前端进度条按此顺序点亮；record 收口在记账之后，故最后一步是记账）
 STEPLIST = ("preflight", "build", "provision", "migrate", "deploy", "health", "record")
@@ -484,7 +529,7 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
         yield {"kind": "note", "code": "destructive_confirmed",
                "message": "⚠ 破坏性变更已由人工确认放行（本次一次性，不改持久配置）"}
     else:
-        d = compute_schema_diff(root, prev_version)
+        d = await compute_schema_diff_for(sf, root, app, prev_version)
         if d is not None:
             msg = destructive_message(d)
             if msg:
@@ -657,12 +702,20 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
         # P2：发布成功即归档本版结构快照（releases/<version>/schema.sql），作为下次破坏性 diff 基线。
         # 文件存、不碰平台库；归档失败不改判发布成败（下次缺基线时闸门自动跳过）。
         try:
-            _snap = root / "schema" / "schema.sql"
-            if _snap.is_file():
-                _dst = root / "releases" / version
-                _dst.mkdir(parents=True, exist_ok=True)
-                (_dst / "schema.sql").write_text(_snap.read_text(encoding="utf-8"),
-                                                 encoding="utf-8", newline="")
+            _dst = root / "releases" / version
+            if app.get("stack") == IMPORTED_STACK:
+                # 导入应用归档的是「本版 dev 的结构 dump」，与 compute_schema_diff_for
+                # 的取法同端——两端同源，比对才有意义（见那里的注释）。
+                _body = await structure_snapshot(sf, app)
+                if _body:
+                    _dst.mkdir(parents=True, exist_ok=True)
+                    (_dst / "schema.sql").write_text(_body, encoding="utf-8", newline="")
+            else:
+                _snap = root / "schema" / "schema.sql"
+                if _snap.is_file():
+                    _dst.mkdir(parents=True, exist_ok=True)
+                    (_dst / "schema.sql").write_text(_snap.read_text(encoding="utf-8"),
+                                                     encoding="utf-8", newline="")
         except Exception as se:  # noqa: BLE001
             await _step(app_id, notify, f"✗ schema 快照归档失败（不影响发布结果）：{se}",
                         level=logging.WARNING)
