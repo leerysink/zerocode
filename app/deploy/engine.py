@@ -14,9 +14,10 @@ import httpx
 from sqlalchemy import text
 from app.deploy import compose as compose_mod
 from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK, load_manifest
 # provision_env 按模块级名字引入（同 D-1）：惰性供给在单测里可被 monkeypatch 接管，
 # 否则用例会在共享测试实例上真建库建角色（副作用跨用例泄漏）。
-from app.deploy.ports import explain_start_failure
+from app.deploy.ports import explain_start_failure, port_free
 from app.deploy.provision import provision_env, read_cred
 from app.deploy.settings import deploy_cfg, health_timeout, preview_probe_host, preview_url
 # 迁移入口按模块级名字引入（D-1）：引擎内以 bare name 调用，测试 monkeypatch engine.run_sqlchange 生效
@@ -168,6 +169,21 @@ def _compose_meta(app: dict) -> dict:
     return meta
 
 
+def render_meta(app: dict, root: Path):
+    """compose 渲染输入的单点：**导入应用的形状在 app.json 里，不在 app_project 行上**。
+
+    行字典没有 `services`，直接交给渲染器会让 v1 适配器凭空造一对 frontend/backend，
+    于是产出 `build: ../frontend`（项目里可能是 gateway/user/order）与 `8211:None`
+    这种废端口映射，还一路无报错——`manifest.as_manifest` 已把那条路堵成显式失败。
+
+    v1 继续用行字典：存量应用的行值与文件值可能已分叉（改名等），改成读文件是一次
+    独立的行为变更，不该藏在预览修复里。
+    """
+    if app.get("stack") == IMPORTED_STACK:
+        return load_manifest(root)
+    return app
+
+
 def _dev_port(app: dict):
     ports = app.get("ports")
     if isinstance(ports, dict) and ports.get("dev") is not None:
@@ -288,7 +304,40 @@ def _dev_probe_paths(stack: str) -> tuple[str, ...]:
     return ("/",)
 
 
-async def probe_dev(app: dict, timeout: int = 2) -> tuple[bool, str]:
+async def health_paths(app: dict, sf=None) -> tuple[str, ...]:
+    """该应用对外健康判定的路径集合——`start_dev` 的就绪等待与 `probe_dev` 的**唯一来源**。
+
+    两处必须同源，否则就是「启动说好了、状态说没好」那种把用户逼进猜谜的自相矛盾。
+    v1 按栈取；导入应用按清单的入口服务取。拿不到会话工厂时退回缺省 `/`，
+    但**绝不**按 v1 适配器去推导服务——那会凭空造出一对不存在的项目。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        return _dev_probe_paths(app.get("stack") or "")
+    if sf is None:
+        return ("/",)
+    m = load_manifest(await _app_root(sf, app))
+    entry = next((s for s in m.services if s.expose), None)
+    return tuple(entry.health) if entry and entry.health else ("/",)
+
+
+async def wait_health(port: int, timeout: int, paths, host: str | None = None):
+    """按给定路径集合等就绪：导入应用的路径由清单声明，不是 `/` 与 `/api/health` 那两条写死的。"""
+    return await _all_200(port, tuple(paths), timeout, host)
+
+
+async def wait_tcp_health(port: int, timeout: int, host: str | None = None):
+    """`health: [tcp]` 的显式声明——只看端口有没有人监听，不假装那条 HTTP 路径存在。"""
+    target = host or preview_probe_host()
+    deadline = time.monotonic() + max(int(timeout), 1)
+    while True:
+        if not port_free(port, host=target):
+            return True, ""
+        if time.monotonic() >= deadline:
+            return False, f"{target}:{port} 无监听"
+        await asyncio.sleep(1)
+
+
+async def probe_dev(app: dict, timeout: int = 2, sf=None) -> tuple[bool, str]:
     """短等预览探针：在 `timeout` 的 deadline 内轮询「HTTP 可达吗」，不等到就绪为止、不写状态、不发事件。
 
     刻意不写「单轮」：委托的 `_all_200` 是 deadline 内轮询（一轮里逐路径发请求，deadline 只在一轮
@@ -301,7 +350,10 @@ async def probe_dev(app: dict, timeout: int = 2) -> tuple[bool, str]:
     port = _dev_port(app)
     if not port:
         return False, "应用没有 dev 端口"
-    return await _all_200(port, _dev_probe_paths(app.get("stack") or ""), max(int(timeout), 1))
+    paths = await health_paths(app, sf)
+    if paths == ("tcp",):
+        return await wait_tcp_health(port, max(int(timeout), 1))
+    return await _all_200(port, paths, max(int(timeout), 1))
 
 
 async def start_dev(sf, app: dict, notify=None) -> dict:
@@ -326,7 +378,7 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         cred = await read_cred(sf, app["slug"], "dev")
         if not cred:
             cred = await _ensure_dev_cred(sf, app_id, app["slug"], notify, t0)
-        compose_mod.ensure_deploy_files(root, app, {"dev": cred})
+        compose_mod.ensure_deploy_files(root, render_meta(app, root), {"dev": cred})
         port = _dev_port(app)
         await _step(app_id, notify, f"✓ 已渲染 deploy/（dev-compose.yml + .env），dev 端口 {port}",
                     since=t0)
@@ -361,11 +413,23 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         cfg = await deploy_cfg(sf)
         stack = app.get("stack") or ""
         timeout = health_timeout(cfg, stack)
-        # 健康路径不抄第三份：与 probe_dev 共用 _dev_probe_paths（其内部取 HEALTH_BY_STACK）
-        paths = _dev_probe_paths(stack)
+        # 健康路径不抄第三份：与 probe_dev 共用 health_paths（v1 取 HEALTH_BY_STACK，
+        # 导入应用取清单入口服务声明的那些）
+        paths = await health_paths(app, sf)
         backend_path = paths[1] if len(paths) > 1 else ""
         probe = preview_probe_host()
-        if backend_path:
+        if stack == IMPORTED_STACK:
+            await _step(app_id, notify,
+                        f"→ 等待预览就绪（探测 {probe}:{port} 的 {'、'.join(paths)}，"
+                        f"最长 {timeout}s）；首次启动可能要数分钟（容器在下依赖与编译），请勿重复点「重启」")
+            if paths == ("tcp",):
+                ok, verdict = await wait_tcp_health(port, timeout)
+                fail = f"dev 预览在健康等待期内端口未开（探测 {probe}:{port}）"
+            else:
+                ok, verdict = await wait_health(port, timeout, paths)
+                fail = (f"dev 预览在健康等待期内未就绪（探测 {probe}:{port}，需 "
+                        f"{'、'.join(paths)} 同时 200，详情看 dev 日志）")
+        elif backend_path:
             await _step(app_id, notify, f"→ 等待预览就绪（探测 http://{probe}:{port}/ 与后端 {backend_path}，"
                                         f"最长 {timeout}s）；"
                                         f"首次启动可能要数分钟（后端在装依赖与编译），请勿重复点「重启」")
@@ -444,7 +508,7 @@ async def stop_dev(sf, app: dict, notify=None) -> dict:
     await _notify(notify, app_id, {"type": "dev_status", "status": "stopping"})
     cred = await read_cred(sf, app["slug"], "dev") or {}
     try:
-        compose_mod.ensure_deploy_files(root, _compose_meta(app), {"dev": cred})
+        compose_mod.ensure_deploy_files(root, render_meta(_compose_meta(app), root), {"dev": cred})
     except Exception as e:
         # 补位是新加的抛点（只读目录、未支持的栈……），它不许把「点得动的停止」变成点不动：
         # 停栈是栈卡死时唯一的自救通道（restart 也走它），补不上位就拿现有文件照 down。

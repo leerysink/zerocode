@@ -17,7 +17,7 @@ from app.deploy import gateway_routes
 from app.deploy.compose import ensure_deploy_files, prod_roles
 from app.deploy.errors import DeployError
 from app.deploy.scaffold import has_data_track
-from app.deploy.engine import (preflight_docker, _app_root, _compose_meta, _notify,
+from app.deploy.engine import (preflight_docker, _app_root, _compose_meta, _notify, render_meta,
                                LOG_PREFIX)
 from app.deploy.ports import explain_start_failure
 from app.deploy.provision import read_cred, provision_env
@@ -129,7 +129,7 @@ async def prod_start(sf, app: dict, notify=None) -> dict:
             raise DeployError("应用还没有发布版本，无法启动正式环境", status=409)
         # D-T4：dev 侧同样真读凭据再传（空 dict 直传会让渲染器把「没带」误当供给缺位的保留语义）
         cred_dev = await read_cred(sf, app["slug"], "dev") or {}
-        ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred}, version=cur)
+        ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred}, version=cur)
         await _step(app_id, notify, f"→ docker compose up -d 启动 prod 栈（版本 {cur}）")
         code, log = await _docker(*_prod_compose_args(root), "up", "-d", cwd=str(root))
         if code != 0:
@@ -167,7 +167,7 @@ async def prod_stop(sf, app: dict, notify=None) -> dict:
     cred = await read_cred(sf, app["slug"], "prod") or {}
     cred_dev = await read_cred(sf, app["slug"], "dev") or {}
     try:
-        ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred})
+        ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred})
     except Exception as e:
         # 补位是新加的抛点，它不许把「点得动的停止」变成点不动：停栈是栈卡死时唯一的自救通道
         # （prod_restart 也走它），补不上位就拿现有文件照 down。
@@ -542,7 +542,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             raise DeployError("dev 凭据异常：应用缺 dev 数据库凭据（未供给或已被清理），"
                               "请先在预览环境启动一次再发布", status=500)
         cred0 = await read_cred(sf, slug, "prod")
-        ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred0 or {}}, version=version)
+        ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred0 or {}}, version=version)
         code, log = await _docker("compose", "-f", compose_file, "build", cwd=str(root),
                                   on_line=blog, timeout=build_timeout(await deploy_cfg(sf),
                                                                       app.get("stack", "")))
@@ -552,7 +552,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
         # 3 provision（幂等复用 M1 供给；prod 凭据在这里补齐，随后重渲染把真值写进 .env）
         await _step_ev(app_id, notify, rst, "provision", "running")
         cred = await provision_env(sf, slug, "prod")
-        ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred}, version=version)
+        ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred}, version=version)
         await _step_ev(app_id, notify, rst, "provision", "ok")
         # 4 migrate（prod 库自有 sqlchange_history，增量语义同 dev；不过应用不起）
         # 不铺数据轨的栈（static）压根没有 sqlchange/：run_sqlchange 的 fail-closed 闸门见不到目录
@@ -586,7 +586,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             if rolled_back:
                 await _step(app_id, notify, "✗ 新版本体检未通过，自动回退上一版本", level=logging.WARNING)
                 # 回退=按旧版本号重渲染（PROD_VERSION 落回旧 tag）后再 up：顺序反了就起错栈
-                ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred},
+                ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred},
                                     version=prev_version)
                 code2, log2 = await _docker("compose", "-f", compose_file, "up", "-d", cwd=str(root))
                 rolled_back = code2 == 0
@@ -728,7 +728,7 @@ async def rollback(sf, app: dict, version: str, notify=None) -> dict:
     try:
         await set_status(sf, app_id, "publishing")
         await _notify(notify, app_id, {"type": "prod_status", "status": "publishing"})
-        ensure_deploy_files(root, app, {"dev": cred_dev, "prod": cred}, version=version)
+        ensure_deploy_files(root, render_meta(app, root), {"dev": cred_dev, "prod": cred}, version=version)
         code, log = await _docker(*_prod_compose_args(root), "up", "-d", cwd=str(root))
         if code != 0:
             raise DeployError(f"回滚起栈失败: {await explain_start_failure(log, _docker)}")
