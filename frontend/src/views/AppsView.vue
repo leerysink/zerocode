@@ -13,6 +13,7 @@ import {
 } from '@ant-design/icons-vue'
 import {
   addAppShare, appUrls, appMetricsSummary, approvePublishRequest, authMe, createApp,
+  createImportedApp,
   createPublishRequest, deleteApp, devReset, devRestart, devStart, devStatus, devStop,
   getAppShare, leaveAppShare, listApps, listSharedApps, listUsers, openFolder, prodStart,
   prodStop, rejectPublishRequest, releaseToStore, removeAppShare, renameApp, storeAddShot,
@@ -20,6 +21,7 @@ import {
 } from '../api'
 import { fmtBytes, fmtPct } from '../utils/metricsFormat'
 import PublishHistory from '../components/PublishHistory.vue'
+import ImportWizard from '../components/ImportWizard.vue'
 import MetricsModal from '../components/MetricsModal.vue'
 import MobileModal from '../components/MobileModal.vue'
 import PublishModal from '../components/PublishModal.vue'
@@ -46,6 +48,7 @@ const appsPager = usePagedList(apps)
 const sharedPager = usePagedList(sharedApps)
 const loading = ref(true)
 const showWizard = ref(false)
+const showImport = ref(false)
 const current = ref(0)
 const preview = reactive({ open: false, app: null, url: '', status: '', nonce: 0 })
 const logs = reactive({ open: false, app: null })
@@ -239,6 +242,19 @@ async function submit() {
     await load()
   } catch (e) {
     message.error(e?.response?.data?.detail || '创建失败')
+  }
+}
+
+// 导入向导确认清单后建应用（票 003）。payload 的键名已经是后端清单的形状（前端不再翻译一次），
+// 所以这里只是转发 + 刷新；探针的暂存树由后端在创建成功后自己收。
+async function onImportConfirmed(payload) {
+  try {
+    const { data } = await createImportedApp(payload)
+    message.success(`已导入应用「${data.name}」`)
+    showImport.value = false
+    await load()
+  } catch (e) {
+    message.error(e?.response?.data?.detail || '导入失败')
   }
 }
 
@@ -717,6 +733,7 @@ function openUninstall(a) {
         </div>
         <a-space>
           <a-button @click="load()"><reload-outlined /> 刷新</a-button>
+          <a-button @click="showImport = true"><cloud-upload-outlined /> 导入现有项目</a-button>
           <a-button type="primary" @click="showWizard = true"><rocket-outlined /> 新建应用</a-button>
         </a-space>
       </div>
@@ -1053,6 +1070,10 @@ function openUninstall(a) {
         </div>
       </div>
     </a-modal>
+
+    <!-- 导入向导只在打开时挂载（与发布弹层同一条纪律）：关着时它一个节点都不进 DOM，
+         否则它内部那些全局注册的 ant 组件在没桩的上下文里会漏出结构来。 -->
+    <ImportWizard v-if="showImport" v-model:open="showImport" @confirmed="onImportConfirmed" />
 
     <!-- 共享管理（规格 2026-11-16 §5.1）：成员列表 + 选人共享 + 移除 + 待审发布申请 -->
     <a-modal v-model:open="shareM.open" :title="`共享管理 · ${shareM.app?.name || ''}`"

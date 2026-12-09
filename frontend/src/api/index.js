@@ -96,6 +96,8 @@ export const probeImport = (file) => {
   fd.append('file', file)
   return http.post('/apps/import/probe', fd)
 }
+// 导入创建：载荷是**用户确认后的清单**，键名与 zc-app/2 同一套（前端不再翻译一次）。
+export const createImportedApp = (data) => http.post('/apps/import', data)
 // 侧栏分组行的两个入口：改名只动显示名（slug 是目录/库/镜像名的锚点，不可改）；
 // 删除只删平台记录，工程目录与应用数据库保留（M1 裁定），响应 kept 里带回保留位置。
 export const renameApp = (id, name) => http.patch(`/apps/${id}`, { name })

@@ -9,7 +9,7 @@ import TEMPLATE from './AppsView.vue?raw'
 
 const mocks = vi.hoisted(() => ({
   api: {
-    listApps: vi.fn(), createApp: vi.fn(), validateAppSlug: vi.fn(),
+    listApps: vi.fn(), createApp: vi.fn(), createImportedApp: vi.fn(), validateAppSlug: vi.fn(),
     devStart: vi.fn(), devStop: vi.fn(), devRestart: vi.fn(), devReset: vi.fn(), devStatus: vi.fn(),
     prodStart: vi.fn(), prodStop: vi.fn(), prodRestart: vi.fn(), prodStatus: vi.fn(),
     appUrls: vi.fn(), publishApp: vi.fn(), rollbackApp: vi.fn(),
@@ -47,6 +47,7 @@ vi.mock('../stores/categories', () => ({
 }))
 
 import AppsView from './AppsView.vue'
+import ImportWizard from '../components/ImportWizard.vue'
 
 const APPS = [
   { id: 1, name: '甲', slug: 'aaa', stack: 'vue3-fastapi', scale: 'small', dev_port: 8301,
@@ -1534,5 +1535,43 @@ describe('AppsView 列表分页', () => {
     expect(names(w.find('.zc-shared').findAll('.stub-card')))
       .toEqual(['应用207', '应用208', '应用209'])
     expect(w.find('.zc-shared-count').text()).toBe('9')
+  })
+})
+
+describe('导入现有项目入口（票 003）', () => {
+  // 挂真实子组件而不是桩：要验的就是父↦子这条接线（v-if 的挂载时机、载荷原样转发、
+  // 失败时向导留着），换成桩这些全退化成「组件存在吗」。
+  const entry = (w) => w.findAll('button').find((b) => b.text().includes('导入现有项目'))
+
+  it('入口按钮在卡面工具条上，且向导只在点开后挂载', async () => {
+    const w = await mountView()
+    expect(w.findComponent(ImportWizard).exists()).toBe(false)
+    await entry(w).trigger('click')
+    expect(w.findComponent(ImportWizard).exists()).toBe(true)
+  })
+
+  it('确认清单的载荷原样送后端，成功后关向导并刷新列表', async () => {
+    const w = await mountView()
+    await entry(w).trigger('click')
+    mocks.api.createImportedApp.mockResolvedValue({ data: { id: 9, name: '订单中心' } })
+    const payload = { probe_id: 't1', name: '订单中心', slug: 'order', services: [], infra: [] }
+    w.findComponent(ImportWizard).vm.$emit('confirmed', payload)
+    await flushPromises()
+    expect(mocks.api.createImportedApp).toHaveBeenCalledWith(payload)
+    expect(w.findComponent(ImportWizard).exists()).toBe(false)
+    // 列表要重取：新卡片不刷新就看不见，用户会以为没建成又点一次
+    expect(mocks.api.listApps.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('后端给了中文原因就用它，且失败时向导留着让人改一格再提交', async () => {
+    const w = await mountView()
+    await entry(w).trigger('click')
+    mocks.api.createImportedApp.mockRejectedValue({
+      response: { data: { detail: '导入清单还有未解决的问题：入口服务必须恰好一个' } },
+    })
+    w.findComponent(ImportWizard).vm.$emit('confirmed', { probe_id: 't', name: 'n', slug: 's' })
+    await flushPromises()
+    expect(mocks.antd.message.error).toHaveBeenCalledWith(expect.stringContaining('入口服务'))
+    expect(w.findComponent(ImportWizard).exists()).toBe(true)
   })
 })
