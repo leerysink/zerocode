@@ -24,6 +24,15 @@ IMPORTED = {"id": 1, "slug": "g1", "name": "外部", "stack": "imported", "scale
             "prod_port": 8210, "dev_port": 8211, "current_version": "b1"}
 V1 = {**IMPORTED, "id": 2, "slug": "g2", "stack": "vue3-fastapi", "scale": "small"}
 
+# 一份**完整合法**的清单。preflight 现在会重判清单（票 007 收尾 / US-06），
+# 只带 schema+slug 的残缺夹具会被 `import_manifest` 阻断——那条阻断是对的，
+# 本文件这两条用例要验的是破坏性闸门，所以夹具必须干净，否则测的是别的东西。
+VALID_MANIFEST = {"schema": "zc-app/2", "slug": "g1", "name": "外部", "stack": "imported",
+                  "ports": {"prod": 8210, "dev": 8211},
+                  "services": [{"name": "web", "context": "web", "expose": True,
+                                "dev_mode": "build", "health": ["/"]}],
+                  "infra": []}
+
 
 def archive(root: Path, version: str, body: str):
     d = root / "releases" / version
@@ -38,6 +47,31 @@ def _stub_creds(monkeypatch):
 
 
 # ---- 取结构 ----
+
+def write(root: Path, meta: dict):
+    (root / "app.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+
+async def _parity_on(client):
+    """临时关掉结构等价校验：本文件测的是破坏性闸门，不想被一次真 scratch 校验拖进来。"""
+    from sqlalchemy import text
+    async with client.app.state.session_factory() as s:
+        await s.execute(text(
+            "INSERT INTO app_config (key, value) VALUES ('deploy.skip_schema_parity','true') "
+            "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
+        await s.commit()
+
+
+async def _parity_off(client):
+    """必须还原：`deploy.skip_schema_parity` 不在 conftest 的种子名单里，
+    插了不删就会泄漏给同一会话后续所有用例——包括 v1 验等价校验该拦下的那几条。"""
+    from sqlalchemy import text
+    async with client.app.state.session_factory() as s:
+        await s.execute(text(
+            "DELETE FROM app_config WHERE key = 'deploy.skip_schema_parity' "
+            "AND owner_user_id IS NULL"))
+        await s.commit()
+
 
 async def test_snapshot_dumps_dev_not_prod(monkeypatch):
     """取的是 dev：dev 才是 AI 改过、即将发布的那份结构。"""
@@ -123,40 +157,36 @@ async def test_v1_still_diffs_from_the_file_and_never_dumps(tmp_path, monkeypatc
 
 async def test_preflight_blocks_an_imported_drop(tmp_path, monkeypatch, client):
     """闸门真的接在 preflight 上，而不是只写了个没人调的函数。"""
-    from sqlalchemy import text
-    async with client.app.state.session_factory() as s:
-        await s.execute(text(
-            "INSERT INTO app_config (key, value) VALUES ('deploy.skip_schema_parity','true') "
-            "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
-        await s.commit()
+    await _parity_on(client)
     archive(tmp_path, "b1", PREV_DUMP)
-    (tmp_path / "app.json").write_text(json.dumps({"schema": "zc-app/2", "slug": "g1"}),
-                                       encoding="utf-8")
+    write(tmp_path, VALID_MANIFEST)
 
     async def snap(sf, app):
         return CUR_DUMP
     monkeypatch.setattr(prod, "structure_snapshot", snap)
-    items = [i async for i in prod.preflight_checks(
-        client.app.state.session_factory, tmp_path, IMPORTED, "b1")]
+    try:
+        items = [i async for i in prod.preflight_checks(
+            client.app.state.session_factory, tmp_path, IMPORTED, "b1")]
+    finally:
+        await _parity_off(client)
     blocks = [i for i in items if i["kind"] == "block"]
     assert any(i["code"] == "schema_destructive" for i in blocks), items
+    # 只剩破坏性那一条：清单本身必须是干净的，否则这条断言会被别的阻断顺带满足
+    assert {i["code"] for i in blocks} == {"schema_destructive"}, items
 
 
 async def test_preflight_passes_a_clean_imported_publish(tmp_path, monkeypatch, client):
-    from sqlalchemy import text
-    async with client.app.state.session_factory() as s:
-        await s.execute(text(
-            "INSERT INTO app_config (key, value) VALUES ('deploy.skip_schema_parity','true') "
-            "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
-        await s.commit()
+    await _parity_on(client)
     archive(tmp_path, "b1", PREV_DUMP)
-    (tmp_path / "app.json").write_text(json.dumps({"schema": "zc-app/2", "slug": "g1"}),
-                                       encoding="utf-8")
+    write(tmp_path, VALID_MANIFEST)
 
     async def snap(sf, app):
         return PREV_DUMP
     monkeypatch.setattr(prod, "structure_snapshot", snap)
-    items = [i async for i in prod.preflight_checks(
-        client.app.state.session_factory, tmp_path, IMPORTED, "b1")]
+    try:
+        items = [i async for i in prod.preflight_checks(
+            client.app.state.session_factory, tmp_path, IMPORTED, "b1")]
+    finally:
+        await _parity_off(client)
     assert not [i for i in items if i["kind"] == "block"], items
     assert any(i["code"] == "destructive_ok" for i in items), items

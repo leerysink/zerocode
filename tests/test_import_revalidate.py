@@ -29,6 +29,22 @@ GOOD = {"schema": SCHEMA_V2, "name": "云", "slug": "bim", "stack": IMPORTED_STA
         "infra": []}
 
 
+@pytest.fixture
+async def parity_off(client):
+    """用例结束后删掉 `deploy.skip_schema_parity`。
+
+    这个键不在 conftest 的种子名单里，插了不还原就会泄漏给同一会话后续所有用例——
+    包括 v1 里断言「等价校验该拦下漂移」的那几条，把闸门该拦静默变成闸门被关。
+    """
+    yield
+    from sqlalchemy import text
+    async with client.app.state.session_factory() as s:
+        await s.execute(text(
+            "DELETE FROM app_config WHERE key = 'deploy.skip_schema_parity' "
+            "AND owner_user_id IS NULL"))
+        await s.commit()
+
+
 def write(root: Path, meta: dict):
     (root / "app.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
@@ -58,7 +74,7 @@ def test_human_edits_are_caught_before_the_stack_starts(tmp_path, break_it):
     assert problems, break_it
 
 
-async def test_preflight_blocks_a_broken_manifest(client, tmp_path):
+async def test_preflight_blocks_a_broken_manifest(client, tmp_path, parity_off):
     from sqlalchemy import text
     async with client.app.state.session_factory() as s:
         await s.execute(text(
@@ -75,7 +91,7 @@ async def test_preflight_blocks_a_broken_manifest(client, tmp_path):
     assert any("入口服务" in i["message"] for i in blocks), items
 
 
-async def test_preflight_passes_a_clean_manifest(client, tmp_path):
+async def test_preflight_passes_a_clean_manifest(client, tmp_path, parity_off):
     from sqlalchemy import text
     async with client.app.state.session_factory() as s:
         await s.execute(text(

@@ -53,22 +53,27 @@ def fingerprint(root: Path):
 
 
 @pytest.fixture
-def quiet_config(client):
-    """关掉结构等价校验：本文件测的是「改不改文件」，不想拖进一次真 docker 校验。
+async def quiet_config(client):
+    """关掉结构等价校验，**用完删掉**：本文件测的是「改不改文件」，不想拖进一次真 docker 校验。
 
     走的是生产同一个配置键（deploy.skip_schema_parity），不是给测试开后门——
     等价校验自己的语义在票 007 的第二组用例里单独验。
+    必须还原：这个键不在 conftest 的种子名单里，泄漏给后续用例就会把 v1 的
+    「等价校验该拦下漂移」断言静默变成「闸门被关」。
     """
+    from sqlalchemy import text
     sf = client.app.state.session_factory
-
-    async def _set():
-        from sqlalchemy import text
-        async with sf() as s:
-            await s.execute(text(
-                "INSERT INTO app_config (key, value) VALUES ('deploy.skip_schema_parity', 'true') "
-                "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
-            await s.commit()
-    return _set
+    async with sf() as s:
+        await s.execute(text(
+            "INSERT INTO app_config (key, value) VALUES ('deploy.skip_schema_parity', 'true') "
+            "ON CONFLICT (owner_user_id, key) DO UPDATE SET value='true'"))
+        await s.commit()
+    yield
+    async with sf() as s:
+        await s.execute(text(
+            "DELETE FROM app_config WHERE key = 'deploy.skip_schema_parity' "
+            "AND owner_user_id IS NULL"))
+        await s.commit()
 
 
 async def _items(sf, root, app):
@@ -77,7 +82,6 @@ async def _items(sf, root, app):
 
 async def test_imported_project_files_are_never_touched(client, tmp_path, quiet_config):
     """红线：撞Shapes 也不改。这是 ADR-0079 唯一的可执行形式。"""
-    await quiet_config()
     root = tmp_path / "g1"
     root.mkdir()
     hostile_tree(root)
@@ -95,7 +99,6 @@ async def test_the_same_shapes_still_get_patched_for_v1_apps(client, tmp_path, q
     没有这条，把 `if stack != imported` 整块删掉也能让上一个用例变绿——
     那才是这道守卫最容易被无声拆掉的方式。
     """
-    await quiet_config()
     root = tmp_path / "g2"
     root.mkdir()
     hostile_tree(root)
