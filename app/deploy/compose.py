@@ -7,24 +7,12 @@ import os
 import re
 import secrets
 
+from app.deploy import compose_imported
 from app.deploy.errors import DeployError
 from app.deploy.manifest import IMPORTED_STACK, as_manifest
 
 VOLUME_NAME = "fe_node_modules"   # 具名卷唯一事实源：挂载条目与顶层 volumes: 声明都由它派生
 FE_MOUNT_PATH = "/src/node_modules"
-
-
-def _v1_raw(meta) -> dict:
-    """把渲染入参收敛成 v1 的原始 meta 字典（存量字典与清单对象两条入口同产物）。
-
-    v1 渲染刻意继续读原始字典而不是清单字段：逐字节兼容靠的是「不搬字段」，搬一遍就多一处漂移面。
-    导入应用（stack=imported）的渲染在后续票交付，此处**显式失败**——悄悄按某个存量栈渲染的代价是
-    「用户以为导入成功、跑的却是别人的模板」，比一次 500 贵得多。
-    """
-    m = as_manifest(meta)
-    if m.stack == IMPORTED_STACK:
-        raise DeployError(f"导入应用（{IMPORTED_STACK}）的 compose 渲染尚未交付", status=500)
-    return m.raw
 
 
 def _fe_volume() -> str:
@@ -94,7 +82,8 @@ REDIS_DATA_VOLUME = "redis-data"    # Redis 命名卷：prod 开 AOF，重启不
 # prod-compose.yml 的落盘与渲染闸门：一个事实源，两处共用（写死单栈会让新栈发布必挂）
 # 移动栈（vue3-springboot-mobile）与大栈同形：同一种 prod 拓扑，只多一层 H5 静态产物。
 # static 也在名单里：它只有一个纯 nginx 服务（_PROD_COMPOSE_STATIC），发布链路按 prod_roles 走。
-PUBLISHABLE_STACKS = ("vue3-fastapi", "vue3-node", "vue3-springboot", MOBILE_STACK, "static")
+PUBLISHABLE_STACKS = ("vue3-fastapi", "vue3-node", "vue3-springboot", MOBILE_STACK, "static",
+                      IMPORTED_STACK)
 
 # 一个 role = 一个应用镜像 tag（zc-{slug}-{role}:prod-{version}）。写死两处的表征不在发布期
 # （compose build 只看文件里的服务），在之后：static 的回滚永远报「backend 镜像已清理」、
@@ -494,7 +483,14 @@ def _markers_of(templates: str) -> set:
 
 
 def render_dev_compose(meta) -> str:
-    meta = _v1_raw(meta)
+    """渲染 dev compose：v1 五个栈走写死的模板，导入应用按清单逐服务生成。"""
+    m = as_manifest(meta)
+    if m.stack == IMPORTED_STACK:
+        return compose_imported.render_dev(m)
+    return _render_dev_compose_v1(m.raw)
+
+
+def _render_dev_compose_v1(meta: dict) -> str:
     slug, dev_port = meta["slug"], meta["ports"]["dev"]
     stack = meta.get("stack")
     if stack == "static":
@@ -539,8 +535,15 @@ def render_dev_compose(meta) -> str:
 
 def render_prod_compose(meta) -> str:
     """prod 栈（规格 03 §4.3 / 07）：镜像即产物，不挂源码卷、无 dev server 命令；
-    仅前端对外（prod 端口 -> 容器 80，backend 经 nginx 反代，T3b）；migrate 闸门指 PROD_*。"""
-    meta = _v1_raw(meta)
+    v1 仅前端对外（prod 端口 -> 容器 80，backend 经 nginx 反代，T3b）；migrate 闸门指 PROD_*。
+    导入应用按清单生成，入口服务对外（端口映射见 compose_imported）。"""
+    m = as_manifest(meta)
+    if m.stack == IMPORTED_STACK:
+        return compose_imported.render_prod(m)
+    return _render_prod_compose_v1(m.raw)
+
+
+def _render_prod_compose_v1(meta: dict) -> str:
     stack = meta.get("stack")
     if stack == "static":
         tpl, fragments = _PROD_COMPOSE_STATIC, ()
@@ -576,12 +579,13 @@ def render_prod_compose(meta) -> str:
         raise DeployError(f"compose 渲染标记残留: {residue}", status=500)
     return y
 
-def render_env(meta: dict, creds: dict) -> str:
+def render_env(meta, creds: dict) -> str:
+    m = as_manifest(meta)
     dev = creds.get("dev") or {}
     prod = creds.get("prod") or {}
     e = (_ENV_TMPL
-            .replace("__DEV_PORT__", str(meta["ports"]["dev"]))
-            .replace("__PROD_PORT__", str(meta["ports"]["prod"]))
+            .replace("__DEV_PORT__", str(m.ports["dev"]))
+            .replace("__PROD_PORT__", str(m.ports["prod"]))
             .replace("__DEV_DB__", dev.get("db", ""))
             .replace("__DEV_USER__", dev.get("user", ""))
             .replace("__DEV_PASSWORD__", dev.get("password", ""))
@@ -589,9 +593,13 @@ def render_env(meta: dict, creds: dict) -> str:
             .replace("__PROD_USER__", prod.get("user", ""))
             .replace("__PROD_PASSWORD__", prod.get("password", "")))
     # 密钥位先留空行（渲染态就是空，真值由 ensure_deploy_files 补），保证健在与否只看栈、不看调用方
-    keys = STACK_SECRETS.get(meta.get("stack"))
+    keys = STACK_SECRETS.get(m.stack)
     if keys:
         e += "".join(f"{k}=\n" for k in keys)
+    if m.stack == IMPORTED_STACK:
+        # 导入应用的环境变量住在清单里：字面量值落 .env，compose 只引用键名。
+        # 凭据因此不会随 compose 文件被看到（deploy/.env 与 apps/ 都在 .gitignore 里）。
+        e += "".join(f"{line}\n" for line in compose_imported.env_lines(m))
     return e
 
 def _env_get(text_: str, key: str) -> str | None:
@@ -610,7 +618,7 @@ def _write_if_changed(f: Path, content: str) -> None:
     if not f.exists() or f.read_text(encoding="utf-8") != content:
         f.write_text(content, encoding="utf-8", newline="")
 
-def ensure_deploy_files(app_root: Path, meta: dict, creds: dict, version: str | None = None) -> None:
+def ensure_deploy_files(app_root: Path, meta, creds: dict, version: str | None = None) -> None:
     """渲染并落盘 deploy/{dev-compose.yml,.env}；栈支持发布时追加 prod-compose.yml。
 
     .env 的凭据是「单向推进」的（D-T4）：本次没带/带空的一侧（creds.dev 或 creds.prod）
@@ -620,10 +628,11 @@ def ensure_deploy_files(app_root: Path, meta: dict, creds: dict, version: str | 
     prod-compose.yml 的落盘条件只看栈（T4 波裁定）：文件内容只依赖 meta，凭据全走 .env 的
     `${}` 插值——首次发布 build 时 prod 凭据还没供给，也必须已经有这份文件可 build。
     """
+    m = as_manifest(meta)
     d = app_root / "deploy"
     d.mkdir(parents=True, exist_ok=True)
-    y = render_dev_compose(meta)
-    e = render_env(meta, creds)
+    y = render_dev_compose(m)
+    e = render_env(m, creds)
     ef = d / ".env"
     prev = ef.read_text(encoding="utf-8") if ef.exists() else ""
     # PROD_VERSION 是唯一「渲染态」键：不随 meta/creds 生成，只被发布流程显式更新
@@ -632,7 +641,7 @@ def ensure_deploy_files(app_root: Path, meta: dict, creds: dict, version: str | 
         e = e + f"PROD_VERSION={pv}\n"
     # 栈私有密钥：本次没带值 → 沿用 .env 既有值 → 还没有就现场生成
     # （发布/重启都会重渲染 .env，冲空在跑栈的密钥会让 Redis 与 token 全线失配）
-    for k in STACK_SECRETS.get(meta.get("stack"), ()):
+    for k in STACK_SECRETS.get(m.stack, ()):
         if not _env_get(e, k):
             e = _env_set(e, k, _env_get(prev, k) or secrets.token_urlsafe(32))
     # 已有 .env 的凭据若新 creds 没带（只传 dev / 只传 prod 的调用），保留旧值不冲空
@@ -642,5 +651,5 @@ def ensure_deploy_files(app_root: Path, meta: dict, creds: dict, version: str | 
             e = _env_set(e, k, old)
     _write_if_changed(d / "dev-compose.yml", y)
     _write_if_changed(ef, e)
-    if meta.get("stack") in PUBLISHABLE_STACKS:
-        _write_if_changed(d / "prod-compose.yml", render_prod_compose(meta))
+    if m.stack in PUBLISHABLE_STACKS:
+        _write_if_changed(d / "prod-compose.yml", render_prod_compose(m))

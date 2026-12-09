@@ -23,9 +23,9 @@ V2 = {"schema": SCHEMA_V2, "name": "订单中心", "slug": "order", "stack": IMP
       "ports": {"prod": 8212, "dev": 8213}, "db_mode": None,
       "services": [
           {"name": "gateway", "context": "gateway", "expose": True, "container_port": 8080,
-           "health": ["/actuator/health"], "dev_mode": "build"},
+           "health": ["/actuator/health"], "dev_mode": "build", "runtime": "jvm"},
           {"name": "order", "context": "order", "expose": False, "container_port": 8081,
-           "dev_mode": "mount"},
+           "dev_mode": "mount", "runtime": "jvm"},
       ],
       "infra": [{"name": "appredis", "image": "redis:7-alpine"}]}
 

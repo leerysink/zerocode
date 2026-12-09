@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.deploy import provision, scaffold
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
-from app.deploy.manifest import IMPORTED_STACK   # 导入应用的栈键（单点定义在 manifest，勿另立字面量）
+from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2)   # 栈键与清单 schema 的单点定义
 from app.deploy.nics import app_url
 from app.deploy.ports import allocate_pair
 from app.deploy import quota
@@ -153,7 +153,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                              stack: str, root: str | None = None,
                              origin: str | None = None, materialize=None,
                              source: dict | None = None,
-                             owner_user_id: int | None = None) -> dict:
+                             owner_user_id: int | None = None,
+                             manifest: dict | None = None) -> dict:
     """原子创建一个应用工程：任一步失败即回滚（平台记录 + 供给 + 目录），抛 DeployError。
 
     `materialize(root_path, mapping)`：铺源钩子。默认走栈模板渲染；商店安装传自己的闭包
@@ -170,7 +171,13 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
     """
     name_stripped = check_name(name)
     validate_slug(slug)
-    _check_scale_stack(scale, stack)
+    imported = manifest is not None
+    if imported:
+        # 导入应用的 scale/stack 是**登记事实**，不是模板选择器：`_check_scale_stack` 那条双向闸
+        # 管的是「选 large 就必须渲染 springboot 模板」，对导入工程无意义（它没有模板）。
+        stack, scale = IMPORTED_STACK, IMPORTED_STACK
+    else:
+        _check_scale_stack(scale, stack)
     cfg = await deploy_cfg(session_factory)
     base = resolve_apps_root(cfg)
     root_path = Path(root) if root else base / slug
@@ -202,13 +209,21 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
         app_id = app["id"]
         workspace_id = app["workspace_id"]
         # app.json：不含密码；端口来自同一次分配，与库内登记一致
-        meta = {"schema": "zc-app/1", "name": name_stripped, "slug": slug, "scale": scale,
-                "stack": stack, "ports": {"prod": app["prod_port"], "dev": app["dev_port"]},
-                "database": {"dev": {"name": f"{slug}_dev", "user": f"{slug}_dev"},
-                             "prod": {"name": f"{slug}_prod", "user": f"{slug}_prod"}},
-                "health": {"frontend": "/", "backend": HEALTH_BY_STACK[stack]},
-                "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "platformMin": "1.1"}
+        ports = {"prod": app["prod_port"], "dev": app["dev_port"]}
+        database = {"dev": {"name": f"{slug}_dev", "user": f"{slug}_dev"},
+                    "prod": {"name": f"{slug}_prod", "user": f"{slug}_prod"}}
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if imported:
+            # zc-app/2：形状由清单给，schema/name/slug/ports/database 由平台覆盖，
+            # 不让客户端塞一个自己的 schema 进来冒充存量应用。
+            meta = {**manifest, "schema": SCHEMA_V2, "name": name_stripped, "slug": slug,
+                    "stack": IMPORTED_STACK, "ports": ports, "database": database,
+                    "createdAt": now_iso, "platformMin": "2.0"}
+        else:
+            meta = {"schema": SCHEMA_V1, "name": name_stripped, "slug": slug, "scale": scale,
+                    "stack": stack, "ports": ports, "database": database,
+                    "health": {"frontend": "/", "backend": HEALTH_BY_STACK[stack]},
+                    "createdAt": now_iso, "platformMin": "1.1"}
         (root_path / "app.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
         cred = await provision.provision_env(session_factory, slug, "dev")

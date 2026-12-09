@@ -19,6 +19,10 @@ SCHEMA_V1 = "zc-app/1"
 SCHEMA_V2 = "zc-app/2"
 IMPORTED_STACK = "imported"
 
+# 挂卷跑法认得的运行时名。镜像与依赖卷路径住在 compose_imported.RUNTIMES（渲染细节），
+# 两张表必须同键——由 tests/test_compose_imported.py 的钉子对齐，别各写一份。
+RUNTIME_NAMES = ("node", "python", "jvm")
+
 _SERVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -32,6 +36,8 @@ class Service:
     image: str | None = None
     command: str | None = None
     container_port: int | None = None
+    dev_port: int | None = None         # 挂卷跑法下开发服务器监听的容器内端口（缺省同 container_port）
+    runtime: str | None = None          # node | python | jvm | None：挂卷跑法靠它选基座镜像与依赖卷
     health: tuple[str, ...] | None = None   # None = 未声明（缺省 /）；() = 声明了但为空（校验报错）
     env: dict[str, str] = field(default_factory=dict)
     dev_mode: str = "build"            # mount（挂卷跑开发命令）| build（构建镜像跑）
@@ -111,6 +117,8 @@ def manifest_from_v2(meta: dict) -> Manifest:
                 image=s.get("image") or None, command=s.get("command") or None,
                 container_port=s.get("container_port")
                 if isinstance(s.get("container_port"), int) else None,
+                dev_port=s.get("dev_port") if isinstance(s.get("dev_port"), int) else None,
+                runtime=s.get("runtime") or None,
                 health=_health_of(s.get("health")), env=_env_of(s.get("env")),
                 dev_mode=str(s.get("dev_mode") or "build"))
         for s in (meta.get("services") or []) if isinstance(s, dict))
@@ -149,14 +157,20 @@ def _context_escapes(context: str) -> bool:
     return p.is_absolute() or any(part == ".." for part in p.parts)
 
 
-def validate(m: Manifest) -> list[str]:
-    """清单问题清单（空 = 可用）。纯函数：不读盘、不连库、不起容器。"""
+def validate(m: Manifest, *, require_ports: bool = True) -> list[str]:
+    """清单问题清单（空 = 可用）。纯函数：不读盘、不连库、不起容器。
+
+    `require_ports=False` 给**创建之前**用：`ports` 是平台在创建流程里分配后才写进清单的封套字段，
+    在那之前判它等于要求一个此刻不可能存在的值。用户 authored 的部分（服务、入口、上下文、
+    健康路径、变量）两种模式都判。
+    """
     problems: list[str] = []
     if m.schema not in (SCHEMA_V1, SCHEMA_V2):
         problems.append(f"未知的应用清单 schema：{m.schema!r}")
     if not SLUG_RE.fullmatch(m.slug or ""):
         problems.append(f"slug 非法（需 ^[a-z][a-z0-9]{{1,39}}$）：{m.slug!r}")
-    if not isinstance(m.ports.get("prod"), int) or not isinstance(m.ports.get("dev"), int):
+    if require_ports and (not isinstance(m.ports.get("prod"), int)
+                          or not isinstance(m.ports.get("dev"), int)):
         problems.append(f"端口对不完整（需 prod 与 dev 两个整数）：{m.ports!r}")
     exposed = [s.name for s in m.services if s.expose]
     if len(exposed) != 1:
@@ -166,6 +180,15 @@ def validate(m: Manifest) -> list[str]:
             problems.append(f"服务名非法（需 ^[a-z][a-z0-9_-]{{0,39}}$）：{s.name!r}")
         if _context_escapes(s.context):
             problems.append(f"服务 {s.name} 的构建上下文越出工作区：{s.context!r}")
+        if (m.stack == IMPORTED_STACK and s.dev_mode == "mount"
+                and s.runtime not in RUNTIME_NAMES):
+            # 只管导入应用：v1 五个栈同样是挂卷跑法，但基座镜像写在 compose 模板里，
+            # 不走 runtime 字段，套这条规则会把五个存量栈全判成非法。
+            # 渲染器对不认识的 runtime 会回落到「构建镜像跑」——那是静默降级：用户以为改代码
+            # 即时生效，实际每次都要重建镜像。宁可在清单校验时就拦住。
+            problems.append(f"服务 {s.name} 选了挂卷预览但没有可用的运行时基座"
+                            f"（runtime 需为 {' / '.join(RUNTIME_NAMES)} 之一），"
+                            f"请改 runtime 或把预览方式改成构建镜像")
         if s.health is not None:
             if not s.health:
                 problems.append(f"服务 {s.name} 声明了健康路径但为空"

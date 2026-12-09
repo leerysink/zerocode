@@ -23,6 +23,10 @@ PYTHON_PORTS = (("fastapi", 8000), ("django", 8000), ("flask", 5000))
 ENTRY_HINTS = ("gateway", "nginx", "web", "front", "ui", "server", "api", "app", "main")
 NAME_MAX = 40
 
+# 语言 → 挂卷预览的运行时基座名（取值必须在 manifest.RUNTIME_NAMES 里，否则清单校验会拦下来）。
+# go 与「只有 Dockerfile」的项目没有平台基座镜像，探测成 build 跑法，不给 runtime。
+_RUNTIME_OF = {"frontend": "node", "node": "node", "python": "python", "jvm": "jvm"}
+
 _EXPOSE_RE = re.compile(r"(?im)^\s*EXPOSE\s+(.+)$")
 _PORT_FLAG_RE = re.compile(r"--(?:port|p)[= ]+(\d+)")
 _MODULE_RE = re.compile(r"<module>\s*([^<\s]+)\s*</module>")
@@ -206,7 +210,8 @@ def _service(d: Path, root: Path, taken: set[str]) -> dict | None:
     if profile["dev_mode"] == "mount" and not profile["command"]:
         needs.append("dev_mode")
     return {"name": name, "context": "." if d == root else d.relative_to(root).as_posix(),
-            "expose": False, "build": "dockerfile", "container_port": profile["port"],
+            "expose": False, "build": "dockerfile", "runtime": _RUNTIME_OF.get(profile["role"]),
+            "container_port": profile["port"],
             "dev_port": profile["dev_port"], "dev_mode": profile["dev_mode"],
             "command": profile["command"], "health": profile["health"], "env": {},
             "needs_confirm": needs}

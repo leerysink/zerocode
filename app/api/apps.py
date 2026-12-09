@@ -24,6 +24,7 @@ from app.deploy import tasks as deploy_tasks
 from app.deploy.errors import DeployError
 from app.deploy.provision import read_cred
 from app.deploy.slugs import suggest_slug, validate_slug
+from app.importer import create as importer_create
 from app.importer import probe as import_probe
 from app.services import app_service
 from app.source import ingest as source_ingest
@@ -48,6 +49,17 @@ class AppIn(BaseModel):
 
 class SlugIn(BaseModel):
     slug: str
+
+
+class ImportIn(BaseModel):
+    """导入创建的请求体：services/infra 是**用户确认后的清单**，不是探测原样回传——
+    向导里改过的值以此为准，探针只负责给出暂存树与草稿。"""
+    probe_id: str
+    name: str
+    slug: str
+    db_mode: str | None = None
+    services: list[dict] = []
+    infra: list[dict] = []
 
 
 class AppRenameIn(BaseModel):
@@ -165,6 +177,23 @@ async def import_probe_package(request: Request, file: UploadFile = File(...)):
     """
     try:
         return import_probe.probe(file.file, filename=file.filename or "")
+    except DeployError as e:
+        raise _http(e)
+
+
+@router.post("/import", status_code=201)
+async def create_imported_app(request: Request, body: ImportIn):
+    """导入两步入口的第二步：确认清单 → 铺工程、建分库、写 zc-app/2 清单与 deploy/。
+
+    与 `POST /api/apps` 同一条创建链（端口分配、平台记录、原子回滚都在里面），差别只在
+    `manifest` 载荷；同步返回 201，与商店安装那种「先落行再后台跑」不是一回事——
+    导入本身不含构建，等得起，而早一步失败就少一处需要回滚的副作用。
+    """
+    try:
+        return await importer_create.create_from_probe(
+            request.app.state.session_factory, probe_id=body.probe_id, name=body.name,
+            slug=body.slug, db_mode=body.db_mode, services=body.services, infra=body.infra,
+            owner_user_id=request.state.actor["id"])
     except DeployError as e:
         raise _http(e)
 

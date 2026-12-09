@@ -1,0 +1,221 @@
+# tests/test_compose_imported.py
+"""导入应用的 compose 渲染（票 003 / ADR-0078）。
+
+与 v1 的分界只有一条：v1 按**栈键**选一份写死的模板，导入应用按**清单**逐个服务生成。
+所以这里钉的是「清单里说什么就渲染出什么」，以及两条不变式——
+只有入口服务对外发布端口、平台托管档才有迁移闸门。
+"""
+import yaml
+
+from app.deploy import compose
+from app.deploy import compose_imported
+from app.deploy.errors import DeployError
+from app.deploy.manifest import IMPORTED_STACK, SCHEMA_V2, manifest_from_v2
+
+import pytest
+
+CREDS = {"dev": {"db": "order_dev", "user": "order_dev", "password": "pwdev"},
+         "prod": {"db": "order_prod", "user": "order_prod", "password": "pwprod"}}
+
+DRAFT = {
+    "schema": SCHEMA_V2, "name": "订单中心", "slug": "order", "stack": IMPORTED_STACK,
+    "ports": {"prod": 8210, "dev": 8211}, "db_mode": None,
+    "services": [
+        {"name": "frontend", "context": "frontend", "expose": True, "runtime": "node",
+         "container_port": 80, "dev_port": 5173, "dev_mode": "mount",
+         "command": "npm install && npm run dev", "health": ["/"], "env": {}},
+        {"name": "backend", "context": "backend", "expose": False, "runtime": "python",
+         "container_port": 8000, "dev_port": 8000, "dev_mode": "mount",
+         "command": "uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+         "health": ["/api/health"],
+         "env": {"DATABASE_URL": "${ZC_DB_URL}", "APP_NAME": "订单中心"}},
+    ],
+    "infra": [{"name": "appredis", "image": "redis:7-alpine",
+               "command": 'redis-server --requirepass "${REDIS_PASSWORD}"',
+               "env": {"REDIS_PASSWORD": "dev-only-redis-pw"}, "volumes": []}],
+}
+
+
+def manifest(**over):
+    return manifest_from_v2({**DRAFT, **over})
+
+
+@pytest.fixture(autouse=True)
+def _neutralize_host_mirror_env(monkeypatch):
+    """每个用例起手清掉宿主上的镜像源变量。
+
+    test_compose_render.py 里那条同名夹具的理由在这里同样成立：打包机上 setx 过一次镜像源，
+    v1 的 golden 逐字节比对就会莫名变红（换台机器又绿）。本文件有跨 v1 的回归钉子，必须同源处理。
+    """
+    for name in ("ZEROCODE_PYPI_MIRROR", "ZEROCODE_NPM_REGISTRY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_runtime_table_matches_the_declared_vocabulary():
+    """两张表必须同键：清单校验认得的名字，渲染器得真有对应的基座镜像与依赖卷。"""
+    from app.deploy.manifest import RUNTIME_NAMES
+    assert set(compose_imported.RUNTIMES) == set(RUNTIME_NAMES)
+
+
+def test_undefined_compose_variable_fails_loudly():
+    """compose 对未定义变量是**静默展开成空串**，不是报错：Redis 口令变空不会红，
+    只会让应用连不上一个没有口令的 Redis。渲染期就得拦下来。"""
+    m = manifest(infra=[{"name": "appredis", "image": "redis:7-alpine",
+                         "command": 'redis-server --requirepass "${REDIS_PASSWORD}"'}])
+    with pytest.raises(DeployError) as ei:
+        compose.render_dev_compose(m)
+    assert "REDIS_PASSWORD" in str(ei.value)
+
+
+def test_reserved_env_key_is_rejected():
+    """清单不许占用平台键名：DEV_DB 在 .env 里已经指平台分库，被覆盖就是连错库。"""
+    m = manifest(services=[{"name": "backend", "context": "backend", "expose": True,
+                            "env": {"DEV_DB": "别的库"}}])
+    with pytest.raises(DeployError) as ei:
+        compose.render_dev_compose(m)
+    assert "保留键" in str(ei.value)
+
+
+def dev(**over):
+    return yaml.safe_load(compose.render_dev_compose(manifest(**over)))
+
+
+def prod(**over):
+    return yaml.safe_load(compose.render_prod_compose(manifest(**over)))
+
+
+def test_dev_only_the_entry_service_publishes_a_port():
+    doc = dev()
+    publishing = [n for n, s in doc["services"].items() if s.get("ports")]
+    assert publishing == ["frontend"]
+    assert doc["services"]["frontend"]["ports"] == ["8211:5173"]
+
+
+def test_prod_maps_the_prod_port_to_the_container_port():
+    doc = prod()
+    publishing = [n for n, s in doc["services"].items() if s.get("ports")]
+    assert publishing == ["frontend"]
+    assert doc["services"]["frontend"]["ports"] == ["8210:80"]
+
+
+def test_mount_services_mount_source_and_cache_the_dependencies():
+    """挂卷跑法的两件事：源码挂进去（改代码即时生效）、依赖卷留着（否则每次重下）。"""
+    doc = dev()
+    be = doc["services"]["backend"]
+    assert "../backend:/src" in be["volumes"]
+    assert any(":/root/.cache/pip" in v for v in be["volumes"]), be["volumes"]
+    fe = doc["services"]["frontend"]
+    assert any(":/src/node_modules" in v for v in fe["volumes"]), fe["volumes"]
+    assert doc["name"] == "zc-order-dev"
+
+
+def test_build_services_have_no_source_volume():
+    """构建跑法就是「跑镜像」：挂源码进去等于把 dev 与 prod 的产物混成一件。"""
+    m = manifest(services=[{**DRAFT["services"][0], "dev_mode": "build"}])
+    doc = yaml.safe_load(compose.render_dev_compose(m))
+    assert not any(str(v).startswith("../") for v in doc["services"]["frontend"].get("volumes", []))
+
+
+def test_prod_is_always_image_based_and_tags_every_service():
+    doc = prod()
+    for name in ("frontend", "backend"):
+        svc = doc["services"][name]
+        assert svc["image"] == f"zc-order-{name}:prod-${{PROD_VERSION}}"
+        assert svc["build"] == f"../{name}"
+        assert svc["restart"] == "unless-stopped"
+        assert not any(str(v).startswith("../") for v in svc.get("volumes", []))
+
+
+def test_migrate_gate_only_for_platform_managed_db():
+    """平台托管档才有双轨：迁移闸门是它的一部分，外部实例上没有可跑的迁移。"""
+    assert "migrate" in dev()["services"]
+    assert "migrate" in prod()["services"]
+    ext = manifest(db_mode="external")
+    assert "migrate" not in yaml.safe_load(compose.render_dev_compose(ext))["services"]
+    assert "migrate" not in yaml.safe_load(compose.render_prod_compose(ext))["services"]
+
+
+def test_db_using_services_reach_the_platform_db_and_others_do_not():
+    doc = dev()
+    assert "zcnet" in doc["services"]["backend"]["networks"]
+    assert "zcnet" not in doc["services"]["frontend"]["networks"]
+    assert "zcnet" not in doc["services"]["appredis"]["networks"]
+
+
+def test_db_services_wait_for_migration_before_starting():
+    doc = dev()
+    assert doc["services"]["backend"]["depends_on"]["migrate"]["condition"] == \
+        "service_completed_successfully"
+    assert "depends_on" not in doc["services"]["appredis"]
+
+
+def test_infra_containers_are_rendered_and_get_no_host_port():
+    doc = dev()
+    assert doc["services"]["appredis"]["image"] == "redis:7-alpine"
+    assert "ports" not in doc["services"]["appredis"]
+    assert "ports" not in prod()["services"]["appredis"]
+    assert prod()["services"]["appredis"]["restart"] == "unless-stopped"
+
+
+def test_platform_placeholders_resolve_per_environment():
+    dev_env = dev()["services"]["backend"]["environment"]
+    prod_env = prod()["services"]["backend"]["environment"]
+    assert dev_env["DATABASE_URL"].startswith("postgresql://${DEV_USER}:${DEV_PASSWORD}@")
+    assert prod_env["DATABASE_URL"].startswith("postgresql://${PROD_USER}:${PROD_PASSWORD}@")
+    assert "${ZC_DB_URL}" not in dev_env["DATABASE_URL"]
+
+
+def test_unknown_platform_placeholder_fails_loudly():
+    """未知占位符必须响：原样透传会让 compose 在起栈时报一句看不懂的英文变量未定义。"""
+    bad = {"name": "backend", "context": "backend", "expose": True,
+           "env": {"X": "${ZC_NOT_A_THING}"}}
+    with pytest.raises(DeployError) as ei:
+        compose.render_dev_compose(manifest(services=[bad]))
+    assert "ZC_NOT_A_THING" in str(ei.value)
+
+
+def test_literal_env_values_go_to_dotenv_not_into_compose(tmp_path):
+    """清单里的字面量值不进 compose：compose 会随工作区被看到，.env 是凭据的既有落点。"""
+    compose.ensure_deploy_files(tmp_path, manifest(), CREDS)
+    y = (tmp_path / "deploy" / "dev-compose.yml").read_text(encoding="utf-8")
+    env = (tmp_path / "deploy" / ".env").read_text(encoding="utf-8")
+    assert "订单中心" not in y
+    assert "订单中心" in env
+    assert "${ZC_SVC_BACKEND_APP_NAME}" in y
+
+
+def test_ensure_deploy_files_writes_both_compose_files_and_the_cred_keys(tmp_path):
+    compose.ensure_deploy_files(tmp_path, manifest(), CREDS, version="b20261209010000")
+    d = tmp_path / "deploy"
+    assert (d / "dev-compose.yml").is_file() and (d / "prod-compose.yml").is_file()
+    env = (d / ".env").read_text(encoding="utf-8")
+    for key in ("DEV_DB=order_dev", "PROD_DB=order_prod", "DEV_PORT=8211", "PROD_PORT=8210",
+                "PROD_VERSION=b20261209010000"):
+        assert key in env, key
+
+
+def test_two_env_namespaces_do_not_collide(tmp_path):
+    """两个服务各自定义同名变量时必须互不覆盖——同一个 .env 里塞不下两个 APP_NAME。"""
+    m = manifest(services=[
+        {"name": "api", "context": "api", "expose": True, "env": {"APP_NAME": "甲"}},
+        {"name": "worker", "context": "worker", "env": {"APP_NAME": "乙"}},
+    ])
+    compose.ensure_deploy_files(tmp_path, m, CREDS)
+    env = (tmp_path / "deploy" / ".env").read_text(encoding="utf-8")
+    assert "ZC_SVC_API_APP_NAME=甲" in env
+    assert "ZC_SVC_WORKER_APP_NAME=乙" in env
+
+
+def test_v1_stacks_are_untouched_by_the_imported_branch(tmp_path):
+    """反向钉子：加了 imported 分支之后，v1 的渲染产物仍逐字节等于 golden。"""
+    from pathlib import Path
+    golden = Path(__file__).parent / "golden"
+    meta = {"schema": "zc-app/1", "name": "来料登记", "slug": "lailiao", "scale": "small",
+            "stack": "vue3-fastapi", "ports": {"prod": 8210, "dev": 8211},
+            "database": {"dev": {"name": "lailiao_dev", "user": "lailiao_dev"},
+                         "prod": {"name": "lailiao_prod", "user": "lailiao_prod"}},
+            "health": {"frontend": "/", "backend": "/api/health"}}
+    assert compose.render_dev_compose(meta) == \
+        (golden / "dev-compose.fastapi.yml").read_text(encoding="utf-8")
+    assert compose.render_prod_compose(meta) == \
+        (golden / "prod-compose.fastapi.yml").read_text(encoding="utf-8")

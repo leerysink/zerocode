@@ -982,18 +982,3 @@ def test_manifest_entry_point_renders_byte_identical_to_dict(meta):
     m = manifest_from_stack(meta)
     assert compose.render_dev_compose(m) == compose.render_dev_compose(meta)
     assert compose.render_prod_compose(m) == compose.render_prod_compose(meta)
-
-
-def test_render_rejects_imported_manifest_until_delivered():
-    """导入应用的渲染在后续票交付；此票只允许它显式失败，不许悄悄按某个存量栈渲染。
-
-    悄悄渲染的代价不是报错而是「用户以为导入成功、跑的却是别人的模板」——比 500 贵得多。
-    """
-    from app.deploy.manifest import IMPORTED_STACK, manifest_from_stack
-    m = manifest_from_stack({**META, "stack": IMPORTED_STACK})
-    with pytest.raises(DeployError) as ei:
-        compose.render_dev_compose(m)
-    assert IMPORTED_STACK in str(ei.value)
-    with pytest.raises(DeployError) as ei2:
-        compose.render_prod_compose(m)
-    assert IMPORTED_STACK in str(ei2.value)
