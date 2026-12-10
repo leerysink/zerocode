@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cardStackTag, confirmCount, createPayload, draftRows, formatBytes, isImported,
-  skippedGroups, validateDraft,
+  cardStackTag, confirmCount, connectionPayload, connectionProblems, createPayload, draftRows,
+  emptyConn, formatBytes, isImported, preflightLines, sameTarget, skippedGroups, targetKey,
+  validateDraft,
 } from './importForm.js'
 
 describe('cardStackTag', () => {
@@ -179,5 +180,139 @@ describe('formatBytes', () => {
 
   it('非数字不炸成 NaN B', () => {
     expect(formatBytes(undefined)).toBe('0 B')
+  })
+})
+
+// ---------- 外部直连的连接表单（票 010-E / ADR-0084）----------
+
+function conn(over = {}) {
+  return { ...emptyConn(), host: '10.0.0.5', port: '5432', database: 'orders_dev',
+    user: 'ro', ...over }
+}
+
+describe('targetKey / sameTarget', () => {
+  it('三元组一致才算同库，且大小写与尾点不算差异', () => {
+    expect(targetKey(conn({ host: 'DB.Internal.' })))
+      .toBe(targetKey(conn({ host: 'db.internal' })))
+    expect(sameTarget(conn({ database: 'a' }), conn({ database: 'a' }))).toBe(true)
+  })
+
+  it('同库名但不同实例是合法场景，不许误拒（后端 ADR-0084 决策 3 同口径）', () => {
+    expect(sameTarget(conn({ host: 'h1' }), conn({ host: 'h2' }))).toBe(false)
+  })
+
+  it('端口缺省按引擎补默认值，MySQL 与 PG 默认端口不同', () => {
+    expect(targetKey(conn({ port: '', engine: 'postgres', database: 'a' })))
+      .toBe(targetKey(conn({ port: 5432, database: 'a' })))
+    expect(sameTarget(
+      conn({ port: '', engine: 'mysql' }), conn({ port: 3306, engine: 'mysql' }))).toBe(true)
+    expect(sameTarget(
+      conn({ port: '', engine: 'postgres' }), conn({ port: 3306, engine: 'mysql' }))).toBe(false)
+  })
+
+  it('地址没填时不判同库（必填项另有报错，不该叠一条误导）', () => {
+    expect(sameTarget(conn({ host: '' }), conn({ host: '' }))).toBe(false)
+  })
+})
+
+describe('connectionProblems', () => {
+  it('齐备且不同库时无问题', () => {
+    expect(connectionProblems(
+      { dev: conn(), prod: conn({ database: 'orders_prod' }) },
+      { dev: 'p1', prod: 'p2' })).toEqual([])
+  })
+
+  it('缺字段与缺口令都报，且报的是看得懂的说法', () => {
+    const bad = connectionProblems(
+      { dev: conn({ database: '' }), prod: conn({ database: 'p', host: 'h2' }) },
+      { dev: 'p1', prod: '' })
+    expect(bad.join('；')).toContain('库名')
+    expect(bad.join('；')).toContain('口令')
+  })
+
+  it('同库立刻报——这是全流程唯一能造成不可逆损失的一条，不等后端', () => {
+    const bad = connectionProblems(
+      { dev: conn(), prod: conn() }, { dev: 'p1', prod: 'p2' })
+    expect(bad.join('；')).toContain('同一个库')
+  })
+
+  it('端口非数字要拦住（否则提交后被后端 400 打回，用户看不到是哪个框）', () => {
+    const bad = connectionProblems(
+      { dev: conn({ port: 'abc' }), prod: conn({ port: '5433', database: 'p', host: 'h2' }) },
+      { dev: 'p1', prod: 'p2' })
+    expect(bad.join('；')).toContain('端口')
+  })
+})
+
+describe('connectionPayload', () => {
+  it('载荷里没有口令，口令单独走 db_passwords', () => {
+    const got = connectionPayload({ dev: conn(), prod: conn({ database: 'p' }) },
+      { dev: 's3cr3t', prod: 'p2' })
+    expect(JSON.stringify(got.dbs)).not.toContain('s3cr3t')
+    expect(got.db_passwords.dev).toBe('s3cr3t')
+  })
+
+  it('空串字段被丢掉，白名单外的键不会带过去', () => {
+    const got = connectionPayload({
+      dev: { ...conn(), container_port: '', password: 'nope', note: 'x' },
+      prod: conn({ database: 'p', host: 'h2' }),
+    }, { dev: 'a', prod: 'b' })
+    expect('container_port' in got.dbs.dev).toBe(false)
+    expect('password' in got.dbs.dev).toBe(false)
+    expect('note' in got.dbs.dev).toBe(false)
+    expect(got.dbs.dev.engine).toBe('postgres')
+  })
+})
+
+describe('createPayload 的库模式载荷', () => {
+  it('平台托管档不带 dbs/db_passwords（后端按缺省走平台库）', () => {
+    const got = createPayload({ probeId: 't', name: 'n', slug: 's', draft: {} })
+    expect(got).not.toHaveProperty('dbs')
+    expect(got).not.toHaveProperty('db_passwords')
+  })
+
+  it('外部直连带上两个库的描述，且载荷里搜不到口令', () => {
+    const got = createPayload({
+      probeId: 't', name: 'n', slug: 's', draft: {}, dbMode: 'external',
+      conns: { dev: conn(), prod: conn({ database: 'p', host: 'h2' }) },
+      passwords: { dev: 'pw1', prod: 'pw2' },
+    })
+    expect(got.db_mode).toBe('external')
+    expect(got.dbs.dev.database).toBe('orders_dev')
+    // 口令只在 db_passwords 这一个键里；dbs 会原样进 app.json（工作区里 AI 读得到）
+    expect(JSON.stringify(got.dbs)).not.toContain('pw1')
+    expect(JSON.stringify(got.dbs)).not.toContain('pw2')
+    expect(got.db_passwords.dev).toBe('pw1')
+  })
+})
+
+describe('preflightLines', () => {
+  const report = {
+    ok: false,
+    message: 'dev 侧的库预检没通过（来源没放开，应用容器这一侧）',
+    fix: '在 pg_hba.conf 里放开容器出口地址；平台不会代你执行',
+    host: { dev: { ok: true, layer: 'handshake' }, prod: { ok: true, layer: 'handshake' } },
+    container: { dev: { ok: false, layer: 'handshake', reason: 'source', detail: 'no pg_hba entry' },
+                 prod: { ok: true, layer: 'handshake' } },
+  }
+
+  it('摘要、修法与四条分侧结果都要在（少一侧就等于把宿主结论冒充容器结论）', () => {
+    const rows = preflightLines(report)
+    expect(rows[0].kind).toBe('summary')
+    expect(rows.some((r) => r.kind === 'fix')).toBe(true)
+    const probes = rows.filter((r) => r.kind === 'probe')
+    expect(probes.length).toBe(4)
+    expect(probes.map((p) => `${p.env}/${p.label}/${p.ok}`)).toEqual(
+      ['dev/平台进程/true', 'prod/平台进程/true', 'dev/应用容器/false', 'prod/应用容器/true'])
+  })
+
+  it('失败的行要带原因与原文，不然用户只知道「不行」', () => {
+    const bad = preflightLines(report).find((r) => r.kind === 'probe' && !r.ok)
+    expect(bad.text).toContain('source')
+    expect(bad.text).toContain('no pg_hba entry')
+  })
+
+  it('没有报告时返回空数组（未预检不许渲染出一屏假绿）', () => {
+    expect(preflightLines(null)).toEqual([])
   })
 })

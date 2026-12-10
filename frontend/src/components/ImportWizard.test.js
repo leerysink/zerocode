@@ -7,7 +7,7 @@ import { h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
-  api: { probeImport: vi.fn() },
+  api: { probeImport: vi.fn(), probeImportConnections: vi.fn() },
   antd: { message: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
 }))
 vi.mock('../api', () => mocks.api)
@@ -206,5 +206,116 @@ describe('第二步：草稿确认', () => {
     expect(w.emitted('update:open').at(-1)).toEqual([false])
     expect(w.vm.draft).toBeNull()
     expect(w.vm.step).toBe(0)
+  })
+})
+
+
+describe('外部直连：连接表单与两侧预检（票 010-E）', () => {
+  async function externalReady() {
+    mocks.api.probeImport.mockResolvedValue({ data: DRAFT })
+    const w = mountWizard()
+    await w.vm.upload({ name: 'x.zip' })
+    await flushPromises()
+    w.vm.form.name = '订单中心'
+    w.vm.form.slug = 'order'
+    w.vm.form.dbMode = 'external'
+    await flushPromises()
+    return w
+  }
+
+  function fill(w, devDb, prodDb) {
+    w.vm.conns.dev = { ...w.vm.conns.dev, host: '10.0.0.5', port: '5432',
+      database: devDb, user: 'ro', engine: 'postgres', container_host: 'host.docker.internal' }
+    w.vm.conns.prod = { ...w.vm.conns.prod, host: '10.0.0.5', port: '5432',
+      database: prodDb, user: 'rw', engine: 'postgres', container_host: 'host.docker.internal' }
+    w.vm.passwords.dev = 'pw-dev'
+    w.vm.passwords.prod = 'pw-prod'
+  }
+
+  it('选了平台托管就没有连接表单，载荷里也不带 dbs', async () => {
+    const w = await externalReady()
+    expect(w.find('.zc-import-conns').exists()).toBe(true)
+    w.vm.form.dbMode = ''
+    await flushPromises()
+    expect(w.find('.zc-import-conns').exists()).toBe(false)
+    const btn = w.findAll('.stub-btn').at(-1)
+    await btn.trigger('click')
+    const [payload] = w.emitted('confirmed')[0]
+    expect(payload).not.toHaveProperty('dbs')
+    expect(payload).not.toHaveProperty('db_passwords')
+  })
+
+  it('dev 与 prod 填成同一个库时按钮按住，并当场说出原因', async () => {
+    const w = await externalReady()
+    fill(w, 'orders', 'orders')
+    await flushPromises()
+    expect(w.vm.connProblems.join('；')).toContain('同一个库')
+    const btn = w.findAll('.stub-btn').at(-1)
+    expect(btn.attributes('disabled')).toBeDefined()
+    await btn.trigger('click')
+    expect(w.emitted('confirmed')).toBeUndefined()
+    expect(w.find('.zc-import-conn-bad').text()).toContain('同一个库')
+  })
+
+  it('填对之后提交：dbs 进载荷、口令只走 db_passwords', async () => {
+    const w = await externalReady()
+    fill(w, 'orders_dev', 'orders_prod')
+    await flushPromises()
+    const btn = w.findAll('.stub-btn').at(-1)
+    expect(btn.attributes('disabled')).toBeUndefined()
+    await btn.trigger('click')
+    const [payload] = w.emitted('confirmed')[0]
+    expect(payload.db_mode).toBe('external')
+    expect(payload.dbs.dev.database).toBe('orders_dev')
+    expect(payload.dbs.prod.container_host).toBe('host.docker.internal')
+    expect(JSON.stringify(payload.dbs)).not.toContain('pw-dev')   // app.json 里不能有口令
+    expect(payload.db_passwords).toEqual({ dev: 'pw-dev', prod: 'pw-prod' })
+  })
+
+  it('预检分侧渲染：容器那一侧失败要看得见，不能被宿主的全绿盖掉', async () => {
+    const w = await externalReady()
+    fill(w, 'orders_dev', 'orders_prod')
+    await flushPromises()
+    mocks.api.probeImportConnections.mockResolvedValue({ data: {
+      ok: false, message: 'dev 侧的库预检没通过（来源没放开，应用容器这一侧）',
+      fix: '在 pg_hba.conf 放开容器出口地址；平台不会代你执行',
+      host: { dev: { ok: true, layer: 'handshake' }, prod: { ok: true, layer: 'handshake' } },
+      container: { dev: { ok: false, reason: 'source', layer: 'handshake', detail: 'no pg_hba' },
+                   prod: { ok: true, layer: 'handshake' } },
+    } })
+    await w.vm.checkConnections()
+    await flushPromises()
+    const txt = w.find('.zc-import-preflight').text()
+    expect(txt).toContain('来源没放开')
+    expect(txt).toContain('应用容器')
+    expect(txt).toContain('pg_hba')
+    expect(w.findAll('.zc-import-preflight li').length).toBe(6)   // 摘要 + 修法 + 四侧
+    // 预检不通过不拦提交：用户可能明知内网限制（拦下来等于逼他改拓扑）
+    expect(w.findAll('.stub-btn').at(-1).attributes('disabled')).toBeUndefined()
+  })
+
+  it('预检请求本身失败时不留下半截报告', async () => {
+    const w = await externalReady()
+    fill(w, 'orders_dev', 'orders_prod')
+    await flushPromises()
+    mocks.api.probeImportConnections.mockRejectedValue({ response: { data: { detail: '缺 prod' } } })
+    await w.vm.checkConnections()
+    await flushPromises()
+    expect(w.vm.report).toBeNull()
+    expect(mocks.antd.message.error).toHaveBeenCalledWith('缺 prod')
+  })
+
+  it('关窗复位把连接表单与报告一起清掉（下次打开不许带着上一个应用的口令）', async () => {
+    const w = await externalReady()
+    fill(w, 'orders_dev', 'orders_prod')
+    await flushPromises()
+    mocks.api.probeImportConnections.mockResolvedValue({ data: { ok: true, message: '都通' } })
+    await w.vm.checkConnections()
+    await flushPromises()
+    w.vm.close()
+    expect(w.vm.passwords.dev).toBe('')
+    expect(w.vm.conns.dev.host).toBe('')
+    expect(w.vm.report).toBeNull()
+    expect(w.vm.form.dbMode).toBe('')
   })
 })
