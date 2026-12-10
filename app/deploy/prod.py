@@ -519,12 +519,22 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
         yield {"kind": "note", "code": "parity_skip",
                "message": "· 该栈不铺数据轨，跳过结构等价校验"}
     elif external_db:
-        # 外部直连：dev 是客户自己的库，「dev 结构 == fold(sqlchange 文件)」这个命题在这里
-        # 根本不成立——scratch 是在平台实例上 fold 出来的，比的是两个不同实例。
-        # 把它当漂移拦下，等于用一个我们没资格判的红灯挡住发布（ADR-0083 后果：这条不变式
-        # 从「我们保证」变成「我们观察并报告」；告警式的漂移呈现归票 010-D）。
-        yield {"kind": "note", "code": "parity_external",
-               "message": "· 外部直连：dev 是你自己的库，平台不判它的结构等价（漂移情况由你方掌握）"}
+        # 外部直连：「dev 结构 == fold(sqlchange 文件)」这个命题在这里不成立——scratch 是在平台
+        # 实例上 fold 出来的，比的是两个不同实例。改成观察一件真有事：**dev 与 prod 两个客户库
+        # 之间的结构差异**（本次要执行的迁移可能在 prod 上失败）。
+        # 按 ADR-0083 决策 6 只出 ⚠ 播报，永不进 block 集合——漂移是客户方的既有属性，
+        # 拦下来是一个用户无法通过我们修好的红灯。
+        drift = await external_drift(sf, app, root)
+        if drift is None:
+            yield {"kind": "note", "code": "parity_external",
+                   "message": "· 外部直连：结构由你方掌握，平台不做等价校验（两侧结构未能取到，无从比对）"}
+        else:
+            msg = drift_note_message(drift)
+            if msg:
+                yield {"kind": "note", "code": "schema_drift", "message": msg}
+            else:
+                yield {"kind": "note", "code": "parity_external",
+                       "message": "· 外部直连：dev 与 prod 结构一致（等价校验不适用，两侧均为你方库）"}
     else:
         vp = await verify_dev_matches_files(sf, root, slug)
         block = parity_block_message(vp)
@@ -554,12 +564,12 @@ async def preflight_checks(sf, root: Path, app: dict, prev_version: str | None, 
                 yield {"kind": "note", "code": "destructive_ok",
                        "message": "✓ 结构破坏性校验通过（相对上一版无删/改名/收窄）"}
         elif external_db:
-            # 取不到本版结构时**不能一声不响**：外部实例的取结构还写死了平台容器
-            # （`schemacheck.dump_schema` 走 docker exec），泛化到外部库是票 010-D 的活。
-            # 在那之前这道闸门对直连应用没有依据——静默会让界面看起来像「校验通过」。
+            # 取不到本版结构时**不能一声不响**：静默会让界面看起来像「校验通过」。
+            # 走到这里通常是首次发布（没有上一版归档）或非 PG 引擎（没有 pg_dump 可取，
+            # 驱动随票 011）——两种情况这道闸门都没有依据，得把「没依据」和「通过」分开说。
             yield {"kind": "note", "code": "destructive_na",
-                   "message": "· 外部直连：本版无从比对结构差异（取结构泛化到外部实例在票 010-D），"
-                              "删表/删列这类变更平台拦不住，请自行确认"}
+                   "message": "· 本次没有可比的结构基线（首次发布，或该引擎的取结构尚未交付），"
+                              "破坏性闸门无从判断"}
 
 
 async def prod_cred_source(sf, app: dict, root: Path, slug: str) -> tuple[dict, bool]:
@@ -576,6 +586,47 @@ async def prod_cred_source(sf, app: dict, root: Path, slug: str) -> tuple[dict, 
                               "请在导入清单的连接表单里补上生产库后再发布", status=409)
         return cred, True
     return await provision_env(sf, slug, "prod"), False
+
+
+def drift_note_message(diff: dict | None) -> str | None:
+    """外部直连的结构漂移 → 一条 ⚠ 播报。ADR-0083 决策 6：**只告警，不阻断**。
+
+    为什么不能拦：dev 是客户自己的库，它与 prod 不一致是他们的既有属性，不是我们造成的。
+    拦住发布会给出一个用户**无法通过我们修好**的红灯——他能做的只有去改自己的库，
+    而平台本来也没有那个权限。但完全不报也不对：本次要执行的 D 文件可能在 prod 上失败
+    （dev 有的列 prod 没有），所以差异要摊开给人看。
+    """
+    if not diff:
+        return None
+    dev_list = list(diff.get("only_in_dev") or [])
+    prod_list = list(diff.get("only_in_prod") or [])
+    only_dev, only_prod = dev_list[:8], prod_list[:8]
+    if not only_dev and not only_prod:
+        return None
+    more = "…" if len(dev_list) > 8 or len(prod_list) > 8 else ""
+    return ("⚠ 外部直连：dev 与 prod 的结构不一致（这是你方库的既有差异，平台不因此拦住发布，"
+            f"但本次迁移可能在 prod 上失败）——仅 dev 有：{only_dev}；仅 prod 有：{only_prod}{more}")
+
+
+def drift_is_blocking(diff) -> bool:
+    """恒为 False，且刻意留成函数：这条判据将来若要改成「可配置阻断」，改动点只有一个。"""
+    return False
+
+
+async def external_drift(sf, app: dict, root: Path) -> dict | None:
+    """比对外部直连应用 dev 与 prod 两个客户库的实际结构。取不到就返回 None（无从观察）。"""
+    from app.deploy.schemacheck import dump_schema, normalize_dump, schema_diff
+    dev = await read_cred(sf, app["slug"], "dev")
+    prod_ = await read_cred(sf, app["slug"], "prod")
+    if not dev or not prod_:
+        return None
+    try:
+        a = normalize_dump(await dump_schema(dev))
+        b = normalize_dump(await dump_schema(prod_))
+    except Exception as e:      # noqa: BLE001  观察性检查：取不到不算发布失败
+        logger.warning("外部直连结构漂移比对失败（跳过该条播报）: %s", e)
+        return None
+    return schema_diff(a, b)
 
 
 async def publish_migrate(sf, app_id: int, app: dict, root: Path, cred: dict, blog) -> dict:

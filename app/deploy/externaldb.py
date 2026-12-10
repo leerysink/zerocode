@@ -204,8 +204,14 @@ def cred_from_raw(conn: dict, password: str, env: str = "") -> dict:
     「host/port 沿用平台同实例」这条旧假设的读取侧，都得看这两个键（见 `cred_engine_url`）。
     """
     conn = conn_from_raw(conn, env)
+    # 两个视角都存：`host` 给平台进程（db_query / 操作台 / 宿主侧预检），
+    # `container_host` 给从容器里发起的动作（迁移容器、`pg_dump` 取结构）。
+    # 只存一个的话，取结构那条就会退回去连平台实例——同一个地址串在两个命名空间含义相反
+    # （ADR-0084 决策 1）。
     return {"db": conn["database"], "user": conn["user"], "password": password or "",
-            "host": conn["host"], "port": conn["port"], "engine": conn["engine"]}
+            "host": conn["host"], "port": conn["port"], "engine": conn["engine"],
+            "container_host": conn["container_host"],
+            "container_port": conn["container_port"] or conn["port"]}
 
 
 def is_external(meta) -> bool:

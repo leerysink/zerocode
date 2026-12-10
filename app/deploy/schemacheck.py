@@ -83,12 +83,31 @@ async def _docker(*args) -> tuple[int, str]:
     return p.returncode, out.decode(errors="replace")
 
 
+DUMP_IMAGE = "zerocode-sqlrunner:2"   # 与迁移容器同一个镜像（同一个 pg_dump 版本，比对才同源）
+
+
 async def dump_schema(cred: dict, container: str = "zerocode-pg16") -> str:
-    """容器内 pg_dump（--no-owner --no-privileges 去角色差异）。连接走容器本地 socket。"""
-    code, out = await _docker(
-        "exec", "-e", f"PGPASSWORD={cred['password']}", container,
-        "pg_dump", "--schema-only", "--no-owner", "--no-privileges",
-        "-U", cred["user"], "-d", cred["db"])
+    """取一个库的结构 dump（--no-owner --no-privileges 去角色差异）。
+
+    两条路是按**凭据形状**分的，不是按调用方传的标志：
+    - 没有 `container_host`（平台自建的五栈与托管档）→ 沿用 `docker exec` 进平台容器、
+      走本地 socket，行为一字不变；
+    - 有 `container_host`（外部直连登记的库）→ 起一次性容器 `pg_dump -h/-p` 打出去。
+      用的是**容器视角**那一栏：本函数永远从容器里发起，同一个地址串在宿主上可能是另一个东西
+      （ADR-0084 决策 1）。
+    """
+    args = ("--schema-only", "--no-owner", "--no-privileges",
+            "-U", cred["user"], "-d", cred["db"])
+    if cred.get("container_host"):
+        code, out = await _docker(
+            "run", "--rm", "--network", "zcnet",
+            "-e", f"PGPASSWORD={cred['password']}",
+            "--entrypoint", "pg_dump", DUMP_IMAGE,
+            "-h", str(cred["container_host"]), "-p", str(cred.get("container_port") or 5432),
+            *args)
+    else:
+        code, out = await _docker(
+            "exec", "-e", f"PGPASSWORD={cred['password']}", container, "pg_dump", *args)
     if code != 0:
         raise RuntimeError(f"pg_dump 失败({cred['db']}):\n{out[-800:]}")
     return out

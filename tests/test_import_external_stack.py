@@ -193,9 +193,11 @@ async def test_start_dev_asks_the_migration_plan_with_the_external_flag(client, 
 async def test_publish_notes_that_the_destructive_gate_has_no_basis_for_external(client,
                                                                                  ext_root,
                                                                                  monkeypatch):
-    """外部应用的破坏性闸门本版**无从比对**（取结构泛化在票 010-D），必须说出来。
+    """闸门没有依据时必须说出来，而不是沉默。
 
-    静默不算诚实：dump 取不到 → 差分为 None → 一条都不产出，界面跟「校验通过」长得一样。
+    静默不算诚实：差分为 None 时原来一条都不产出，界面跟「校验通过」长得一模一样。
+    （取结构泛化到外部实例已在票 010-D 做完，所以走到 `None` 现在是「没有上一版归档」
+    或「该引擎取不到结构」这两类，不再等于「闸门没接」。）
     """
     from sqlalchemy import text
     from app.deploy import prod
@@ -212,7 +214,7 @@ async def test_publish_notes_that_the_destructive_gate_has_no_basis_for_external
         codes = {i["code"] for i in items}
         assert "destructive_na" in codes, items
         note = next(i for i in items if i["code"] == "destructive_na")
-        assert "010-D" in note["message"], note
+        assert "无从判断" in note["message"], note
         assert not [i for i in items if i["kind"] == "block"], items
     finally:
         async with sf() as s:
