@@ -215,7 +215,9 @@ async def app_(test_engine):
     # str(test_engine.url) 会掩码密码（SQLAlchemy 默认 hide_password=True）导致认证失败，
     # 故用 render_as_string(hide_password=False) 取真实连接串
     app = create_app(test_engine.url.render_as_string(hide_password=False))
-    async with LifespanManager(app):
+    # 默认 5s 预算在全量并发负载下会被冷启动打穿，表现是与断言无关的成片 setup TimeoutError
+    # 且命中文件每轮不同（HANDOFF 记的两轮各 11/19 条）。30s 只是天花板，不改变正常启动耗时。
+    async with LifespanManager(app, startup_timeout=30):
         yield app
 
 
