@@ -1,8 +1,8 @@
 # tests/test_source_guard.py
 """共享出站守卫：SSRF 判据、URL 预检、逐跳重定向预检与流式限量。
 
-判据清单与 app/skills/installer.py 的既有用例同源——Task 1 把判据下沉到这里后，
-同一批敌意输入必须在两边得到同一个结论，否则两条通道会各自漂移。
+判据清单与 app/skills/installer.py 的既有用例同源——判据下沉到这里后，
+同一批敌意输入必须在守卫与 installer 的包装层得到同一个结论，否则两层会各自漂移。
 
 本文件同步与异步用例混排，靠 pytest.ini 的 asyncio_mode=auto 跑协程（不挂模块级
 pytestmark，否则纯同步用例每个多刷一条 PytestWarning，同 test_nics.py /
@@ -36,7 +36,7 @@ def test_validate_http_url_rejects(url):
 
 @pytest.mark.parametrize("url", [u for u, _ in HOSTILE])
 def test_installer_and_guard_agree(url):
-    """两条通道同一个判据：installer 的包装必须把敌意 URL 同样拦下。"""
+    """installer 的包装必须把敌意 URL 同样拦下：守卫与包装层共用同一份判据。"""
     with pytest.raises(installer.SkillError):
         installer._validate_http_url(url)
 
@@ -72,9 +72,9 @@ def test_is_internal_ip_contract(ip_str, expected):
 
 
 # 终审 F1：`urlparse().hostname` 按定义不含 userinfo，所以 SSRF 判据对「URL 里内嵌的凭证」天生盲。
-# 这条链路的后果不是「拿到了私有内容」（端点全部按硬编码 host 重拼、从不带鉴权头，token 一个字节
-# 都不生效），而是凭证被原样冻进 manifest.sourceUrl 与 README 出处行 —— manifest 正是发布后
-# **公开站点**上的一个文件。所以拒在共用的守卫层，两条通道一起受益。
+# 那条链路当初的后果是凭证被原样冻进快照的 manifest.sourceUrl，而 manifest 正是发布后**公开站点**上的
+# 一个文件（仓库快照摄入已按 ADR-0088 下线，这条拒绝留在共用的守卫层）。技能通道同样要拦：`@` 一出现
+# 就改写了权威段，hostname 已经不是看起来那个主机，而 400 detail 会进响应体与访问日志。
 CREDENTIAL_URLS = [
     "https://oauth2:GLtok-SECRET123@gitee.com/leerys/zerocode",
     "https://user@gitee.com/leerys/zerocode",
@@ -90,7 +90,7 @@ def test_validate_http_url_rejects_credentials_in_url(url):
     with pytest.raises(guard.GuardError) as e:
         guard.validate_http_url(url)
     assert "令牌" in str(e.value)
-    # 文案不许回显 URL：400 detail 会进响应体与访问日志，把凭证从快照搬到那里等于没修
+    # 文案不许回显 URL：400 detail 会进响应体与访问日志，把凭证从请求搬到那里等于没修
     assert "SECRET123" not in str(e.value)
     assert "@" not in str(e.value)
 
@@ -105,8 +105,8 @@ def test_installer_translates_credential_rejection(url):
 
 
 # 终审 F2：未闭合的 IPv6 字面量让 urlparse 抛**裸 ValueError**。它在调用方自己的 try 之前触发，
-# 于是 api 层那句 `except SourceError` 根本看不见 —— 一次 500 + traceback，破掉「失败只以
-# 400 类领域错误出去」这条分支级不变量（规格 US-10 / §5.4 承诺的是 400）。
+# 于是 api 层那句 `except SkillError` 根本看不见 —— 一次 500 + traceback，破掉「失败只以
+# 400 类领域错误出去」这条分支级不变量（技能通道承诺的是 400）。
 UNPARSABLE_URLS = ["http://[::1/x", "https://[::1", "http://[bad/x/path"]
 
 
@@ -131,7 +131,7 @@ async def test_unparsable_redirect_target_never_escapes_as_value_error():
     """重定向落点由远端 Response 决定，比用户粘的串更不可信，所以它也在 F2 的口径之内。
 
     实测这一形态今天由 httpx 自己先判掉（`URL(location)` 解析失败 → `RemoteProtocolError`，
-    它是 `httpx.HTTPError` 的子类，两条通道的包装层都翻译它）。守卫内部那道
+    它是 `httpx.HTTPError` 的子类，技能侧的包装层翻译它）。守卫内部那道
     `urljoin`/`urlparse` 的 ValueError 收口是第二层：将来 httpx 放宽校验时它接管，
     两层加起来的铁律是「裸 ValueError 不许递给调用方」—— 这条用例钉的就是这一句。
     """

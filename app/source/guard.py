@@ -1,8 +1,8 @@
 # app/source/guard.py
 """出站抓取的安全守卫：URL 预检、SSRF 判据、流式限量与逐跳重定向预检。
 
-唯一真值：技能安装（app/skills/installer.py）与仓库快照摄入（app/source/ingest.py）
-都调这里的判据。判据本身不做 DNS 解析校验——沿用 001/002 两轮复审在单机部署假定下
+唯一真值：技能安装（app/skills/installer.py）与沙箱出网过滤（app/agent/sandbox_egress.py
+的 `is_internal_ip`）都调这里的判据。判据本身不做 DNS 解析校验——沿用 001/002 两轮复审在单机部署假定下
 下的裁定，想收紧到防 DNS rebinding 必须先立 ADR，别在这里顺手加解析。
 
 重定向不交给 httpx 自动跟随：逐跳 Manual redirect，落点先过 SSRF 预检再发下一跳，
@@ -10,14 +10,14 @@
 
 **`GuardError` 是这里的唯一业务出口**：裸 `ValueError`（urlparse 的坏形态）之类的标准库异常一律
 在守卫内部翻成 `GuardError`，绝不外泄。调用方的包装层（`installer._validate_http_url`/`_get_limited`
-→ `SkillError`，`ingest.fetch_repo_snapshot` → `SourceError`）只翻译 `GuardError`，漏一条出去
-就是一次 HTTP 500 —— 两条通道的 400 映射表都是按「守卫只会抛 GuardError/RefMissing」写的。
+→ `SkillError`）只翻译 `GuardError`，漏一条出去就是一次 HTTP 500 —— 400 映射表是按
+「守卫只会抛 GuardError/RefMissing」写的。
 """
 import ipaddress
 import re
 from urllib.parse import urljoin, urlparse
 
-MAX_URL_LEN = 1000      # user_skill.source_url VARCHAR(1000)：两条通道共用同一上限
+MAX_URL_LEN = 1000      # user_skill.source_url VARCHAR(1000)
 MAX_REDIRECTS = 5
 _REDIR_STATUSES = {301, 302, 303, 307, 308}
 
@@ -69,19 +69,19 @@ def validate_http_url(url: str, *, max_len: int = MAX_URL_LEN) -> None:
     except ValueError as e:
         # urlparse 对未闭合的 IPv6 字面量（`http://[::1/x`）抛的是**裸 ValueError**，而它排在调用方
         # 自己的 try 之前——漏出去就是 HTTP 500 + 一条 traceback，把「只往外抛领域错误」这条不变量
-        # 从守卫这里破掉。守卫是两条通道唯一的入口，收口在这里，映射表才仍然是全函数。
+        # 从守卫这里破掉。守卫是出站抓取唯一的入口，收口在这里，映射表才仍然是全函数。
         raise GuardError("URL 形态非法：这个地址解析不出主机名（方括号或主机部分不完整？）") from e
     if parsed.scheme.lower() not in ("http", "https"):
         raise GuardError("仅支持 http/https 直链")
     # 内嵌凭证一律拒收（终审 F1，安全）。为什么 SSRF 判据看不见它：`urlparse().hostname` 按定义
-    # 不含 userinfo，于是 `https://oauth2:TOKEN@gitee.com/o/r` 一路通过；而后面每个端点都按硬编码
-    # host 重拼、从不带鉴权头，所以那个 token **一个请求都不生效**，却会被原样冻进 manifest.sourceUrl
-    # 与 README 的出处行——manifest 正是发布后公开站点上的一个文件（本特性的全部意义就是它公开可读）。
-    # 平台侧永远匿名抓取，所以「拒绝」不损失任何能力，只关掉一条把用户凭证挂到公网的路径。
-    # 文案刻意不回显 URL：400 detail 会进响应体与访问日志，把凭证从快照搬到这里等于没修。
+    # 不含 userinfo，于是 `https://oauth2:TOKEN@example.com/o/r` 一路通过——判据看到的 host 与
+    # 这条 URL 携带的凭证不是同一件事。当初仓库快照通道的说法是「端点按硬编码 host 重拼，凭证
+    # 一个请求都不生效，却会随快照清单泄漏到公开站点」；那条通道已按 ADR-0088 删除，留在共用守卫层
+    # 的理由是：平台发出的抓取永远是匿名的，用户凭证不该进请求、更不该进任何日志。
+    # 文案刻意不回显 URL：400 detail 会进响应体与访问日志，把凭证从请求搬到这里等于没修。
     if parsed.username is not None or parsed.password is not None:
         raise GuardError("URL 里不允许携带账号或访问令牌（在主机名前面写用户名的那种写法）："
-                         "本能力只匿名读取公开仓库，凭证不会生效，却会随快照泄漏到公开站点")
+                         "本能力只匿名抓取公开资源，不需要也不会使用 URL 里携带的凭证")
     reject_internal_host(parsed.hostname)
 
 
@@ -102,7 +102,7 @@ async def fetch_limited(client, url: str, label: str, *, required: bool,
             # 落点由远端 Response 决定，比用户粘的串更不可信，所以它也在「守卫不外泄非领域异常」
             # 这条之内：未闭合的 IPv6 会让 urljoin/urlparse 抛裸 ValueError（urljoin 内部也解析
             # ref），两句一起包。今天 httpx 先把这个形态判成 RemoteProtocolError（其父类
-            # httpx.HTTPError 由两条通道各自翻译），这里是 httpx 放宽校验后接管的第二层保险。
+            # httpx.HTTPError 由技能侧的包装层翻译），这里是 httpx 放宽校验后接管的第二层保险。
             try:
                 target = urljoin(url, loc)
                 tp = urlparse(target)

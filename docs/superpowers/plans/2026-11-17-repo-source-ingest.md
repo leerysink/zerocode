@@ -1,5 +1,10 @@
 # 仓库源码摄入（Gitee URL → 官网内容）Implementation Plan
 
+> **本计划交付的能力已于 2026-12-08 整体下线**，见
+> [ADR-0088](../../adr/0088-repo-source-ingest-retirement.md)。本文保留为实施记录，
+> **不要再按它执行**：Task 1–10 建起来的模块、字段与测试已从仓库删除，
+> 唯一留下的是 Task 1 下沉的 `app/source/guard.py`（技能安装与沙箱出网仍在用）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan 逐 task 执行。步骤用 checkbox（`- [ ]`）跟踪。
 
 **Goal:** 让用户在建应用时粘一个 Gitee 仓库地址，平台在**构建期**把该仓库的文本内容抓成快照烘进产物，生成的站点既能被 AI 当素材读，也能在发布后自己 fetch 快照做「往下钻取」。

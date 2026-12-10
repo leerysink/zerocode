@@ -1,5 +1,10 @@
 # 仓库源码摄入规格说明（Gitee URL → 应用内容快照）
 
+> **2026-12-08 本票能力已下线**，见 [ADR-0088](../adr/0088-repo-source-ingest-retirement.md)。
+> 全文保留为当时的规格记录，不再描述现状：向导字段、`POST /api/apps` 的 `source`、
+> `app/source/{ingest,hosting,materialize}.py` 与对应测试均已删除；
+> 只有 §6 那份出站判据仍以 `app/source/guard.py` 的形式活着（技能安装与沙箱出网共用）。
+
 - 日期：2026-11-17
 - 上游：`docs/superpowers/plans/2026-11-17-repo-source-ingest.md` —— 该计划 §1「缺口分析」是本文的规格来源，
   四条通道的实测证据表（HTML 页 / API 元数据 / 递归文件树 / raw 正文，全部 200）也在该节

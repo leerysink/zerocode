@@ -88,7 +88,7 @@ export const withdrawPublishRequest = (id, rid) =>
 // 单应用详情：两条 SELECT 的纯 DB 读，回体带 status_dev 与 preview_url。
 // 聊天页预览状态的轮询目标——刻意不用 devStatus，那个接口每次都 `docker compose ps` 起子进程。
 export const getApp = (id) => http.get(`/apps/${id}`)
-export const createApp = (data) => http.post('/apps', data) // {name, slug, scale, stack, source?:{url, subpath?}}
+export const createApp = (data) => http.post('/apps', data) // {name, slug, scale, stack}
 // 导入两步入口的第一步：上传 zip 换清单草稿（不建应用、不占端口，失败即弃）。
 // FormData 交给 axios 设 content-type 与 boundary——手写 boundary 是常见的坏做法。
 export const probeImport = (file) => {

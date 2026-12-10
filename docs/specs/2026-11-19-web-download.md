@@ -2,6 +2,10 @@
 
 - 决策依据：[ADR-0054](../adr/0054-web-download-unlimited-quota.md)、ADR-0053（联网读取/SSRF 判定）、
   ADR-0051（摄入边界，本票不动它）、ADR-0052（子 run 只读白名单）
+- **2026-12-08 行文校准**：ADR-0051 那条构建期摄入通道已由
+  [ADR-0088](../adr/0088-repo-source-ingest-retirement.md) 整体删除，下文凡引用
+  `app/source/ingest.py` 与「仓库摄入只收文本」处，读作本票立项时（2026-11-19）的现状。
+  本票交付的 `web_download` 与被删的通道是两条，未受影响。
 - 术语：CONTEXT.md「联网能力」——资源下载（web_download）、联网读取（web_fetch）
 
 ## 1. 问题陈述

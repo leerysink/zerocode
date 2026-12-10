@@ -2,7 +2,9 @@
 
 - 状态：Accepted
 - 日期：2026-11-19
-- 关联：ADR-0051（构建期摄入只收文本，当时否决 Agent 侧抓取工具）、ADR-0053（web_fetch 只读文本、
+- 关联：ADR-0051（构建期摄入只收文本，当时否决 Agent 侧抓取工具。**该摄入通道已由
+  [ADR-0088](0088-repo-source-ingest-retirement.md) 于 2026-12-08 下线**，本文提到的
+  「仓库摄入」都是它当时的状态，本票的 `web_download` 不受影响）、ADR-0053（web_fetch 只读文本、
   SSRF 判定）、ADR-0052（子 run 只读白名单）、CONTEXT「联网能力」
 
 ## 背景

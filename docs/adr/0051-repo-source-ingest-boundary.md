@@ -1,6 +1,11 @@
 # 0051 仓库源码摄入的边界：构建期烘快照，不开放运行时出网
 
-- 状态：Accepted
+> 2026-12-08 整篇下线：本 ADR 建的通道已由 [ADR-0088](0088-repo-source-ingest-retirement.md) 删除——
+> 向导字段、`POST /api/apps` 的 `source`、`app/source/{ingest,hosting,materialize}.py` 均已不存在。
+> 正文保留为建造记录，不再是对现状的描述。**唯一仍然有效的落地件是 `app/source/guard.py`**（决策 4
+> 下沉的出站判据），它被技能安装与沙箱出网复用，与这条通道一起删不掉。
+
+- 状态：Superseded（整篇下线，见 ADR-0088）
 - 日期：2026-11-17
 - 规格：[docs/specs/2026-11-17-repo-source-ingest.md](../specs/2026-11-17-repo-source-ingest.md)
 - 关联：ADR-0031（Agent 侧不接收任意 URL，目标由后端解析后传入；ADR-0037/0038 只是它的会话化修订，

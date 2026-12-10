@@ -29,16 +29,10 @@ from app.deploy.slugs import suggest_slug, validate_slug
 from app.importer import create as importer_create
 from app.importer import probe as import_probe
 from app.services import app_service
-from app.source import ingest as source_ingest
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/apps")
-
-
-class SourceIn(BaseModel):
-    url: str
-    subpath: str | None = None
 
 
 class AppIn(BaseModel):
@@ -46,7 +40,6 @@ class AppIn(BaseModel):
     slug: str
     scale: str
     stack: str
-    source: SourceIn | None = None
 
 
 class SlugIn(BaseModel):
@@ -137,31 +130,10 @@ def _reject_if_task_running(request: Request, app_id: int) -> None:
 
 @router.post("", status_code=201)   # brief Interfaces：创建成功返回 201（示例代码漏写，测试为契约）
 async def create_app(request: Request, body: AppIn):
-    # 快照先抓后建：抓取失败时端口未分配、目录未建、库未供给，零副作用是顺序给的保证，
-    # 不是靠回滚兜出来的（建应用一旦落库就要 teardown dev/prod，别让摄入替它背）。
-    # 空串/全空格的 url 一律当「没填」：既不是一次网络请求，也不许拦住正常创建；
-    # 形状不对的 source（缺 url）由 SourceIn 在 schema 层拒掉，够不到接缝。
-    # subpath 一律原样转发，**不许**再 `or None`：app/source/ingest.py:136-139 把三态写成契约
-    # （显式 "" = 就要仓库根，URL 自带的 /tree/<ref>/<subpath> = 钻那个目录，两者都没有才是全域，
-    # 显式参数优先）。折叠一次就把「留空即整仓」悄悄换成「只摄那个子目录」——评审 Important 1。
-    source = None
-    origin = None
-    raw_url = (body.source.url or "").strip() if body.source else ""
-    if raw_url:
-        try:
-            source = await source_ingest.fetch_repo_snapshot(
-                raw_url, subpath=body.source.subpath,
-                transport=getattr(request.app.state, "source_http_transport", None))
-        except source_ingest.SourceError as e:
-            # 这条映射是全函数：`fetch_repo_snapshot` 把守卫的 GuardError（含 urlparse 的坏形态，
-            # 见 app/source/guard.py 顶部那条铁律）、HostingError、RefMissing、httpx.HTTPError 全部
-            # 收进 SourceError，所以任何一次抓取失败都只能以 400 出去 —— 规格 US-10 / §5.4。
-            raise HTTPException(400, str(e))
-        origin = f"repo:{source['manifest']['host']}"   # VARCHAR(60)：只放短标记，URL 全文在 manifest 里
     try:
         return await app_service.create_app_project(
             request.app.state.session_factory, name=body.name, slug=body.slug,
-            scale=body.scale, stack=body.stack, source=source, origin=origin,
+            scale=body.scale, stack=body.stack,
             owner_user_id=request.state.actor["id"])   # 扩展态落归属（Ticket 003）
     except DeployError as e:
         raise _http(e)

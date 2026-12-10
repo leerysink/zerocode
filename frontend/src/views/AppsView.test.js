@@ -1346,105 +1346,61 @@ describe('AppsView 发布申请与审批', () => {
   })
 })
 
-// ---------- 新建向导「仓库地址」接线（Task 7）----------
+// ---------- 新建向导提交接线 ----------
 // 纯函数测试只钉得住「判定」，钉不住「调用点」：v-model 名字打错、参数顺序颠倒、输入框挂错步骤、
-// 重置对象漏字段——四种都让功能静默失效而 util 测试全绿。
-describe('AppsView 向导仓库地址接线', () => {
-  // 向导接线：仓库地址真进 createApp 载荷，且重置不带旧地址
+// 重置对象漏字段——四种都让功能静默失效而 util 测试全绿。ADR-0088 删掉「仓库地址」「子目录」后，
+// 这三条接手原接线用例的职责（载荷形状、重置），并额外钉住两个字段确实不在第三步上了。
+describe('AppsView 向导提交接线', () => {
+  async function clickBtn(wrapper, label) {
+    const btn = wrapper.findAll('.stub-a-button').find((b) => b.text().includes(label))
+    expect(btn, `找不到按钮 ${label}`).toBeTruthy()
+    await btn.trigger('click')
+    await flushPromises()
+  }
   async function openWizardToStep3(wrapper) {
-    const click = async (label) => {
-      const btn = wrapper.findAll('.stub-a-button').find((b) => b.text().includes(label))
-      expect(btn, `找不到按钮 ${label}`).toBeTruthy()
-      await btn.trigger('click')
-      await flushPromises()
-    }
-    await click('新建应用')                       // a-modal 桩 open 后才渲染内容
-    const step1 = wrapper.findAll('input')        // 应用名称 / 应用标识
+    await clickBtn(wrapper, '新建应用')                 // a-modal 桩 open 后才渲染内容
+    const step1 = wrapper.findAll('input')              // 应用名称 / 应用标识
     await step1[0].setValue('来料登记')
     await step1[1].setValue('lailiao')
-    await click('下一步')                         // nextFrom1 校验 name/slug
-    await click('下一步')                         // nextFrom2：small 档栈合法，不动 form
-    return wrapper.findAll('input')              // 仓库地址 / 子目录
+    await clickBtn(wrapper, '下一步')                   // nextFrom1 校验 name/slug
+    await clickBtn(wrapper, '下一步')                   // nextFrom2：small 档栈合法，不动 form
   }
 
-  it('向导填仓库地址 → createApp 收到 source，且不带 subpath 键', async () => {
+  it('走完三步 → createApp 只收 name/slug/scale/stack', async () => {
     mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
     mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
     const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
     await flushPromises()
-    const inputs = await openWizardToStep3(wrapper)
-    await inputs[0].setValue('https://gitee.com/o/r/tree/master/docs')
-    const create = wrapper.findAll('.stub-a-button').find((b) => b.text().includes('创建应用'))
-    await create.trigger('click')
-    await flushPromises()
+    await openWizardToStep3(wrapper)
+    await clickBtn(wrapper, '创建应用')
     expect(mocks.api.createApp).toHaveBeenCalledTimes(1)
-    const payload = mocks.api.createApp.mock.calls[0][0]
-    expect(payload.source).toEqual({ url: 'https://gitee.com/o/r/tree/master/docs' })
-    expect('subpath' in payload.source).toBe(false)   // 空框=不表态，交给 URL 携带的目录
+    // toStrictEqual 而非 toEqual：多一个 `source` 键（或任何别的键）在这里就得红
+    expect(mocks.api.createApp.mock.calls[0][0]).toStrictEqual({
+      name: '来料登记', slug: 'lailiao', scale: 'small', stack: 'vue3-fastapi',
+    })
   })
 
-  it('填了子目录 → source 带 subpath 键（钉 form.sourceSubpath 的 v-model）', async () => {
-    // 其余四条向导用例都没往 inputs[1] 里打过字：把 v-model:value="form.sourceSubpath" 打错一个字母，
-    // 四条照样全绿而子目录永远发不出去。这一条专门补这个方向。
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    const inputs = await openWizardToStep3(wrapper)
-    await inputs[0].setValue('https://gitee.com/o/r')
-    await inputs[1].setValue('docs/adr')
-    const create = wrapper.findAll('.stub-a-button').find((b) => b.text().includes('创建应用'))
-    await create.trigger('click')
-    await flushPromises()
-    const payload = mocks.api.createApp.mock.calls[0][0]
-    expect(payload.source).toStrictEqual({ url: 'https://gitee.com/o/r', subpath: 'docs/adr' })
-  })
-
-  it('地址超长 → 拦住不发请求并报错', async () => {
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    const inputs = await openWizardToStep3(wrapper)
-    await inputs[0].setValue('https://gitee.com/o/' + 'r'.repeat(1000))
-    const create = wrapper.findAll('.stub-a-button').find((b) => b.text().includes('创建应用'))
-    await create.trigger('click')
-    await flushPromises()
-    expect(mocks.api.createApp).not.toHaveBeenCalled()
-    expect(mocks.antd.message.error).toHaveBeenCalledWith(expect.stringMatching(/上限/))
-  })
-
-  it('创建成功后重置 → 第二次创建不带 source（不会静默复用上一个仓库）', async () => {
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    let inputs = await openWizardToStep3(wrapper)
-    await inputs[0].setValue('https://gitee.com/o/r')
-    let create = wrapper.findAll('.stub-a-button').find((b) => b.text().includes('创建应用'))
-    await create.trigger('click')
-    await flushPromises()
-    expect(mocks.api.createApp.mock.calls[0][0].source).toEqual({ url: 'https://gitee.com/o/r' })
-
-    inputs = await openWizardToStep3(wrapper)      // 重置后重走一遍向导
-    const second = wrapper.findAll('.stub-a-button').find((b) => b.text().includes('创建应用'))
-    await second.trigger('click')
-    await flushPromises()
-    expect(mocks.api.createApp).toHaveBeenCalledTimes(2)
-    expect('source' in mocks.api.createApp.mock.calls[1][0]).toBe(false)
-    expect(inputs[0].element.value).toBe('')       // 输入框真的是空的
-  })
-
-  it('子目录说明不再无条件承诺「留空即全域扫描」（评审 Important 1）', async () => {
+  it('第三步只剩「技术栈」一项：仓库地址与子目录已下线（ADR-0088）', async () => {
     mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
     const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
     await flushPromises()
     await openWizardToStep3(wrapper)
-    // a-form-item 桩没声明 label/help，两者按 attribute 落进 DOM，所以文案可被断言
-    const help = wrapper.findAll('.stub-a-form-item')
-      .find((i) => i.attributes('label') === '子目录').attributes('help')
-    expect(help).toContain('沿用地址里')                    // 空框 = 继承 URL 携带的目录
-    expect(help).toMatch(/地址不带目录时才全域扫描/)          // 全域扫描是有条件的，不是留空的默认
-    expect(help).not.toMatch(/留空则全域扫描/)
+    const labels = wrapper.findAll('.stub-a-form-item')
+      .map((i) => i.attributes('label')).filter(Boolean)
+    expect(labels).toEqual(['技术栈'])
+  })
+
+  it('创建成功后重置 → 重开向导第一步两个输入框是空的', async () => {
+    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
+    mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
+    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
+    await flushPromises()
+    await openWizardToStep3(wrapper)
+    await clickBtn(wrapper, '创建应用')
+    await clickBtn(wrapper, '新建应用')                 // 重开：current 已回到第一步
+    const step1 = wrapper.findAll('input')
+    expect(step1[0].element.value).toBe('')
+    expect(step1[1].element.value).toBe('')
   })
 })
 
