@@ -238,7 +238,8 @@ def migrate_context(sf, *, app_id: int, env: str, manifest):
     conn = ((manifest.get("dbs") if isinstance(manifest, dict)
              else getattr(manifest, "dbs", None)) or {}).get(env) or {}
     host, port = container_target(conn)
-    return PlatformLedger(sf=sf, app_id=app_id, host=host, port=port)
+    return PlatformLedger(sf=sf, app_id=app_id, host=host, port=port,
+                          engine=str(conn.get("engine") or "postgres"))
 
 
 def data_track_plan(*, stack_tracked: bool, external: bool) -> tuple[bool, str]:

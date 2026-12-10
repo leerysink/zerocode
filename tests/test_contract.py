@@ -302,10 +302,18 @@ def test_imported_contract_keeps_the_data_track_rules(tmp_path):
 
 
 def test_imported_contract_for_an_external_database_says_so(tmp_path):
-    """外部实例是另一套语义：不跑迁移、不做闸门，模型不该生成 DDL。"""
+    """外部实例的契约（票 010-C 改写过）。
+
+    旧版这里钉的是「不跑迁移、不要生成 DDL」——那是 008 写下、010-B 沿用的语义，
+    被票 010-C 推翻：现在平台会在客户的库上执行数据轨文件，只是记账落在平台侧。
+    保留不变的是两件仍然成立的事实：**库是客户已有的**、**导入包里自带的历史迁移
+    按已执行登记**（不能让模型以为补一个文件就能重建库）。
+    """
     got = _imported(tmp_path, {**IMPORTED, "db_mode": "external"})
-    assert "外部实例" in got and "不要生成 DDL" in got
-    assert "sqlchange/D<YYYYMMDD>_" not in got
+    assert "外部实例" in got
+    assert "sqlchange/D<YYYYMMDD>_" in got                 # 现在可以改结构，走数据轨
+    assert "执行记录记在平台侧" in got or "记在平台侧" in got
+    assert "不要生成 DDL" not in got                        # 旧裁决不许悄悄回来
 
 
 def test_imported_contract_states_the_declared_health_path(tmp_path):

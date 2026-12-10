@@ -8,7 +8,7 @@ import datetime, json, re, shutil
 from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from app.deploy import externaldb, provision, scaffold
+from app.deploy import externaldb, provision, scaffold, sqlrun
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
 from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2, load_manifest)   # 栈键与清单 schema 的单点定义
@@ -257,6 +257,11 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                 registered_envs.append(env)
                 creds[env] = await provision.read_cred(session_factory, slug, env)
             cred = creds.get("dev")
+            # 导入包自带的 `sqlchange/` 一律**视为已执行**（ADR-0085）。那是客户项目自己的历史
+            # 迁移，他们的库里早就跑过了；照数据轨语义当成 pending 打进去，第一次预览就把历史
+            # 重放进现网库（非幂等的 INSERT 直接翻倍）。平台托管档相反——那边的库是空的，
+            # 这些文件本来就该执行，所以这条只在 external 分支上做。
+            await sqlrun.seed_imported_ledger(session_factory, app_id, root_path)
         else:
             cred = await provision.provision_env(session_factory, slug, "dev")
             provisioned_ok = True   # 自此本流才是 dev 库的建造者；此后任何失败才允许 drop_env

@@ -261,9 +261,11 @@ async def structure_snapshot(sf, app: dict) -> str | None:
     """导入应用「本版结构」的唯一取法：**dev 活库的结构 dump**。
 
     为什么不是 `schema/schema.sql`：导入应用没有那份文件——平台不为它生成结构真相（票 006b
-    的实现更正），也不执行导入包里的 SQL（ADR-0083：库是使用者已有的，数据已经在里面）。
-    权威结构在库里（ADR-0082 / 票 008 让 AI 读 db_schema 也是同一判断），
+    的实现更正）。权威结构在库里（ADR-0082 / 票 008 让 AI 读 db_schema 也是同一判断），
     所以破坏性闸门的比对端改用活库 dump，删表删列照样拦。
+    外部实例的 dump 目前还打不出去（`schemacheck.dump_schema` 走 docker exec 进平台容器），
+    那种情况下取不到结构就按「无从比较」处理，并由 preflight 的 `destructive_na` 明说——
+    泛化到外部实例是票 010-D 的活。
     """
     cred = await read_cred(sf, app["slug"], "dev")
     if not cred:
@@ -576,6 +578,19 @@ async def prod_cred_source(sf, app: dict, root: Path, slug: str) -> tuple[dict, 
     return await provision_env(sf, slug, "prod"), False
 
 
+async def publish_migrate(sf, app_id: int, app: dict, root: Path, cred: dict, blog) -> dict:
+    """发布第 4 步的迁移分派：外部直连走平台台账，其余走目标库 history。
+
+    抽成一个函数是为了让它**能被直接测**——010-B 的审查轮就是被「分派只写在长流程里、
+    没人测得到第三个入口」抓过一次，这条不该靠整条发布链的替身才能验证。
+    """
+    pl = externaldb.migrate_context(sf, app_id=app_id, env="prod",
+                                   manifest=render_meta(app, root))
+    if pl is None:
+        return await run_sqlchange(root, "prod", cred, on_log=blog)
+    return await run_external_sqlchange(pl, app_dir=root, env="prod", cred=cred, on_log=blog)
+
+
 async def publish(sf, app: dict, notify=None, *, force: bool = False,
                   confirm_destructive: bool = False, on_success=None) -> dict:
     """七步发布（04 §4.1）：旧容器全程不动，体检过了才切 current_version（§4.3 失败自动回退）。
@@ -666,11 +681,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             await _step_ev(app_id, notify, rst, "migrate", "running")
             if skip_note:
                 await _step(app_id, notify, skip_note)
-            pl = externaldb.migrate_context(sf, app_id=app_id, env="prod",
-                                            manifest=render_meta(app, root))
-            mig = (await run_external_sqlchange(pl, app_dir=root, env="prod", cred=cred,
-                                                on_log=blog) if pl
-                   else await run_sqlchange(root, "prod", cred, on_log=blog))
+            mig = await publish_migrate(sf, app_id, app, root, cred, blog)
             if not mig["ok"]:
                 raise DeployError(f"prod 迁移失败（退出码 {mig['code']}），旧版本继续服务")
             sql_applied = [ln.split()[1] for ln in mig["log"].splitlines()

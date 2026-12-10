@@ -63,12 +63,21 @@ async def _ret(value):
 
 
 class DockerSpy:
+    """像真 `_docker` 那样**逐行回调**，返回值只是截尾后的日志。
+
+    记账读的是回调流而不是返回值（`_docker` 把日志截到末尾 200 行，靠前的标记行会丢），
+    所以替身必须模拟这条契约——否则桩本身就把被测行为糊过去了。
+    """
+
     def __init__(self, code=0, log="OK V20261210_01_a.sql\nALL DONE\n"):
         self.calls = []
         self.code, self.log = code, log
 
     async def __call__(self, *args, cwd=None, on_line=None, timeout=600):
         self.calls.append([str(a) for a in args])
+        if on_line:
+            for line in self.log.splitlines():
+                await on_line(line)
         return self.code, self.log
 
 

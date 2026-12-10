@@ -8,6 +8,7 @@ tag 从 :1 bump 到 :2 是刻意的：build_if_missing 只在镜像缺失时构�
 镜像带着「不认识 TARGET_ENV」的旧 run.sh 继续被复用，环境段从此静默不跑。
 """
 import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from app.deploy.provision import ensure_zcnet
@@ -167,12 +168,42 @@ class PlatformLedger:
     """「这次执行的台账记在平台库」所需的全部信息（外部直连，ADR-0083 决策 4）。
 
     `host` / `port` 是**容器视角**那一栏：迁移容器与应用容器住在同一个命名空间，
-    能用同一个地址（ADR-0084 决策 1）。
+    能用同一个地址（ADR-0084 决策 1）。`engine` 用来在执行之前就挡住尚未交付的引擎。
     """
     sf: object
     app_id: int
     host: str
     port: int
+    engine: str = "postgres"
+
+
+# 台账里那句「不是真跑过」的标记：面板与 Agent 都直接读它，别改成模糊说法。
+IMPORTED_ASSUMED_NOTE = "import-shipped: 导入包里自带的历史迁移，按已执行登记（平台未实际执行）"
+
+
+async def seed_imported_ledger(sf, app_id: int, app_dir) -> list:
+    """把导入包自带的 `sqlchange/` 记成「已执行」，返回被记的文件名。
+
+    外部直连的应用连的是客户**已有**的库，那些文件是人家项目自己的历史迁移，多半早就跑过了。
+    照数据轨的常规范式（新文件 = 待执行）走，第一次预览就会把历史重放进现网库——非幂等的
+    INSERT 直接翻倍，而且没有任何一步会报错。平台托管档相反：那边的库是平台新建的空库，
+    这些文件本来就该执行，所以调用点只在 external 分支上种子这一次。
+
+    标记写在 `error` 列里而不是抹平它：面板与 Agent 读台账时能看出「这条是导入时假定已执行的，
+    不是平台真跑过」。真要让平台执行某个文件，删掉它那条台账即可（下一次就回到 pending）。
+    """
+    d = Path(app_dir) / "sqlchange"
+    if not d.is_dir():
+        return []
+    names = list(dict.fromkeys(segment_files(d, "dev") + segment_files(d, "prod")))
+    names = [n for n in names if (d / n).is_file()]
+    if not names:
+        return []
+    rows = [{"filename": n, "success": True, "checksum": _file_md5(d / n),
+             "error": IMPORTED_ASSUMED_NOTE, "duration_ms": 0} for n in names]
+    for env in SEGMENT_ENVS:
+        await record_ledger(sf, app_id=app_id, env=env, results=rows)
+    return names
 
 
 EXTERNAL_ENTRYPOINT = "sh"
@@ -183,7 +214,7 @@ EXTERNAL_MIGRATE_SH = (
     '--single-transaction -v ON_ERROR_STOP=1 -q -f "/sql/$rel"; '
     'then echo "OK $rel"; '
     'else echo "FAIL $rel"; rc=2; break; fi; '
-    "done; echo \"ALL DONE\"; exit $rc"
+    "done; if [ $rc -eq 0 ]; then echo \"ALL DONE\"; fi; exit $rc"
 )
 EXTERNAL_MIGRATE_CMD = ("-c", EXTERNAL_MIGRATE_SH)
 
@@ -202,10 +233,17 @@ def plan_pending(sql_dir: Path, files: list[str], rows: list[dict]) -> dict:
     """
     by_name = {r.get("filename"): r for r in (rows or [])}
     out: dict[str, list[str]] = {"pending": [], "skipped": [], "tampered": [], "missing": []}
+    seen = set(files or [])
+    # missing 必须从**台账侧**算：files 来自目录 glob，被删掉的文件根本不在里面——
+    # 上一轮按「遍历 files 找 not exists」写，那条分支在生产里永远走不到（假绿）。
+    for r in rows or []:
+        if r.get("success") and r.get("filename") and r["filename"] not in seen:
+            out["missing"].append(r["filename"])
     for rel in files or []:
         p = Path(sql_dir) / rel
         if not p.is_file():
-            out["missing"].append(rel)          # 报出来，而不是在算 md5 时抛 FileNotFoundError
+            # 清单里有名字却没落盘：同样报 missing，不在算 md5 时抛栈
+            out["missing"].append(rel)
             continue
         got = by_name.get(rel)
         if got and got.get("success"):
@@ -218,17 +256,25 @@ def plan_pending(sql_dir: Path, files: list[str], rows: list[dict]) -> dict:
 
 
 def parse_migrate_log(log) -> list[dict]:
-    """把容器输出里的 `OK <rel>` / `FAIL <rel>` 读成记账行。
+    """把容器输出里的 `OK <rel>` / `FAIL <rel>` 读成记账行（含失败原因）。
+
+    入参可以是行列表或整段文本。**调用方一律并行列表**：`_docker` 返回的文本被截到末尾
+    200 行，几十上百个文件时靠前的标记行会被切掉——少记一条，下次就把它重放进客户的现网库。
 
     行首锚定不是洁癖：psql 回显的 SQL 正文里一句 `echo 'OK notreal.sql'` 就能伪造一条记账。
+    失败行后面紧跟的第一条非空文本当作原因（run.sh 写的是固定串 'execution failed'，
+    这里能给出真实的 psql 报错，面板上的失败行因此不是空白）。
     """
+    lines = log if isinstance(log, (list, tuple)) else str(log or "").splitlines()
     out: list[dict] = []
-    for line in str(log or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("OK ") or stripped.startswith("FAIL "):
-            parts = stripped.split()
+    for line in lines:
+        s = str(line).strip()
+        if s.startswith("OK ") or s.startswith("FAIL "):
+            parts = s.split()
             if len(parts) >= 2:
-                out.append({"filename": parts[1], "success": stripped.startswith("OK")})
+                out.append({"filename": parts[1], "success": s.startswith("OK"), "error": None})
+        elif out and not out[-1]["success"] and not out[-1]["error"] and s:
+            out[-1]["error"] = s[:500]
     return out
 
 
@@ -294,12 +340,20 @@ async def run_external_sqlchange(pl: PlatformLedger, *, app_dir, env: str, cred:
         return {"ok": False, "code": 2,
                 "log": "MISSING " + "、".join(plan["missing"])
                        + "：台账记过这些文件，但 sqlchange/ 里已经找不到它们"}
+    if pl.engine and pl.engine != "postgres":
+        # 执行器用的是 psql（PG 客户端）。MySQL 要驱动 + information_schema 判断层（票 011），
+        # 在那之前必须在这里明说「未交付」：放进容器里让 psql 报一句英文连接错误，
+        # 用户读到的是「连不上」，真相却是这个引擎平台根本还没接。
+        return {"ok": False, "code": 2,
+                "log": f"NOT SUPPORTED：{pl.engine} 的迁移执行尚未交付（驱动随票 011），"
+                       f"未对你的库做任何操作"}
     pending = plan["pending"]
     if not pending:
         return {"ok": True, "code": 0, "log": "SKIP（台账已覆盖全部数据轨文件）"}
     await ensure_zcnet()
     await build_if_missing()
     marks = {rel: _file_md5(sql_dir / rel) for rel in pending}
+    started = time.monotonic()
     args = ("run", "--rm", "--network", "zcnet",
             "-e", f"TARGET_HOST={host}", "-e", f"TARGET_PORT={port}",
             "-e", f"TARGET_DB={cred['db']}", "-e", f"TARGET_USER={cred['user']}",
@@ -308,9 +362,30 @@ async def run_external_sqlchange(pl: PlatformLedger, *, app_dir, env: str, cred:
             "--entrypoint", EXTERNAL_ENTRYPOINT,
             "-v", f"{sql_dir}:/sql:ro",
             IMAGE, *EXTERNAL_MIGRATE_CMD)
-    code, log = await _docker(*args, on_line=on_log)
-    results = parse_migrate_log(log)
+    # 记账读的是**全量行**，不是 `_docker` 回传的那份截尾日志（见 parse_migrate_log 的说明）。
+    stamped: list = []
+
+    async def _sink(line: str) -> None:
+        stamped.append((time.monotonic(), line))
+        if on_log:
+            got = on_log(line)
+            if got is not None:
+                await got
+
+    code, log = await _docker(*args, on_line=_sink)
+    results = parse_migrate_log([ln for _, ln in stamped])
     if results:
+        # 逐文件耗时按标记行的时间差算（容器里没有计时器）：量的是「两次打印之间的间隔」，
+        # 与 run.sh 在容器内测的值同量级但不是同一个东西，够面板用，不当指标用。
+        # 按顺序配对：results 就是照同一批标记行读出来的，第 n 个标记对应第 n 条结果。
+        prev, n = started, 0
+        for at, line in stamped:
+            s = str(line).strip()
+            if s.startswith("OK ") or s.startswith("FAIL "):
+                if n < len(results):
+                    results[n]["duration_ms"] = max(int((at - prev) * 1000), 0)
+                    prev = at
+                n += 1
         await record_ledger(sf, app_id=app_id, env=env,
                             results=[{**r, "checksum": marks.get(r["filename"])} for r in results])
     return {"ok": code == 0, "code": code, "log": log}
