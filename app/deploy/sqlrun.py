@@ -340,13 +340,16 @@ async def run_external_sqlchange(pl: PlatformLedger, *, app_dir, env: str, cred:
         return {"ok": False, "code": 2,
                 "log": "MISSING " + "、".join(plan["missing"])
                        + "：台账记过这些文件，但 sqlchange/ 里已经找不到它们"}
-    if pl.engine and pl.engine != "postgres":
-        # 执行器用的是 psql（PG 客户端）。MySQL 要驱动 + information_schema 判断层（票 011），
-        # 在那之前必须在这里明说「未交付」：放进容器里让 psql 报一句英文连接错误，
-        # 用户读到的是「连不上」，真相却是这个引擎平台根本还没接。
+    if pl.engine and pl.engine not in SUPPORTED_ENGINES:
+        # 明确「未交付」而不是丢一句驱动报错给用户：真相是这个引擎平台还没接。
         return {"ok": False, "code": 2,
-                "log": f"NOT SUPPORTED：{pl.engine} 的迁移执行尚未交付（驱动随票 011），"
-                       f"未对你的库做任何操作"}
+                "log": f"NOT SUPPORTED：{pl.engine} 的迁移执行尚未交付（支持的引擎："
+                       f"{'、'.join(SUPPORTED_ENGINES)}），未对你的库做任何操作"}
+    if pl.engine == "mysql":
+        # MySQL 由**平台进程 + 驱动**执行，不在容器里跑 psql（ADR-0087 决策 2）。
+        # 记账仍走同一份平台台账：两条引擎路共用一套记账语义，不出现第二份真相。
+        return await _run_external_mysql(sf, app_id, env, sql_dir, cred, pl, on_log,
+                                         plan["pending"])
     pending = plan["pending"]
     if not pending:
         return {"ok": True, "code": 0, "log": "SKIP（台账已覆盖全部数据轨文件）"}
@@ -389,6 +392,57 @@ async def run_external_sqlchange(pl: PlatformLedger, *, app_dir, env: str, cred:
         await record_ledger(sf, app_id=app_id, env=env,
                             results=[{**r, "checksum": marks.get(r["filename"])} for r in results])
     return {"ok": code == 0, "code": code, "log": log}
+
+
+SUPPORTED_ENGINES = ("postgres", "mysql")
+
+
+async def _run_external_mysql(sf, app_id, env, sql_dir, cred, pl, on_log, pending) -> dict:
+    """MySQL 外部迁移：逐文件交给 `mysqlrun.run_file`，日志沿用 `OK/FAIL <rel>` 协议。
+
+    沿用那套标记是因为记账、`sql_applied` 提取与面板解析都按它读；换一套说法就等于
+    在三处各加一个分支。
+
+    **只跑 `pending`，不是全部文件**：「同一环境一个文件只执行一次」是数据轨的不变式
+    （ADR-0083 决策 7），MySQL 这条也不例外。语句级的存在性判断只是让**部分失败之后能重试**，
+    不能替代文件级的记账——否则一个已记账文件里的裸 INSERT 会在每次执行时再跑一遍。
+    """
+    from app.deploy import mysqlrun
+    lines = []
+    if not pending:
+        return {"ok": True, "code": 0, "log": "SKIP（台账已覆盖全部数据轨文件）"}
+    marks, plan_rows, failed = {}, [], None
+    for rel in pending:
+        f = sql_dir / rel
+        try:
+            text_ = f.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            failed = f"READ {rel}: {e}"
+            lines.append(f"FAIL {rel}")
+            break
+        got = await mysqlrun.run_file(cred, text_)
+        if on_log:
+            for ln in (got.get("log") or "").splitlines():
+                out = on_log(ln)
+                if out is not None:
+                    await out
+        marks[rel] = _file_md5(f)
+        if got["ok"]:
+            lines.append(f"OK {rel}")
+            lines.append(got["log"])
+            plan_rows.append({"filename": rel, "success": True, "checksum": marks[rel],
+                              "error": got.get("failed")})
+        else:
+            lines.append(f"FAIL {rel}")
+            lines.append(got["log"])
+            plan_rows.append({"filename": rel, "success": False, "checksum": marks[rel],
+                              "error": (got.get("failed") or "")[:500]})
+            failed = got.get("failed")
+            break
+    if plan_rows:
+        await record_ledger(sf, app_id=app_id, env=env, results=plan_rows)
+    log = "\n".join(x for x in lines if x)
+    return {"ok": failed is None, "code": 0 if failed is None else 2, "log": log}
 
 
 async def ledger_state(sf, *, app_id: int, env: str, external: bool, cred, limit=None) -> list:

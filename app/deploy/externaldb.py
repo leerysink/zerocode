@@ -26,9 +26,16 @@ DB_MODE_EXTERNAL = "external"
 # 预填值不等于保证值——它由容器侧那次探测来兑现，探测失败时要把这句话还给用户。
 DEFAULT_CONTAINER_HOST = "host.docker.internal"
 
-# 握手层支持范围：MySQL 的口令/来源白名单分判需要驱动（`information_schema` 判断层在票 011），
-# 本票对非 PG 引擎只给到**端口级**判据。界面文案不许提前承诺四类原因都能分判。
-HANDSHAKE_ENGINES = ("postgres",)
+# 能做**握手级**判据（分得开「口令错」与「来源没放开」）的引擎。
+# 票 011 引入 MySQL 驱动后加入：在此之前非 PG 只能探到端口级，界面文案也不许提前承诺。
+HANDSHAKE_ENGINES = ("postgres", "mysql")
+
+# **容器那一侧**能握手到哪些引擎：与上面那条不是一回事，别合并。
+# 迁移容器用的镜像是 `postgres:16-alpine`——里面有 psql，没有 mysql 客户端。
+# 拿同一个集合去决定容器侧跑 `psql` 还是 `nc`，就会对着一台 MySQL 执行 psql，
+# 报出来的是「容器到不了库」，而真相是「这个镜像里没有那个客户端」——正好把双探想防的
+# 误诊制造出来。要收紧得先给镜像装客户端，那是 ADR-0087 决策 5 明确没做的事。
+CONTAINER_HANDSHAKE_ENGINES = ("postgres",)
 
 ENGINE_DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
 
@@ -137,10 +144,24 @@ def explain_probes(host, container, *, engine="postgres"):
                 "message": message, "failed_envs": envs, "failed_side": side,
                 "fix": _fix_for(reason, engine, side)}
 
-    handshake = engine in HANDSHAKE_ENGINES
-    message = ("外部库两侧（平台进程 / 应用容器）都连通" if handshake else
-               "外部库两侧端口都可达；该引擎的握手级判据（口令 / 来源是否放开）要等驱动到位（票 011）")
-    return {"ok": True, "reason": None, "layer": "handshake" if handshake else "tcp",
+    def _layer_of(results):
+        rows = [r for r in (results or {}).values() if r and r.get("ok")]
+        if not rows:
+            return None
+        return "handshake" if all(r.get("layer") == "handshake" for r in rows) else "tcp"
+
+    # 摘要按**实际探到的层级**说，不按引擎列表推断：MySQL 就是宿主侧握手、容器侧只到端口级，
+    # 一句「两侧都连通」会把这层不对称抹平——而它正是排查时最需要知道的事。
+    hl, cl = _layer_of(host), _layer_of(container)
+    layer = "handshake" if (hl == "handshake" and cl == "handshake") else "tcp"
+    if layer == "handshake":
+        message = "外部库两侧（平台进程 / 应用容器）都握手通过"
+    elif hl == "handshake":
+        message = ("平台进程侧握手通过；应用容器侧只到端口级"
+                   "（迁移容器那个镜像里没有该引擎的客户端）")
+    else:
+        message = ("外部库两侧端口都可达；该引擎的握手级判据（口令 / 来源是否放开）尚未交付")
+    return {"ok": True, "reason": None, "layer": layer,
             "engine": engine, "message": message, "failed_envs": [], "failed_side": None,
             "fix": None}
 
@@ -368,6 +389,35 @@ async def _tcp_reachable(host, port, timeout):
     return True, ""
 
 
+async def _mysql_handshake(host, port, user, password, database, timeout):
+    """MySQL 握手：连上并跑一句 `SELECT 1`，错误里才带得上「口令不对」与「这个来源不被允许」。
+
+    TCP 探通不等于账号能登进去——1045 与 1130 在纯 socket 层是同一个「连上了」；
+    不分开，用户就会拿一个本来就对的口令反复去试。
+    与迁移执行器共用同一个驱动（aiomysql），不为一个引擎装两套依赖。
+    """
+    import asyncio
+    conn = None
+    try:
+        import aiomysql
+        conn = await asyncio.wait_for(
+            aiomysql.connect(host=str(host), port=int(port), user=user, password=password,
+                             db=database, connect_timeout=max(int(timeout), 1)),
+            timeout + 1)
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1")
+            await cur.fetchall()
+        return True, ""
+    except Exception as e:                      # noqa: BLE001 报错文本按短语归类
+        return False, f"{type(e).__name__}: {e}"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 async def _pg_handshake(host, port, user, password, database, timeout):
     """真握手：只有走到认证与库可见性，才分得开「口令错」「库不存在」「来源没放开」。"""
     import asyncpg
@@ -396,9 +446,10 @@ async def probe_host_side(env, conn, password, *, timeout=PROBE_TIMEOUT) -> dict
     host = str((conn or {}).get("host") or "")
     port = _probe_port(conn, "port")
     if handshake:
+        fn = _pg_handshake if engine == "postgres" else _mysql_handshake
         ok, detail = await _with_deadline(
-            _pg_handshake(host, port, str((conn or {}).get("user") or ""), password,
-                          str((conn or {}).get("database") or ""), timeout), timeout + 1)
+            fn(host, port, str((conn or {}).get("user") or ""), password,
+               str((conn or {}).get("database") or ""), timeout), timeout + 1)
     else:
         ok, detail = await _with_deadline(_tcp_reachable(host, port, timeout), timeout + 1)
     return {"side": "host", "env": env, "layer": "handshake" if handshake else "tcp",
@@ -417,7 +468,8 @@ async def probe_container_side(env, conn, password, *, timeout=PROBE_TIMEOUT) ->
     engine = str((conn or {}).get("engine") or "").lower()
     host = str((conn or {}).get("container_host") or "").strip() or DEFAULT_CONTAINER_HOST
     port = _probe_port(conn, "container_port")
-    handshake = engine in HANDSHAKE_ENGINES
+    # 容器侧只看 `CONTAINER_HANDSHAKE_ENGINES`：那个镜像里有 psql 没有 mysql 客户端。
+    handshake = engine in CONTAINER_HANDSHAKE_ENGINES
     # `--entrypoint` 不是可选的：sqlrunner 镜像的默认 CMD 就是 `/run.sh`（跑迁移的那个），
     # 不覆盖入口时 `psql -h …` 会被当成它的参数丢掉，探测变成「在客户库上跑了一遍迁移」。
     # 这条是真栈验收抓出来的，替身测不出来。

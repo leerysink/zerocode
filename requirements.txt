@@ -3,6 +3,13 @@ python-multipart>=0.0.9
 uvicorn[standard]>=0.30
 sqlalchemy[asyncio]>=2.0.30
 asyncpg>=0.29
+# MySQL 驱动（票 011 / ADR-0087）。选 aiomysql 而不是 asyncmy：后者是 Cython 扩展，
+# 离线交付要按平台找预编译轮子；纯 Python 在任何能 pip 的机器上都能装。
+aiomysql>=0.2.0
+# MySQL 8 默认认证是 caching_sha2_password，aiomysql 走这条认证**必须有 cryptography**
+# （真栈验收第一次就撞在这里：只装驱动连不上任何一台标准 MySQL 8）。
+# 它是带预编译轮子的常见包，但离线交付环境仍需能取到——见 ADR-0087 后果。
+cryptography>=42.0
 pydantic>=2.7
 openai>=1.40
 bcrypt>=4.1

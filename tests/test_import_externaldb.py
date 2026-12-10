@@ -266,14 +266,13 @@ def test_wrong_password_is_reported_as_password_not_unreachable():
     assert "口令" in got["message"] and "连不上" not in got["message"]
 
 
-def test_non_pg_engine_degrades_to_port_level_and_says_so():
-    """驱动在票 011 才引：本票对非 PG 只能给端口级判据，不许把「没握手」伪装成「握手通过」。"""
+def test_port_only_layers_say_so_instead_of_claiming_connectivity():
+    """两侧都只到端口级时不许写成「连通」——没握手就分不开口令与来源。"""
     got = externaldb.explain_probes(
         {"dev": _side("host", "tcp", True)}, {"dev": _side("container", "tcp", True)},
-        engine="mysql")
-    assert got["ok"] is True
-    assert got["layer"] == "tcp"
-    assert "握手" in got["message"] and "011" in got["message"]
+        engine="oracle")
+    assert got["ok"] is True and got["layer"] == "tcp"
+    assert "握手" in got["message"], got
 
 
 def test_report_names_which_side_failed():
@@ -335,7 +334,8 @@ async def test_container_probe_classifies_the_engine_error(monkeypatch):
 
 
 async def test_container_probe_for_mysql_is_port_level_only(monkeypatch):
-    """MySQL 既没客户端也没驱动：容器侧只能探端口，且必须把 layer 如实写成 tcp。"""
+    """诚实的不对称（ADR-0087 决策 5）：迁移那个镜像里没有 MySQL 客户端，
+    容器侧只能探端口。口令与来源这两类在容器侧判不出，得靠宿主侧握手与真实执行。"""
     rec = Recorder(code=0)
     monkeypatch.setattr(externaldb, "_docker", rec)
     monkeypatch.setattr(externaldb, "_prepare_probe_image", _noop)
@@ -370,21 +370,39 @@ async def test_host_probe_maps_a_dns_failure(monkeypatch):
     assert got["ok"] is False and got["reason"] == "dns"
 
 
-async def test_host_probe_for_mysql_stops_at_the_port(monkeypatch):
+async def test_host_probe_for_mysql_now_does_a_real_handshake(monkeypatch):
+    """票 011 引了驱动：端口通不等于账号登得进去，宿主侧必须走到握手层。"""
+    seen = {}
+
+    async def hs(host, port, user, password, database, timeout):
+        seen.update(host=host, port=port, pw=password)
+        return True, ""
+
+    async def no_tcp(*a, **kw):
+        raise AssertionError("MySQL 宿主侧不该只探端口")
+    monkeypatch.setattr(externaldb, "_mysql_handshake", hs)
+    monkeypatch.setattr(externaldb, "_tcp_reachable", no_tcp)
+    got = await externaldb.probe_host_side("dev", {**DEV_PG, "engine": "mysql"}, "pw")
+    assert got["ok"] is True and got["layer"] == "handshake", got
+    assert seen["host"] == DEV_PG["host"], seen
+
+
+async def test_undelivered_engine_still_degrades_to_the_port(monkeypatch):
+    """反向半边：没有驱动的引擎只到端口级，并如实标 layer=tcp。"""
     async def ok(host, port, timeout):
         return True, ""
     monkeypatch.setattr(externaldb, "_tcp_reachable", ok)
-    got = await externaldb.probe_host_side("dev", {**DEV_PG, "engine": "mysql"}, "pw")
-    assert got["ok"] is True and got["layer"] == "tcp"
+    got = await externaldb.probe_host_side("dev", {**DEV_PG, "engine": "oracle"}, "pw")
+    assert got["ok"] is True and got["layer"] == "tcp", got
 
 
 async def test_host_probe_is_bounded(monkeypatch):
-    """没有超时的预检会把一次点击挂死：探不到就报端口，别等人去杀进程。"""
+    """没有超时的预检会把一次点击挂死：探不到就报，别等人去杀进程。"""
     async def hang(host, port, timeout):
         import asyncio
         await asyncio.sleep(5)
     monkeypatch.setattr(externaldb, "_tcp_reachable", hang)
-    got = await externaldb.probe_host_side("dev", {**DEV_PG, "engine": "mysql"}, "pw",
+    got = await externaldb.probe_host_side("dev", {**DEV_PG, "engine": "oracle"}, "pw",
                                            timeout=0.2)
     assert got["ok"] is False and got["reason"] == "port"
 

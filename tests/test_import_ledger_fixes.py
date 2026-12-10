@@ -46,8 +46,10 @@ class BigOutputSpy:
     def __init__(self, count, tail_lines=200):
         self.count, self.tail = count, tail_lines
         self.emitted = 0
+        self.calls = []          # 「有没有起容器」是这些用例的判据之一，必须记下来
 
     async def __call__(self, *args, cwd=None, on_line=None, timeout=600):
+        self.calls.append([str(a) for a in args])
         env = next((a.split("PENDING=")[1].split() for a in args if a.startswith("PENDING=")), [])
         all_lines = []
         for rel in env:
@@ -267,7 +269,10 @@ async def test_managed_import_is_not_seeded(client, tmp_path):
 
 # ==================== 未交付引擎：在执行之前就说，而不是让 psql 报「连不上」 ====================
 
-async def test_mysql_engine_refuses_before_any_container(client, tmp_path, monkeypatch):
+async def test_mysql_runs_in_process_and_never_starts_a_container(client, tmp_path, monkeypatch):
+    """票 011 之后 MySQL 由平台进程 + 驱动执行（ADR-0087 决策 2）：
+    既不该报「未交付」，也不该起那个跑 psql 的迁移容器。台账仍走同一份平台表。"""
+    from app.deploy import mysqlrun
     sf = client.app.state.session_factory
     app = await _make_app(sf, tmp_path, "myeng", [])
     d = tmp_path / "apps" / "myeng" / "sqlchange"
@@ -277,11 +282,40 @@ async def test_mysql_engine_refuses_before_any_container(client, tmp_path, monke
     monkeypatch.setattr(sqlrun, "_docker", spy)
     monkeypatch.setattr(sqlrun, "ensure_zcnet", lambda: _ret(None))
     monkeypatch.setattr(sqlrun, "build_if_missing", lambda: _ret(None))
+    ran = []
+
+    async def fake_run_file(cred, sql_text, **kw):
+        ran.append(sql_text)
+        return {"ok": True, "applied": 1, "skipped": 0, "failed": None, "log": "APPLIED x"}
+    monkeypatch.setattr(mysqlrun, "run_file", fake_run_file)
     pl = sqlrun.PlatformLedger(sf=sf, app_id=app["id"], host="h", port=3306, engine="mysql")
     res = await sqlrun.run_external_sqlchange(pl, app_dir=tmp_path / "apps" / "myeng", env="dev",
                                              cred={"db": "x", "user": "u", "password": "p"})
+    assert res["ok"] is True, res
+    assert len(ran) == 1, ran
+    assert spy.calls == [], "MySQL 不该起迁移容器（那条路是 psql）"
+    rows = await sqlrun.read_ledger(sf, app_id=app["id"], env="dev")
+    assert [r["filename"] for r in rows] == ["V20261210_01_a.sql"], rows
+    assert rows[0]["success"] is True, rows[0]
+
+
+async def test_still_undelivered_engine_refuses(client, tmp_path, monkeypatch):
+    """反向半边：没接的引擎依旧明确拒绝，并且不动客户的库。"""
+    sf = client.app.state.session_factory
+    app = await _make_app(sf, tmp_path, "oeng", [])
+    d = tmp_path / "apps" / "oeng" / "sqlchange"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "V20261210_01_a.sql").write_text(GOOD % 1, encoding="utf-8", newline="")
+    spy = BigOutputSpy(1)
+    monkeypatch.setattr(sqlrun, "_docker", spy)
+    monkeypatch.setattr(sqlrun, "ensure_zcnet", lambda: _ret(None))
+    monkeypatch.setattr(sqlrun, "build_if_missing", lambda: _ret(None))
+    pl = sqlrun.PlatformLedger(sf=sf, app_id=app["id"], host="h", port=1521, engine="oracle")
+    res = await sqlrun.run_external_sqlchange(pl, app_dir=tmp_path / "apps" / "oeng", env="dev",
+                                             cred={"db": "x", "user": "u", "password": "p"})
     assert res["ok"] is False and res["code"] == 2, res
-    assert "NOT SUPPORTED" in res["log"] and "011" in res["log"], res["log"]
+    assert "NOT SUPPORTED" in res["log"] and "oracle" in res["log"], res["log"]
+    assert spy.calls == []
 
 
 # ==================== 发布与 Agent 的分派也要有测试（010-B 栽过的同一形状）====================

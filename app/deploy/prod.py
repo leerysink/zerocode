@@ -271,6 +271,9 @@ async def structure_snapshot(sf, app: dict) -> str | None:
     if not cred:
         return None
     try:
+        if str(cred.get("engine") or "") == "mysql":
+            from app.deploy import mysqlrun     # 非 PG 的取结构（票 011 补上 010-D 的空白）
+            return await mysqlrun.fetch_structure(cred)
         return await dump_schema(cred)
     except Exception as e:  # noqa: BLE001  取不到结构就当无从比较，不在这里掀掉整次发布
         logger.warning("导入应用结构快照取不到（dev dump）: %s", e)
