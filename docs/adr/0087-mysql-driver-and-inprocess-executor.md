@@ -83,6 +83,15 @@ MySQL 那一笔。它难的不是连上去，而是两件事：
 | `ADD INDEX` / `ADD CONSTRAINT` / `CHANGE COLUMN` / `RENAME TABLE` / `DROP ...` | 不判 | 撞 1050/1091 大声失败 |
 | DML（`INSERT`/`UPDATE`） | 不判 | 由作者写幂等（`INSERT IGNORE` / `ON DUPLICATE KEY`）|
 
+> **实测复核（2026-12-10，写用户文档那一轮）**：上表逐形态在真 MySQL 8 上重跑过（构造「前半已落库、
+> 后半失败」后**未改动**重试），结论与表一致，错误码落定为 `1060`（多子句 ALTER）/ `1054`
+> （`CHANGE COLUMN`）/ `1061`（`ADD INDEX` 子句）/ `1050`（`RENAME TABLE`——两种夹具都得到同一码：
+> MySQL 先报目标表占用，而不是源表缺失的 1146）/ `1091`（`DROP COLUMN`）。据此更正本文两处措辞：
+> (1) 决策 1 的「逐句查」实际是**进入执行循环之前按对象去重一次查齐**（`mysqlrun.fetch_exists`），
+> 所以同一个文件里把同一对象建两遍，第二遍不会被跳过——判断层服务的是「跨重试推进」，不是文件内去重；
+> (2) `{"kind":"multi"}` 的条件是**可识别子句数 ≠ 1**（`mysqlrun.py:271`），因此
+> `ALTER TABLE ... CONVERT TO CHARACTER SET` 这类零子句的单操作也落进 multi 那一格。
+
 三条刻意的取舍：
 
 - **多子句 ALTER 绝不判断**。只按第一个子句决定整句跑不跑，会出现「`a` 已存在 → 整句跳过 →

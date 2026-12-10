@@ -45,6 +45,14 @@ ADR-0083 决策 4 把这条在导入应用上判了死刑：往客户的 schema 
    Agent 的 `sqlchange_status` 用；执行入口也只有一个分派点 `externaldb.migrate_context()`，
    它返回 `PlatformLedger`（带**容器视角**地址）或 `None`。三处调用点（起预览、发布、面板上
    「执行迁移」）都不自己判 db_mode。
+
+   > **就地更正（2026-12-10，写用户文档那一轮核到）**：本条两句都要收窄，别照原样理解。
+   > (1)「读取只有一个分派点」成立的是**分派逻辑**单点（`ledger_state` 内部按 `external` 走两条路），
+   > 而那个布尔仍由三个调用点各算各的——`api/apps.py:888` 与 `:916` 用
+   > `_db_mode_of(...) == DB_MODE_EXTERNAL`，`agent/diag_tools.py:89` 用 `externaldb.is_external(m)`；
+   > 语义相同、拼法两种，收成单点是票 015-B 的活。**执行侧的 `migrate_context()` 才是真单点。**
+   > (2)「面板上『执行迁移』」这个界面**不存在**：`POST /{app_id}/sqlchange/apply` 只有 REST 端点，
+   > `frontend/src/api/index.js` 里没有调用方。它是待办，不是既有事实——用户文档因此不能拿它当入口写。
 6. **存量语义零改动**：五栈与平台托管档继续走 `run_sqlchange` + 目标库 history。
    `run_sqlchange` 的签名与行为一字不变，是因为全仓有 13 个测试文件的替身压在这个名字上——
    把它改成「带一个会改变记账责任的参数」，那些桩就同时失效了。

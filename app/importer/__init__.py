@@ -1,2 +1,2 @@
-# app/import/__init__.py
+# app/importer/__init__.py
 """外部项目导入（规格 2026-12-08 / ADR-0077~0082）。"""

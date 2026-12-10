@@ -14,8 +14,12 @@ app/
                        模型解析 model_resolver.py、上下文压缩（见 services/compaction_service.py）
   api/                 路由层：sessions / ws / apps / dev_logs / deploy_ws / files / workspaces / models / config_api
   deploy/              部署套件：compose.py 渲染、engine.py 执行、provision.py 建库、ports.py 端口分配、
-                       sqlrun.py 迁移、contract.py 契约、guard.py 校验、hub.py 事件广播与日志环形缓冲、
+                       sqlrun.py 迁移、manifest.py 服务清单、externaldb.py 外部直连判据、
+                       mysqlrun.py MySQL 执行器、contract.py 契约、guard.py 校验、hub.py 事件广播与日志环形缓冲、
                        scaffold.py 脚手架、settings.py 配置、slugs.py 标识校验
+  importer/            导入现有项目：probe.py 收 zip 并探测（零副作用在前）、detect.py 按框架推断清单草稿、
+                       zipguard.py 包守卫、create.py 铺源建应用
+                       （包名不能叫 `app/import/`——`import` 是 Python 关键字，模块永远 import 不动）
   services/            业务服务：app_service（建应用含端口分配与失败回滚）/ message / config / compaction
   templates/
     vue3-fastapi/      小型应用技术栈模板（自带 sqlchange 规范 README）
@@ -107,6 +111,81 @@ tests/                 后端 pytest，与 `app/` 分层对应
 - **容器**：Docker Compose 承载生成应用的 dev/prod 运行，端口对由 `app/deploy/ports.py` 分配并落库为 UNIQUE 约束兜底。
 - **网关**：独立 OpenResty 容器（`gateway/`）终止 TLS，按 `routes.json` 动态路由到各应用 prod 端口，仅 `status_prod=='running'` 的应用进路由。
 - **生成应用栈**：小型 `vue3-fastapi`；大型 `vue3-springboot`（Spring Boot 3 + Vue 3，含 RBAC 权限体系、JWT 认证、Redis 登录态缓存，健康检查 `/api/health`）。
+
+## 导入应用的 MySQL 迁移：执行边界与红线
+
+只讲**导入应用选「直连已有的两个库」+ 引擎 MySQL** 这一条路。判据的来龙去脉在 ADR-0083（直连）、
+ADR-0084（连接登记与两个命名空间）、ADR-0085（台账搬平台库）、ADR-0086（结构快照）、
+ADR-0087（MySQL 驱动与判断层）。改这块之前先读 ADR-0087 的那张边界表，别凭印象补「幂等」。
+
+代码落点：`app/deploy/mysqlrun.py`（分段状态机、`parse_guard` / `guard_query` / `plan_statements`、
+`run_file`、`fetch_structure`）；编排 `app/deploy/sqlrun.py::run_external_sqlchange` →
+`_run_external_mysql`。
+
+分派点要分开说，两侧不对称：
+
+- **执行侧是单点**：`externaldb.migrate_context()` 自己判 `db_mode`，三处入口（起预览、发布、
+  REST `POST /{app_id}/sqlchange/apply`）都从它拿 `PlatformLedger` 或 None，调用点不重复判
+  （010-B 的审查轮漏的就是第三个入口）。注意那个 apply 端点**当前没有界面入口**——
+  `frontend/src/api/index.js` 里没有对应函数，面板要等一张单独的票。
+- **读取侧不是单点**：`sqlrun.ledger_state()` 收的是 `external: bool`（`sqlrun.py:458`），
+  这个布尔在三个调用点各写各的——`api/apps.py:888` 与 `:916` 用
+  `_db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL`，`agent/diag_tools.py:89` 用
+  `externaldb.is_external(m)`。语义相同、拼法两种，正是 `externaldb.py` 里那段「同一条规则写两遍
+  早晚漂移」注释所防的东西。收成单点归票 015-B，**别在这份指南里把它说成已经收口了**。
+
+硬性红线，违反即为错：
+
+- 平台**永不**为导入应用建库 / 删库 / 代跑 `GRANT`；台账只写平台库的 `app_sqlchange_ledger`
+  （`changelog/V20261210_01_sqlchange_ledger.sql`），一个字都不进客户的库。
+- 同库判定比三元组 `(host, port, database)`（归一化后比），dev == prod 是**硬拒**不是提示。
+- 口令永不进 `app.json`（AI 读得到）：登记只走 `dbcred.<slug>.<env>`，键名按 `CONN_KEYS` 白名单收。
+  顺序是**先校验原始键名（`connection_problems`）再归一落盘（`conn_from_raw`）**——反过来就把
+  白名单外的键静默丢掉了：口令带进了 `app.json` 却一条报错都不产生。
+- 不改 `zerocode-sqlrunner:2` 的镜像 tag，也不改 `app/deploy/sqlrunner/run.sh`：那个 tag 写死在 v1 的
+  compose 模板里，动它就撞「平台自建五栈的 compose 渲染与产物逐字节不变」这条回归红线（ADR-0085 决策 2）。
+
+与 PostgreSQL 那条路**不一样**的三处，都是刻意的：
+
+| 事项 | PG（存量 + 直连） | MySQL（票 011） |
+| --- | --- | --- |
+| 执行位置 | 一次性容器里的 `psql`（**容器视角**地址） | 平台进程 + `aiomysql`（**宿主视角**地址，ADR-0087 决策 2/5） |
+| 容器侧预检能到哪 | 握手级（`psql SELECT 1`） | 端口级（`nc -z`）——runner 镜像没有 MySQL 客户端，判据在 `externaldb.CONTAINER_HANDSHAKE_ENGINES` |
+| 幂等从哪来 | `psql --single-transaction` + 文件级台账 | **只有「重试可达」**：跑该文件之前把待判对象按对象去重查一遍 `information_schema`，再逐句决定跑还是跳过，加上同一份文件级台账 |
+
+判断层覆盖到哪些形态、覆盖不到的怎么表现，2026-12-10 在真 MySQL 8 上逐形态实测过：
+
+| 语句形态 | `parse_guard` | 部分失败后重试 |
+| --- | --- | --- |
+| `CREATE TABLE t (...)` | 判 `information_schema.tables` | 跳过已建，继续推进 |
+| `ALTER TABLE t ADD COLUMN c ...`（单子句） | 判 `information_schema.columns` | 跳过已加，继续推进 |
+| `CREATE INDEX i ON t (...)` | 判 `information_schema.statistics` | 跳过已建，继续推进 |
+| `ALTER TABLE ... ADD a, ADD b`（多个可识别子句） | `{"kind":"multi"}`，**不判** | 原样重放 → 实测撞 `1060 Duplicate column name` |
+| `CHANGE COLUMN` / `ADD INDEX`(子句) / `RENAME TABLE` | 不判（返回 None） | 原样重放 → 实测 `1054 Unknown column` / `1061 Duplicate key name` / `1050 Table already exists` |
+| `DROP ...` | **永不判** | 原样重放：实测 `ALTER TABLE t DROP COLUMN c` 撞 `1091 Can't DROP 'c'`。删不掉要报错，不许变静默跳过 |
+| DML | 不判 | 作者负责幂等（契约要求），文件级台账保证「每环境一次」 |
+
+两个容易读错的点：`{"kind":"multi"}` 的判据是**可识别子句数 ≠ 1**（`mysqlrun.py:271`），所以
+`ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4` 这种**零**个 ADD/DROP/CHANGE 子句的单操作也落进
+multi——行为仍是「不判、原样执行」，但按「多子句」理解会误读那一格。另一条是查齐的时机：
+`fetch_exists` 在**进入执行循环之前**按对象去重查一遍，所以同一个文件里把同一对象建两遍，
+第二遍不会被跳过——判断层服务的是「跨重试推进」，不是「文件内去重」。
+
+两条施工纪律：
+
+1. **`mysqldump` 的可执行注释 `/*!50041 ... */` 一律抛 `UnsupportedScript` 拒绝执行**，不许当注释丢掉。
+   MySQL 会执行里面的内容，丢掉就是触发器 / 存储过程静默失踪而台账记 success。优化器 hint
+   `/*+ ... */` 相反，按代码保留。未闭合块注释整段交出去让后端报错（与「丢掉」是两种命运）。
+2. **对外表述只说「重试可达」，不说「已支持幂等」**。多子句 ALTER 之类的形态是**大声失败**，
+   用户文档（`docs/user-manual.md` 第 12 章「导入应用直连外部库时，MySQL 的两条限制」与第 19 章
+   常见问题）与界面文案都按这个口径写；把它写成承诺书，第一次撞上 1060 的工单就会来打脸。
+
+依赖与离线交付：`requirements.txt` 里是 **`aiomysql` + `cryptography` 两行**，后者不是可选项——
+MySQL 8 默认认证 `caching_sha2_password` 缺它连不上任何一台标准 MySQL 8（真栈第一次跑就撞在这），
+而 aiomysql 并不传递依赖它。这两行缺失在开发机上看不出来，只在**内网无网的新装环境**暴露，
+所以钉成了护栏测试 `tests/test_build_output.py::test_requirements_declare_mysql_driver_and_auth`；
+交付文档要写明镜像源必须能取到它们。分段语义与 `frontend/src/utils/sqlSplit.js` 是**两份实现**
+（跨语言无法复用），改切分规则必须同步改另一份。
 
 ## 环境变量
 

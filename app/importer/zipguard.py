@@ -1,4 +1,4 @@
-# app/import/zipguard.py
+# app/importer/zipguard.py
 """导入包守卫（票 002 / 规格 US-02）：把用户上传的 zip 安全地铺成一棵目录树。
 
 两类处置，共同不变式是**都不静默丢弃**：
