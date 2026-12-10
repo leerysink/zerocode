@@ -217,6 +217,34 @@ async def test_partial_failure_becomes_retriable():
     assert db.executed == ["INSERT INTO note VALUES (1)"]      # 没有再建一次表
 
 
+async def test_existence_is_queried_before_any_execute_and_deduped_per_object():
+    """判断层的「查」与「跑」分两段：进循环之前按对象去重查齐（`fetch_exists`），不是每句现查。
+
+    钉住它是因为用户手册、开发指南与 ADR-0087 的「实测复核」都按这个语义写措辞。可接受的后果
+    也要认下来：同一个文件里把同一对象建两遍，第二遍照样送出去——判断层管的是跨重试推进，
+    不是文件内去重。
+    """
+    calls = []
+
+    async def query(sql, params):
+        calls.append(("query", params.get("table"), params.get("column")))
+        return 0
+
+    async def execute(sql):
+        calls.append(("execute", sql[:24]))
+
+    script = ("CREATE TABLE d1 (id int);\n"
+              "CREATE TABLE d1 (id int);\n"          # 同对象第二次：键相同，只查一次
+              "ALTER TABLE d1 ADD COLUMN a int;\n")
+    got = await mysqlrun.run_file({"db": "d"}, script, query=query, execute=execute)
+    kinds = [c[0] for c in calls]
+    assert kinds[:2] == ["query", "query"] and "execute" not in kinds[:2], calls
+    assert kinds[2:] == ["execute"] * 3, calls       # 查齐之后才开跑，跑的过程中不再回头查
+    assert [c for c in calls if c[0] == "query"] == [("query", "d1", None),
+                                                     ("query", "d1", "a")], calls
+    assert got["skipped"] == 0 and got["applied"] == 3, got
+
+
 async def test_failure_stops_and_reports_the_reason():
     """MySQL 没有文件级事务，一句失败就停在句上——原因必须带出去，否则面板只有一个退出码。"""
     async def boom(sql):
