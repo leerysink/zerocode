@@ -321,3 +321,147 @@ async def test_mysql_path_honours_the_file_level_ledger(client, tmp_path, monkey
                                                                "password": "p"})
     assert got["ok"] is True, got
     assert ran == ["INSERT INTO note VALUES (2);"], ran      # 只有未记账的那个跑了
+
+
+# ==================== 审查轮：静默丢失的三条（宁可拒绝，不许猜）====================
+
+def test_multi_clause_alter_is_never_guarded():
+    """反例（审查实测）：`ADD COLUMN a, ADD COLUMN b` 里 a 已存在 → 整句 skip → b 永不被加上。
+
+    语句级判断只在「一条语句 = 一个变更」时成立。多子句必须退回原样执行，
+    宁撞 1060 大声报错，也不静默跳过（静默跳过会让台账记 success，结构从此缺一块）。
+    """
+    g = mysqlrun.parse_guard("ALTER TABLE note ADD COLUMN a int, ADD COLUMN b text")
+    assert g == {"kind": "multi"}, g
+    plan = mysqlrun.plan_statements(["ALTER TABLE note ADD COLUMN a int, ADD COLUMN b text"],
+                                   {("column", "note", "a"): True}, "db")
+    assert plan[0]["action"] == "run", plan[0]
+
+
+def test_add_column_with_index_clause_is_multi():
+    assert mysqlrun.parse_guard("ALTER TABLE t ADD COLUMN a int, ADD INDEX i (a)") == {"kind": "multi"}
+
+
+def test_single_clause_still_guarded():
+    assert mysqlrun.parse_guard("ALTER TABLE t ADD COLUMN a int") == {"kind": "column",
+                                                                     "table": "t", "column": "a"}
+
+
+def test_comma_inside_parens_is_not_a_clause_separator():
+    """括号里的逗号是列表不是子句分隔；而两个**真变更**并列时必须整体拒绝判断。"""
+    # 两个真实子句：跳过会导致 MODIFY 丢失 → 必须 multi（照原样执行，宁撞 1060）
+    assert mysqlrun.parse_guard(
+        "ALTER TABLE t ADD COLUMN a int, MODIFY COLUMN b text") == {"kind": "multi"}
+    # 索引定义里的逗号不拆子句：这仍然是一句 CREATE INDEX
+    ok = mysqlrun.parse_guard("CREATE INDEX i ON t (a, b)")
+    assert ok == {"kind": "index", "table": "t", "index": "i"}, ok
+    # 算法/注释这类修饰子句不改「一个真变更」的事实，仍可安全判断
+    assert mysqlrun.parse_guard(
+        "ALTER TABLE t ADD COLUMN a geometry, ALGORITHM=INPLACE") == {
+            "kind": "column", "table": "t", "column": "a"}
+
+
+def test_executable_comment_is_refused_not_dropped():
+    """mysqldump 的 `/*!50041 SELECT 1 */` 会被 MySQL **执行**；当注释丢掉就是静默丢结构。"""
+    with pytest.raises(mysqlrun.UnsupportedScript, match="可执行注释"):
+        mysqlrun.split_mysql_statements("/*!50041 START TRANSACTION */;\nSELECT 1;\n")
+
+
+def test_hint_comment_is_allowed_through_as_code():
+    """优化器 hint `/*+ ... */` 不是注释而是语句的一部分，同样不许丢。"""
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements("SELECT /*+ MAX_EXEC_TIME(1) */ 1;")]
+    assert got == ["SELECT /*+ MAX_EXEC_TIME(1) */ 1"]
+
+
+def test_unclosed_block_comment_keeps_the_statement():
+    """未闭合的 /* 必须整段交出去让后端报错（与 sqlSplit.js 同规则），不能当纯注释丢掉。"""
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements("/* oops\nSELECT 1;")]
+    assert len(got) == 1 and "SELECT 1" in got[0], got
+
+
+def test_backslash_escape_inside_string_is_honoured():
+    """mysqldump 默认写 `\'`。当闭合引号处理会把两句并成一句（审查实测错切）。
+
+    注意反斜杠数量：`'a\\'b'` 在 Python 源里要写两遍，否则字符串里根本没有反斜杠，
+    测试喂进去的是 `('a'b')` 这种非法 SQL——上一版就假在这。
+    """
+    src = "INSERT INTO t VALUES ('a\\'b');\nSELECT 1;\n"
+    assert "\\" in src, "夹具自己走样了，测不到转义"
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements(src)]
+    assert got == ["INSERT INTO t VALUES ('a\\'b')", "SELECT 1"], got
+
+
+def test_double_quote_escape_still_works():
+    """标准 SQL 的 `''` 转义不许被反斜杠改动带坏。"""
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements(
+        "INSERT INTO t VALUES ('it''s;');\nSELECT 1;")]
+    assert got == ["INSERT INTO t VALUES ('it''s;')", "SELECT 1"], got
+
+
+def test_double_dash_needs_whitespace_to_be_a_comment():
+    """MySQL 的 `--` 必须后跟空白才算注释；`SET a=b--1` 里那是减法，吞掉行尾分号就会漏执行。"""
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements("SET @x = 1--2;\nSELECT 1;")]
+    assert len(got) == 2, got
+    assert got[0] == "SET @x = 1--2"
+
+
+def test_statement_without_terminator_before_delimiter_is_not_lost():
+    """上一条没有结尾分号、紧跟 DELIMITER 行时，原来整段被丢掉。"""
+    got = [s["sql"] for s in mysqlrun.split_mysql_statements(
+        "SELECT 1\nDELIMITER ;;\nCREATE PROCEDURE p() BEGIN SELECT 1; END;;\n")]
+    assert any("SELECT 1" == s for s in got), got
+    assert any(s.startswith("CREATE PROCEDURE") for s in got), got
+
+
+# ==================== 台账不许因为异常而漏记 ====================
+
+async def test_run_file_exception_still_leaves_a_ledger_row(client, tmp_path, monkeypatch):
+    """连不上/驱动抛错时循环会被打断，**已经 applied 的前几个文件必须仍然记账**。
+
+    否则下次执行会把它们当成从没跑过——裸 INSERT 直接翻倍（审查实测：异常逃出循环，
+    record_ledger 从未被调用）。
+    """
+    from app.deploy import mysqlrun as _m
+    from app.deploy import sqlrun as _sqlrun
+    sf = client.app.state.session_factory
+    app = await _make_app(sf, tmp_path, "myerr", [])
+    d = tmp_path / "apps" / "myerr" / "sqlchange"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "V20260101_01_a.sql").write_text("SELECT 1;", encoding="utf-8", newline="")
+    (d / "V20260102_01_b.sql").write_text("SELECT 2;", encoding="utf-8", newline="")
+
+    async def flaky(cred, sql_text, **kw):
+        if "SELECT 2" in sql_text:
+            raise RuntimeError("(2003, "
+                               "Can't connect to MySQL server)")
+        return {"ok": True, "applied": 1, "skipped": 0, "failed": None, "log": "APPLIED ok"}
+    monkeypatch.setattr(_m, "run_file", flaky)
+    pl = _sqlrun.PlatformLedger(sf=sf, app_id=app["id"], host="h", port=3306, engine="mysql")
+    got = await _sqlrun.run_external_sqlchange(pl, app_dir=tmp_path / "apps" / "myerr", env="dev",
+                                              cred={"db": "d", "user": "u", "password": "p"})
+    assert got["ok"] is False
+    rows = await _sqlrun.read_ledger(sf, app_id=app["id"], env="dev")
+    done = {r["filename"]: r for r in rows}
+    assert done.get("V20260101_01_a.sql", {}).get("success") is True, rows   # 第一个保住了
+    assert done.get("V20260102_01_b.sql", {}).get("success") is False, rows
+    assert "2003" in (done.get("V20260102_01_b.sql", {}).get("error") or ""), rows
+
+
+# ==================== 大小写与引擎字段的一致性 ====================
+
+def test_guard_query_matches_table_name_exactly():
+    """`LOWER(table_name)` 在 lower_case_table_names=0 的实例上会把 `Log` 当成 `log` 已存在。"""
+    q = mysqlrun.guard_query({"kind": "table", "table": "Log"}, "db")
+    assert "LOWER(table_name)" not in q["sql"], q["sql"]
+    assert "LOWER(column_name)" in mysqlrun.guard_query(
+        {"kind": "column", "table": "t", "column": "A"}, "db")["sql"]   # 列名本来就不区分
+
+
+async def test_engine_is_case_insensitive_everywhere():
+    """app.json 里写 "MySQL" 不许出现「校验放行、执行拒绝、取结构按 MySQL」三处三答案。"""
+    from app.deploy import externaldb as _e
+    problems = _e.connection_problems({
+        "dev": {"host": "h", "port": 3306, "database": "d", "user": "u", "engine": "MySQL"},
+        "prod": {"host": "h", "port": 3306, "database": "p", "user": "u", "engine": "MySQL"}})
+    assert problems == [], problems
+    assert _e.conn_from_raw({"engine": "MySQL"})["engine"] == "mysql"

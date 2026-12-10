@@ -2747,6 +2747,22 @@ def test_requirements_declare_greenlet_for_the_async_engine():
     assert re.search(r"^sqlalchemy\[[^\]]*\basyncio\b[^\]]*\]", req, re.MULTILINE), (
         "requirements.txt 里的 sqlalchemy 必须带 [asyncio] extra，否则新装环境拿不到 greenlet")
 
+def test_requirements_declare_mysql_driver_and_auth():
+    """回归：外部直连的 MySQL 迁移靠 `aiomysql` 执行，而 MySQL 8 的默认认证要 `cryptography`。
+
+    少任何一条都不会在开发机上暴露：本机 venv 早装过，构建机也拉得到。真正会炸的是
+    **内网无网的新装环境**——平台镜像构建期装依赖时缺包，起容器才报
+    `No module named 'aiomysql'`；只装驱动不装 cryptography 时连一台标准 MySQL 8 都
+    握不上手（`caching_sha2_password` 需要 RSA 加密），报错只有一句
+    "Package 'cryptography' is required"。所以这两行必须显式写在 requirements.txt 里，
+    不能指望传递依赖：aiomysql 依赖 pymysql，但**不**依赖 cryptography。
+    """
+    req = (bo.REPO_ROOT / "requirements.txt").read_text(encoding="utf-8")
+    assert re.search(r"^aiomysql\b", req, re.MULTILINE), "缺 aiomysql：外部 MySQL 无法迁移"
+    assert re.search(r"^cryptography\b", req, re.MULTILINE), (
+        "缺 cryptography：MySQL 8 默认 caching_sha2_password 认证连不上")
+
+
 
 # ---------------------------------------------------------------- 部署根运行期取值（ADR-0034）
 

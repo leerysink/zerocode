@@ -24,10 +24,27 @@ DELIMITER_RE = re.compile(r"^\s*DELIMITER\s+(\S+)\s*$", re.I)
 _WS = " \t\r\n"
 
 
+class UnsupportedScript(RuntimeError):
+    """脚本里有平台**无法安全切分**的构造。
+
+    策略是拒绝而不是猜：这类构造一旦被当注释丢掉，台账会记 success，而客户的库里根本没有
+    那个对象——静默丢结构比一次红着的失败坏得多（ADR-0087）。
+    """
+
+
 def _skip_quoted(text: str, i: int, quote: str) -> int:
-    """返回引号结束后的下标；没闭合返回 -1。`''` / `""` 是转义而不是闭合（与 JS 版一致）。"""
+    """返回引号结束后的下标；没闭合返回 -1。
+
+    `''` / `""` 与**反斜杠转义**都要认——后者是 mysqldump 的默认输出（`'a\\'b'`）。
+    只认 doubled quote 的话，含撇号的数据行会把闭合引号吃掉、把后面几条语句并成一条。
+    反引号标识符没有反斜杠转义这回事，所以只对两种引号生效。
+    """
+    escaped = quote in ("'", '"')
     j = i + 1
     while j < len(text):
+        if escaped and text[j] == "\\":
+            j += 2
+            continue
         if text[j] == quote:
             if j + 1 < len(text) and text[j + 1] == quote:
                 j += 2
@@ -43,9 +60,14 @@ def _skip_line_comment(text: str, i: int) -> int:
 
 
 def _skip_block_comment(text: str, i: int) -> int:
-    """MySQL 的 `/* */` 不嵌套（与 PG 不同），找第一个 `*/` 即为终点。"""
+    """MySQL 的 `/* */` 不嵌套（与 PG 不同），找第一个 `*/` 即为终点；未闭合返回 -1。
+
+    返回 -1 而不是 `len(text)` 是有意的：未闭合块注释必须整段交出去让后端报错。
+    当成「注释到文末」丢掉，`/* oops\\nSELECT 1;` 就成了「没有可执行内容」，
+    然后台账记 success——那是静默丢结构。
+    """
     end = text.find("*/", i + 2)
-    return len(text) if end == -1 else end + 2
+    return -1 if end == -1 else end + 2
 
 
 def _region_end(text: str, i: int) -> int:
@@ -56,10 +78,22 @@ def _region_end(text: str, i: int) -> int:
     if ch == "#":
         return _skip_line_comment(text, i)
     if ch == "-" and i + 1 < len(text) and text[i + 1] == "-":
-        # MySQL 的 `--` 严格说要求后跟空白，但把 `--foo` 当标识符处理更危险；
-        # 与 JS 版一致按行注释跳过（真实 MySQL 也只会把它当注释报错，不会执行）。
-        return _skip_line_comment(text, i)
+        # MySQL 的规则是 `--` 后必须跟空白或行尾才算注释。无条件当注释会吞掉
+        # `SET @x = 1--2` 的行尾分号，这条语句因此与下一条并成一条（审查实测）。
+        nxt = text[i + 2] if i + 2 < len(text) else "\n"
+        if nxt in " \t\r\n":
+            return _skip_line_comment(text, i)
+        return i
     if ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
+        after = text[i + 2] if i + 2 < len(text) else ""
+        if after == "!":
+            # `/*!50041 ... */` 是 mysqldump 的**可执行注释**：MySQL 会执行里面的内容。
+            # 当注释丢掉就是触发器 / 存储过程 / SET 静默失踪，台账却记 success。
+            raise UnsupportedScript(
+                "检测到 mysqldump 的可执行注释 /*!...*/：平台执行器不解释它，"
+                "整段会被当成注释丢掉。请在导入前把它展开成普通 SQL")
+        if after == "+":
+            return i            # 优化器 hint 是语句的一部分：按代码走，原样保留
         return _skip_block_comment(text, i)
     return i
 
@@ -112,6 +146,9 @@ def split_mysql_statements(text) -> list[dict]:
                 end = n if nl == -1 else nl
                 m = re.match(r"\s*DELIMITER\s+(\S+)", text[j:end], re.I)
                 if m:
+                    # 先结算已累计的一段：上一条语句没有结尾分号时（`SELECT 1\nDELIMITER ;;`）
+                    # 直接搬走 seg_start 会把整条静默丢掉（审查实测）。
+                    _push(out, text, seg_start, j, seg_line)
                     delim = m.group(1)
                     line += 1 if end < n else text[j:end].count("\n")
                     i = seg_start = end + 1
@@ -165,10 +202,10 @@ _NAME = rf"({_IDENT}(?:\.{_IDENT})?)"
 CREATE_TABLE = re.compile(rf"^CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_NAME}",
                           re.I)
 CREATE_TABLE_GUARDED = re.compile(r"^CREATE\s+(?:TEMPORARY\s+)?TABLE\s+IF\s+NOT\s+EXISTS", re.I)
+ALTER_TABLE = re.compile(rf"^ALTER\s+TABLE\s+{_NAME}\s+", re.I)
 ADD_COLUMN = re.compile(
-    rf"^ALTER\s+TABLE\s+{_NAME}\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"
-    rf"(?:`?([A-Za-z0-9_$]+)`?|\()", re.I)
-ADD_COLUMN_GUARDED = re.compile(r"^ALTER\s+TABLE\s+.+?\bADD\b.+?\bIF\s+NOT\s+EXISTS\b", re.I)
+    r"^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?`?([A-Za-z0-9_$]+)`?", re.I)
+ADD_COLUMN_GUARDED = re.compile(r"^ADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\b", re.I)
 CREATE_INDEX = re.compile(rf"^CREATE\s+(?:UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?INDEX\s+{_NAME}"
                           rf"\s+ON\s+{_NAME}", re.I)
 
@@ -176,6 +213,40 @@ CREATE_INDEX = re.compile(rf"^CREATE\s+(?:UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?INDE
 def _clean_name(raw: str) -> str:
     """`db`.`tbl` → db.tbl：反引号是引用符号，不是名字的一部分。"""
     return ".".join(part.strip("`") for part in str(raw or "").split("."))
+
+
+def _top_level_clauses(rest: str) -> list[str]:
+    """按**顶层逗号**切 ALTER 的子句列表（括号与引号里的逗号不算分隔）。"""
+    out, depth, i, start = [], 0, 0, 0
+    while i < len(rest):
+        ch = rest[i]
+        if ch in ("'", '"', "`"):
+            j = _skip_quoted(rest, i, ch)
+            if j == -1:
+                break
+            i = j
+            continue
+        if ch == "/" and i + 1 < len(rest) and rest[i + 1] == "*":
+            j = _skip_block_comment(rest, i)
+            if j == -1:
+                break
+            i = j
+            continue
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(rest[start:i].strip())
+            start = i + 1
+        i += 1
+    tail = rest[start:].strip()
+    if tail:
+        out.append(tail)
+    return out
+
+
+CLAUSE_HEAD = re.compile(r"^(ADD|ALTER|MODIFY|CHANGE|DROP|RENAME)\b", re.I)
 
 
 def parse_guard(sql):
@@ -190,30 +261,34 @@ def parse_guard(sql):
     m = CREATE_TABLE.match(s)
     if m and not CREATE_TABLE_GUARDED.match(s):
         return {"kind": "table", "table": _clean_name(m.group(1))}
-    m = ADD_COLUMN.match(s)
-    if m and not ADD_COLUMN_GUARDED.match(s):
-        col = m.group(2)
-        if col and col not in ("(", "CONSTRAINT", "PRIMARY", "INDEX", "KEY", "UNIQUE"):
-            return {"kind": "column", "table": _clean_name(m.group(1)),
-                    "column": col.strip("`")}
-        return None                     # ADD CONSTRAINT/KEY 等交给下一条或原样执行
+    m = ALTER_TABLE.match(s)
+    if m:
+        # 一条 ALTER 带多个子句时**绝不加判断**：只看着第一个子句决定整句跑不跑，
+        # 会出现「a 已存在 → 整句跳过 → b 永远加不上」，台账还记 success（审查实测）。
+        # 退回原样执行至少会撞 1060 大声失败。多子句的正确写法是一句一个变更。
+        clauses = [c for c in _top_level_clauses(s[m.end():].strip())
+                   if CLAUSE_HEAD.match(c)]
+        if len(clauses) != 1:
+            return {"kind": "multi"}
+        col = ADD_COLUMN.match(clauses[0])
+        if col and not ADD_COLUMN_GUARDED.match(clauses[0]):
+            name = col.group(1)
+            if name and name.upper() not in ("CONSTRAINT", "PRIMARY", "INDEX", "KEY", "UNIQUE"):
+                return {"kind": "column", "table": _clean_name(m.group(1)),
+                        "column": name.strip("`")}
+        return None                     # CHANGE/DROP/ADD INDEX 等：交给原样执行
     m = CREATE_INDEX.match(s)
-    if m and m.group(1).upper() != "UNIQUE":
+    if m:
         return {"kind": "index", "table": _clean_name(m.group(2)),
                     "index": m.group(1).strip("`")}
     return None
 
 
-def guard_key(guard) -> tuple:
-    """存在性的稳定键。查询侧与计划侧必须用同一个函数，否则两边拼法一漂移就永远判「不存在」。"""
-    if not guard:
-        return ()
-    return tuple([guard["kind"], guard.get("table", "")]
-                 + [guard[k] for k in ("column", "index") if guard.get(k)])
-
-
+# 表名/库名**精确匹配**：Linux 默认 lower_case_table_names=0 时它们是大小写敏感的，
+# 用 LOWER() 会把已存在的 `log` 当成 `Log` 已存在而跳过建表。列名与索引名 MySQL 本身不区分，
+# 继续用 LOWER 反而更稳。
 _TABLE_SQL = ("SELECT COUNT(*) AS n FROM information_schema.tables "
-              "WHERE LOWER(table_schema) = LOWER(:schema) AND LOWER(table_name) = LOWER(:table)")
+              "WHERE table_schema = BINARY :schema AND table_name = BINARY :table")
 _COLUMN_SQL = ("SELECT COUNT(*) AS n FROM information_schema.columns "
                "WHERE LOWER(table_schema) = LOWER(:schema) AND LOWER(table_name) = LOWER(:table) "
                "AND LOWER(column_name) = LOWER(:column)")
@@ -339,8 +414,13 @@ async def _run_with(cred, sql_text, schema, query, execute, on_note) -> dict:
         applied += 1
         lines.append(f"APPLIED {p['sql'][:80]}")
         await _maybe(on_note, ("applied", p["sql"]))
+    note = None
+    if failed is None and skipped and not applied:
+        # 一句都没执行却记 success：可能是「上次已做完」，也可能是判断层误判。
+        # 把这个事实留在台账里，面板上才看得见「这个文件其实什么都没做」。
+        note = f"all-statements-already-present: {skipped} 句被判断层跳过"
     return {"ok": failed is None, "applied": applied, "skipped": skipped,
-            "failed": failed, "log": "\n".join(lines)}
+            "failed": failed, "note": note, "log": "\n".join(lines)}
 
 
 # ==================== 结构快照（非 PG 的取结构，票 010-D 留的空白）====================

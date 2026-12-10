@@ -69,6 +69,32 @@ MySQL 那一笔。它难的不是连上去，而是两件事：
    那是把闸门换成橡皮图章。同理 DML 不判断：它的幂等是文件作者的责任，台账保证「每文件一次」
    已经足够。
 
+## 判断层的准确边界（不是「MySQL 迁移从此幂等」）
+
+判断层覆盖得到多少，必须写清楚多少——否则 ADR 会变成一张让人误以为安全的承诺书。
+审查轮逐条实测后，边界如下：
+
+| 语句形态 | 是否判断 | 部分失败后重试 |
+|---|---|---|
+| `CREATE TABLE t (...)`（无 IF NOT EXISTS） | 判 `information_schema.tables` | 可推进 |
+| `ALTER TABLE t ADD COLUMN c ...`（单子句） | 判 `information_schema.columns` | 可推进 |
+| `CREATE INDEX i ON t (...)`（单子句） | 判 `information_schema.statistics` | 可推进 |
+| `ALTER TABLE ... ADD a, ADD b`（多子句） | **不判**（`{"kind":"multi"}`），照原样执行 | 撞 1060 大声失败 |
+| `ADD INDEX` / `ADD CONSTRAINT` / `CHANGE COLUMN` / `RENAME TABLE` / `DROP ...` | 不判 | 撞 1050/1091 大声失败 |
+| DML（`INSERT`/`UPDATE`） | 不判 | 由作者写幂等（`INSERT IGNORE` / `ON DUPLICATE KEY`）|
+
+三条刻意的取舍：
+
+- **多子句 ALTER 绝不判断**。只按第一个子句决定整句跑不跑，会出现「`a` 已存在 → 整句跳过 →
+  `b` 永远加不上」，而台账记 success——那是**静默丢结构**，比一次红着的 1060 坏得多。
+  正确写法是一句一个变更（数据轨契约本来就这么要求）。
+- **不认识的形态宁可拒绝也不许静默跳过**。判断层的收益只到「常见 DDL 可重试」为止；
+  剩下的靠文件级台账 + 大声失败兜住。把它宣传成「MySQL 迁移幂等了」是不实的。
+- **`mysqldump` 的可执行注释 `/*!50041 ... */` 直接拒绝执行**（抛 `UnsupportedScript`）。
+  MySQL 会执行里面的内容，而任何把它当注释丢掉的处理都会让触发器/存储过程静默失踪、
+  台账照样记 success。与其猜，不如让人把它展开成普通 SQL 再导入。
+  优化器 hint `/*+ ... */` 按代码保留，不丢。
+
 ## 备选方案
 
 - **让作者自己写幂等 SQL**（PG 那条路的常规做法）：零实现成本。否——MySQL 没有那些语法，
@@ -80,6 +106,28 @@ MySQL 那一笔。它难的不是连上去，而是两件事：
   async + asyncpg）多一层胶水，且平台里会出现两种连接形态。
 - **不做非 PG，遇到 MySQL 就拒收**：零成本。否——MySQL 项目在客户侧太常见，与「通用程序接入」
   的初衷相左（ADR-0077 已把这列为退化档，只在驱动装不上时才用）。
+
+## 审查轮（只读代理审 `5d27dc2`）修掉的静默丢失
+
+三条都属于同一类：**判断层自己成了静默丢结构的源头**。单测全绿，因为它们错在接缝之间。
+
+1. **多子句 ALTER 只按第一个子句判断** → `ADD COLUMN a, ADD COLUMN b` 在 a 已存在时整句跳过，
+   `b` 永远加不上且台账记 success。改为多子句一律不判（见「判断层的准确边界」）。
+2. **未闭合块注释与 mysqldump 可执行注释被当注释丢掉** → `/* oops\nSELECT 1;` 与
+   `/*!50003 TRIGGER ...*/;` 都产出「零条语句」，ok=True、什么都没做。
+   改为：未闭合整段交出去让后端报错（与前端 `sqlSplit.js` 同规则——此前两份实现在这条上
+   行为相反，而所谓「靠同名测试对齐」并不成立，JS 侧的用例名全是中文，没有一条同名）；
+   可执行注释抛 `UnsupportedScript` 明确拒绝。
+3. **`run_file` 抛出的异常逃出循环** → `record_ledger` 永不执行，本批已 applied 的文件没有台账，
+   下次全量重放、裸 INSERT 翻倍。改为异常也走记账（含此前已完成的行）。
+
+另外三条一致性与安全边界：`connection_problems` 的 engine 没归一大小写，导致
+`"MySQL"` 在校验/执行/取结构三处得到三种答案；`guard_query` 用 `LOWER(table_name)` 比表名，在
+`lower_case_table_names=0` 的实例上会把 `log` 当成 `Log` 已存在而跳过建表，改为表名精确匹配、
+列名与索引名仍大小写不敏感；删掉一条永远走不到的 `UNIQUE` 死分支与一个未被引用的 `guard_key`。
+
+交付面补了护栏测试 `test_requirements_declare_mysql_driver_and_auth`：这两行依赖缺失只在
+**内网无网的新装环境**暴露（开发机早就装过），所以把它钉成测试而不是留在注释里。
 
 ## 后果
 

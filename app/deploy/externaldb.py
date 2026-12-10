@@ -317,6 +317,8 @@ def connection_problems(dbs) -> list[str]:
         for field_name in _REQUIRED:
             if not str(conn.get(field_name) or "").strip():
                 problems.append(f"{env} 侧的库连接缺 {field_name}")
+        # 大小写归一必须在校验这里就做掉：否则 `"engine":"MySQL"` 会被校验放行、
+        # 执行层报「未交付」、取结构又按 MySQL 走——同一个值三处三个答案（审查实测）。
         engine = str(conn.get("engine") or "").strip().lower()
         if engine not in ENGINE_DEFAULT_PORTS:
             known = " / ".join(sorted(ENGINE_DEFAULT_PORTS))

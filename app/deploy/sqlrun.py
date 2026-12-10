@@ -420,7 +420,17 @@ async def _run_external_mysql(sf, app_id, env, sql_dir, cred, pl, on_log, pendin
             failed = f"READ {rel}: {e}"
             lines.append(f"FAIL {rel}")
             break
-        got = await mysqlrun.run_file(cred, text_)
+        try:
+            got = await mysqlrun.run_file(cred, text_)
+        except Exception as e:                 # noqa: BLE001
+            # 连接层抛错（2003/1045 之类）必须**照样记账**：否则这一批里前面已经
+            # 执行过的文件没有台账，下次会被整段重放，裸 INSERT 直接翻倍（审查实测）。
+            rel_md5 = _file_md5(f)
+            await record_ledger(sf, app_id=app_id, env=env, results=plan_rows + [
+                {"filename": rel, "success": False, "checksum": rel_md5,
+                 "error": f"{type(e).__name__}: {e}"[:500]}])
+            return {"ok": False, "code": 2,
+                    "log": "\n".join(lines + [f"FAIL {rel}", f"{type(e).__name__}: {e}"])}
         if on_log:
             for ln in (got.get("log") or "").splitlines():
                 out = on_log(ln)
@@ -431,7 +441,7 @@ async def _run_external_mysql(sf, app_id, env, sql_dir, cred, pl, on_log, pendin
             lines.append(f"OK {rel}")
             lines.append(got["log"])
             plan_rows.append({"filename": rel, "success": True, "checksum": marks[rel],
-                              "error": got.get("failed")})
+                              "error": got.get("note")})
         else:
             lines.append(f"FAIL {rel}")
             lines.append(got["log"])
