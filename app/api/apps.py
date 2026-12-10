@@ -795,7 +795,11 @@ async def _run_sqlchange(sf, app: dict, hub) -> None:
         if not cred:
             raise DeployError("dev 数据库凭据缺失，无法执行 sqlchange 迁移", status=409)
         root = await engine._app_root(sf, app)     # 引擎内部助手：应用页读工作区根的唯一复用点
-        res = await sqlrun.run_sqlchange(root, "dev", cred, on_log=on_log)
+        pl = externaldb.migrate_context(sf, app_id=app_id, env="dev",
+                                       manifest=engine.render_meta(app, root))
+        res = (await sqlrun.run_external_sqlchange(pl, app_dir=root, env="dev", cred=cred,
+                                                  on_log=on_log) if pl
+               else await sqlrun.run_sqlchange(root, "dev", cred, on_log=on_log))
     except Exception as e:
         res = {"ok": False, "code": -1, "log": str(e)}
     hub.publish(app_id, {"app_id": app_id, "type": "migrate_result", "env": "dev", **res})
@@ -805,19 +809,13 @@ async def _run_sqlchange(sf, app: dict, hub) -> None:
 async def sql_apply(request: Request, app_id: int):
     """执行 sqlchange 迁移（面板上那个「执行迁移」按钮）。
 
-    外部直连的应用**不走这条路**：`run_sqlchange` 不传 `TARGET_HOST`，`run.sh` 的缺省是
-    `zerocode-pg16`，照跑就是拿客户库名在平台实例上执行一遍迁移。`start_dev` 与 `publish`
-    两处都已按清单分派关掉，这里是第三个入口——它在端点层就拒，不等后台失败。
-    指向外部库的迁移接线在票 010-C。
+    外部直连的应用也走这里（票 010-C）：台账落平台库、命令里没有写库能力，
+    分派收在 `externaldb.migrate_context` 里，不在端点判。
     """
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
         app = await _require_app_owner(request, app_id)
-        if await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL:
-            raise DeployError("这个应用直连你自己的库，平台不替它执行迁移："
-                              "结构变更请在你自己的库里执行（平台侧的迁移接线在下一版本交付）",
-                              status=409)
         _spawn(request, app_id, lambda: _run_sqlchange(sf, app, hub))
     except DeployError as e:
         raise _http(e)
@@ -886,13 +884,13 @@ async def sql_records(request: Request, app_id: int, env: str = "dev"):
         app, _role = await _require_app(request, app_id)
     except DeployError as e:
         raise _http(e)
-    cred = await read_cred(sf, app["slug"], env)
-    if not cred:
+    # 台账读取按清单分派（票 010-C）：外部直连的记录在平台库，读它不需要、也绝不该去连客户的库。
+    external = await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL
+    cred = None if external else await read_cred(sf, app["slug"], env)
+    if not external and not cred:
         return []
-    rows = await _history_rows(
-        _app_db_url(cred),
-        "SELECT filename, success, error, duration_ms, applied_at "
-        "FROM sqlchange_history ORDER BY applied_at DESC LIMIT 200")
+    rows = await sqlrun.ledger_state(sf, app_id=app_id, env=env, external=external,
+                                    cred=cred or {}, limit=200)
     for r in rows:
         if r.get("applied_at") is not None:
             r["applied_at"] = r["applied_at"].isoformat()
@@ -914,11 +912,12 @@ async def sql_files(request: Request, app_id: int):
         raise _http(e)
     d = root / "sqlchange"
     files = sqlrun.segment_files(d, "dev") if d.is_dir() else []
-    cred = await read_cred(sf, app["slug"], "dev")
+    external = await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL
+    cred = None if external else await read_cred(sf, app["slug"], "dev")
     applied: dict[str, dict] = {}
-    if cred:
-        applied = {r["filename"]: r for r in await _history_rows(
-            _app_db_url(cred), "SELECT filename, success FROM sqlchange_history")}
+    if external or cred:
+        applied = {r["filename"]: r for r in await sqlrun.ledger_state(
+            sf, app_id=app_id, env="dev", external=external, cred=cred or {})}
     return [{"filename": f, "applied": f in applied, "success": applied.get(f, {}).get("success")}
             for f in files]
 

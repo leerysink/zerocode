@@ -79,31 +79,39 @@ async def _db_schema(ctx, args: dict) -> dict:
 
 
 async def _sqlchange_status(ctx) -> dict:
-    from app.deploy import engine, sqlrun
+    from app.deploy import engine, externaldb, sqlrun
     from app.deploy.provision import read_cred
-    from app.store.anchor import app_db_url
     app = await _app_of(ctx)
     if app is None:
         return {"ok": False, "error": "应用已被删除或不可用"}
     root = await engine._app_root(ctx.session_factory, app)
+    m = engine.render_meta(app, root)
+    external = externaldb.is_external(m)
     d = root / "sqlchange"
     envs: dict[str, dict] = {}
     for env in sqlrun.SEGMENT_ENVS:
         files = sqlrun.segment_files(d, env) if d.is_dir() else []
-        cred = await read_cred(ctx.session_factory, app["slug"], env)
+        cred = None if external else await read_cred(ctx.session_factory, app["slug"], env)
         applied: dict[str, dict] = {}
-        if cred:
-            applied = {r["filename"]: r for r in await sqlrun.history_rows(
-                app_db_url(cred), "SELECT filename, success FROM sqlchange_history")}
+        if external or cred:
+            # 台账读取与 REST 同一条分派（sqlrun.ledger_state）：外部直连问平台库，
+            # 否则这个工具会永远报「pending=全部」，把已经跑过的迁移说成没跑过。
+            applied = {r["filename"]: r for r in await sqlrun.ledger_state(
+                ctx.session_factory, app_id=app["id"], env=env, external=external,
+                cred=cred or {})}
         envs[env] = {
             "files": len(files),
             "pending": [f for f in files if f not in applied],
             "failed": [f for f in files if applied.get(f, {}).get("success") is False],
-            # 库没供给时 pending 等于「全部文件」并不代表真没跑过，如实标出来避免误读
-            "credential": bool(cred),
+            # 库没供给时 pending 等于「全部文件」并不代表真没跑过，如实标出来避免误读。
+            # 外部直连的台账住在平台库、不经 read_cred：照原样报 credential=false 会让模型
+            # 以为这个环境从没跑过迁移，而真相是台账好着。
+            "credential": True if external else bool(cred),
+            "ledger": "platform" if external else "app_db",
         }
     return {"ok": True, "envs": envs,
             "note": "pending=未记账的文件；failed=记账过但 success=false（可重试）；"
+                    "ledger=台账落点（platform 表示该应用直连你自己的库，台账在平台侧）；"
                     "credential=false 表示该环境库尚未供给，状态不可知"}
 
 

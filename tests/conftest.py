@@ -134,6 +134,9 @@ async def test_engine():
         await conn.execute(text(
             "TRUNCATE message_attachment, message, file_change, compaction, chat_session, workspace, "
             "app_project, app_share, app_publish_request, model_config, deploy_record, "
+            # 外部直连的迁移台账（ADR-0083 决策 4）。app_id 外键带 CASCADE，级联本来会清掉它，
+            # 写进名单的理由同 invite_code：让「台账每轮从零开始」在名单上可读，而不是靠外键图。
+            "app_sqlchange_ledger, "
             "app_instance_link, release_application, app_release, "
             # store_category 不被上面任何表引用（条目只存 key，没建外键），CASCADE 带不到它，
             # 但分类字典的用例会增改停用它——不清就等于把上一轮的运营改动漏给下一轮（ADR-0061 §4）。

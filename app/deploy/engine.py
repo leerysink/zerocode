@@ -22,7 +22,7 @@ from app.deploy.ports import explain_start_failure, port_free
 from app.deploy.provision import provision_env, read_cred
 from app.deploy.settings import deploy_cfg, health_timeout, preview_probe_host, preview_url
 # 迁移入口按模块级名字引入（D-1）：引擎内以 bare name 调用，测试 monkeypatch engine.run_sqlchange 生效
-from app.deploy.sqlrun import run_sqlchange
+from app.deploy.sqlrun import run_sqlchange, run_external_sqlchange
 # 数据轨判据同样按模块级名字引入（D-1）：static 一类不铺轨的栈要跳过迁移闸门
 from app.deploy.scaffold import has_data_track
 
@@ -390,19 +390,26 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         if notify:
             async def on_log(line):
                 await _notify(notify, app_id, {"type": "dev_log", "line": line})
-        # 迁移跑不跑的判据只有一份（`externaldb.data_track_plan`），dev 与 prod 共用。
-        # 外部直连不跑平台那个迁移容器：`run.sh` 的 TARGET_HOST 缺省是 zerocode-pg16，
-        # 照跑就是把 sqlchange 写进一个平台侧同名空库，而应用连的是客户库——两边都不报错。
+        # 迁移跑不跑的判据只有一份（`externaldb.data_track_plan`），dev 与 prod 共用；
+        # 台账落在哪里也只有一个分派点（`migrate_context`）。漏拼一处的后果很安静：
+        # 迁移照跑、报绿，台账却写进了客户的库（ADR-0083 决策 4 禁止的那件事）。
+        m = render_meta(app, root)
+        external = externaldb.is_external(m)
         track = has_data_track(app.get("stack"))
-        run_mig, skip_note = externaldb.data_track_plan(
-            stack_tracked=track, external=externaldb.is_external(render_meta(app, root)))
-        await _step(app_id, notify,
-                   f"→ 执行 sqlchange 迁移（dev 库 {cred.get('db', '?')}）" if run_mig else skip_note)
-        # 不铺数据轨的栈没有 sqlchange/，run_sqlchange 的 fail-closed 闸门会判 ok=False——那不是
-        # 「迁移出错」而是「本栈没有迁移」。短路成成功，是为了让下面的 migrate_result 事件与
-        # 「闸门不过应用不起」这条既有纪律都按同一形状走完（不发事件，前端迁移面板会悬在「迁移中」）。
-        mig = (await run_sqlchange(root, "dev", cred, on_log=on_log) if run_mig
-               else {"ok": True, "code": 0, "log": skip_note or "该栈不铺数据轨，无迁移可执行"})
+        run_mig, skip_note = externaldb.data_track_plan(stack_tracked=track, external=external)
+        if skip_note:
+            await _step(app_id, notify, skip_note)
+        if run_mig:
+            await _step(app_id, notify, f"→ 执行 sqlchange 迁移（dev 库 {cred.get('db', '?')}）")
+            pl = externaldb.migrate_context(sf, app_id=app_id, env="dev", manifest=m)
+            mig = (await run_external_sqlchange(pl, app_dir=root, env="dev", cred=cred,
+                                                on_log=on_log) if pl
+                   else await run_sqlchange(root, "dev", cred, on_log=on_log))
+        else:
+            # 不铺数据轨的栈没有 sqlchange/，run_sqlchange 的 fail-closed 闸门会判 ok=False——那不是
+            # 「迁移出错」而是「本栈没有迁移」。短路成成功，是为了让下面的 migrate_result 事件与
+            # 「闸门不过应用不起」这条既有纪律都按同一形状走完（不发事件，前端迁移面板会悬在「迁移中」）。
+            mig = {"ok": True, "code": 0, "log": skip_note or "该栈不铺数据轨，无迁移可执行"}
         if not mig["ok"]:
             await _step(app_id, notify, "✗ 迁移失败，dev 栈不启动", since=t0, level=logging.WARNING)
         elif run_mig:

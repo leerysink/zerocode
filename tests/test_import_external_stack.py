@@ -65,10 +65,14 @@ def test_is_external_reads_both_manifest_and_row_shapes():
     assert externaldb.is_external(None) is False
 
 
-def test_migration_plan_refuses_the_platform_runner_for_external():
-    """跑 = 往平台的同名空库里写迁移，而应用连的是客户库——绿色空跑比红更难查。"""
+def test_migration_plan_runs_for_external_and_says_where_the_ledger_goes():
+    """票 010-C 接上了迁移：外部直连现在**会**跑，但台账落平台库。
+
+    010-B 那版这里是 `(False, "平台不迁移你的库…")`——因为 `run.sh` 的 TARGET_HOST 缺省指向
+    平台实例，照跑就是往同名空库里写。那条偏离由本票关闭，这句断言就是它被关掉的凭证。
+    """
     run, note = externaldb.data_track_plan(stack_tracked=True, external=True)
-    assert run is False and note and "外部" in note
+    assert run is True and note and "平台台账" in note
 
 
 def test_migration_plan_keeps_existing_words_for_the_other_two_shapes():

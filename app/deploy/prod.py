@@ -23,7 +23,7 @@ from app.deploy.engine import (preflight_docker, _app_root, _compose_meta, _noti
 from app.deploy.ports import explain_start_failure
 from app.deploy.provision import read_cred, provision_env
 from app.deploy.settings import deploy_cfg, health_timeout, build_timeout, preview_probe_host, preview_url
-from app.deploy.sqlrun import run_sqlchange
+from app.deploy.sqlrun import run_sqlchange, run_external_sqlchange
 from app.deploy.schemacheck import verify_dev_matches_files, parity_block_message, dump_schema
 from app.deploy import externaldb, schemadiff
 from app.deploy.schemadiff import destructive_changes, destructive_message
@@ -664,7 +664,13 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
             stack_tracked=has_data_track(app.get("stack")), external=external_db)
         if run_mig:
             await _step_ev(app_id, notify, rst, "migrate", "running")
-            mig = await run_sqlchange(root, "prod", cred, on_log=blog)
+            if skip_note:
+                await _step(app_id, notify, skip_note)
+            pl = externaldb.migrate_context(sf, app_id=app_id, env="prod",
+                                            manifest=render_meta(app, root))
+            mig = (await run_external_sqlchange(pl, app_dir=root, env="prod", cred=cred,
+                                                on_log=blog) if pl
+                   else await run_sqlchange(root, "prod", cred, on_log=blog))
             if not mig["ok"]:
                 raise DeployError(f"prod 迁移失败（退出码 {mig['code']}），旧版本继续服务")
             sql_applied = [ln.split()[1] for ln in mig["log"].splitlines()

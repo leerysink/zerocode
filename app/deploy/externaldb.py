@@ -220,18 +220,39 @@ def is_external(meta) -> bool:
     return mode == "external"
 
 
-def data_track_plan(*, stack_tracked: bool, external: bool) -> tuple[bool, str]:
-    """迁移这一步跑不跑、以及给人看的那句话。判据只写一份，dev 与 prod 两处共用。
+def container_target(conn) -> tuple[str, int]:
+    """这条登记的**容器视角**地址：应用容器与迁移容器住在同一个命名空间，用同一个地址。"""
+    c = conn_from_raw(conn or {})
+    return c["container_host"], (c["container_port"] or c["port"])
 
-    外部直连必须**显式不跑**而不是静默跳过：`sqlrunner/run.sh` 的 `TARGET_HOST` 缺省是平台
-    那个 `zerocode-pg16`，照原样跑就是把迁移写进一个平台侧同名空库，而应用连的是客户库——
-    那种绿色空跑比红难查得多。指向外部库的接线在票 010-C。
+
+def migrate_context(sf, *, app_id: int, env: str, manifest):
+    """三处迁移入口共用的分派：外部直连给 `PlatformLedger`，其余给 None（= 存量语义）。
+
+    做成一个函数而不是让每个调用点自己拼，是因为漏拼一次的后果很安静：
+    迁移照跑、绿，台账写进客户的库——正是 ADR-0083 决策 4 禁止的那件事。
     """
-    if external:
-        return False, ("· 外部直连：平台不迁移你的库（迁移容器指向外部实例在票 010-C 交付），"
-                       "结构变更暂由你在库里执行")
+    if not is_external(manifest):
+        return None
+    from app.deploy.sqlrun import PlatformLedger
+    conn = ((manifest.get("dbs") if isinstance(manifest, dict)
+             else getattr(manifest, "dbs", None)) or {}).get(env) or {}
+    host, port = container_target(conn)
+    return PlatformLedger(sf=sf, app_id=app_id, host=host, port=port)
+
+
+def data_track_plan(*, stack_tracked: bool, external: bool) -> tuple[bool, str]:
+    """迁移这一步跑不跑、以及额外要说的那句话。判据只写一份，dev 与 prod 两处共用。
+
+    票 010-B 曾让外部直连**整体跳过**迁移——那时 `sqlrunner/run.sh` 的 `TARGET_HOST` 缺省指向
+    平台实例，照原样跑就是把 sqlchange 写进一个同名空库，而应用连的是客户库，绿色空跑比红难查。
+    票 010-C 把线接上了：现在跑，但走 `PlatformLedger` 那条支路——容器那条命令里没有写台账的
+    能力，记账落在平台库。
+    """
     if not stack_tracked:
         return False, "· 该栈不铺数据轨，跳过迁移"
+    if external:
+        return True, "· 外部直连：本次执行的记账落在平台台账，不写进你的库"
     return True, ""
 
 

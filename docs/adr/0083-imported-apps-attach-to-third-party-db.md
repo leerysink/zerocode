@@ -6,7 +6,8 @@
   ADR-0081 的决策 1（基线）；grill 访谈第 2 问的结论（「平台托管两库 + init SQL 做基线」）
   对导入应用不再适用
 - 关联：ADR-0078（服务清单）、ADR-0079（不改导入项目的文件）、ADR-0082（能力边界）、
-  [ADR-0084](0084-external-db-connection-registry.md)（决策 8 的连接登记形状与来源判据）
+  [ADR-0084](0084-external-db-connection-registry.md)（决策 8 的连接登记形状与来源判据）、
+  [ADR-0085](0085-sqlchange-ledger-in-platform-db.md)（决策 4 的台账落点与执行协议）
 
 ## 背景
 

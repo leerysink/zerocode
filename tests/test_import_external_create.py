@@ -291,11 +291,13 @@ async def test_probe_connections_is_read_only(client, monkeypatch):
 
 # ---- 迁移入口：外部应用不能从平台侧被迁移（第三个入口，最容易漏的那个）----
 
-async def test_sqlchange_apply_refuses_an_external_app(client, apps_root, monkeypatch):
-    """`start_dev` 与 `publish` 都关了，但面板上那个「执行迁移」是**独立入口**。
+async def test_sqlchange_apply_routes_an_external_app_to_the_platform_ledger(
+        client, apps_root, monkeypatch):
+    """面板上那个「执行迁移」是第三个入口，它必须和 start_dev / publish 走同一条分派。
 
-    漏它的后果正是本票在别处刻意避免的错写：`run_sqlchange` 不传 TARGET_HOST，
-    `run.sh` 缺省打 `zerocode-pg16`，于是拿客户库名在平台实例上跑一遍迁移。
+    010-B 时这里是「直接拒」（迁移还没接线，跑起来会把台账写进客户的库）；
+    010-C 接上线之后改成「接受，但走平台台账」。断言的是**没被悄悄送回存量那条路**——
+    那条会把记账写进客户的库，正是 ADR-0083 决策 4 禁止的事。
     """
     async def no_network(*a, **kw):
         return {"ok": True, "reason": None, "layer": "handshake", "message": "", "fix": None}
@@ -303,22 +305,35 @@ async def test_sqlchange_apply_refuses_an_external_app(client, apps_root, monkey
     pid = await probe_id(client)
     r = await client.post("/api/apps/import", json=external_body(pid, slug="extapply"))
     assert r.status_code == 201, r.text
-    app_id = r.json()["id"]
-    try:
-        from app.deploy import sqlrun
-        called = []
-        real = sqlrun.run_sqlchange
+    app = r.json()
+    from app.api import apps as apps_api
+    from app.deploy import sqlrun
+    tried, done = [], []
 
-        async def spy(*a, **kw):
-            called.append(a)
-            return await real(*a, **kw)
-        monkeypatch.setattr(sqlrun, "run_sqlchange", spy)
-        got = await client.post(f"/api/apps/{app_id}/sqlchange/apply")
-        assert got.status_code in (400, 409), got.text
-        assert "迁移" in got.json()["detail"], got.text
-        assert called == [], f"仍然去跑迁移容器了: {called}"
+    async def legacy(*a, **kw):
+        tried.append("run_sqlchange")
+        return {"ok": True, "code": 0, "log": ""}
+
+    async def external(pl, *, app_dir, env, cred, on_log=None):
+        tried.append("run_external_sqlchange")
+        done.append({"app_id": pl.app_id, "host": pl.host, "port": pl.port, "env": env})
+        return {"ok": True, "code": 0, "log": "OK V20261210_01_a.sql"}
+    monkeypatch.setattr(sqlrun, "run_sqlchange", legacy)
+    monkeypatch.setattr(sqlrun, "run_external_sqlchange", external)
+
+    class Hub:
+        def publish(self, app_id, payload):
+            done.append(payload)
+
+    try:
+        await apps_api._run_sqlchange(client.app.state.session_factory, app, Hub())
+        assert tried == ["run_external_sqlchange"], tried
+        assert done[0]["host"] == DEV_CONN["container_host"], done[0]   # 容器视角那个地址
+        assert done[0]["env"] == "dev" and done[0]["app_id"] == app["id"]
+        assert any(isinstance(x, dict) and x.get("type") == "migrate_result" and x.get("ok")
+                   for x in done), done                                  # 收口事件照发
     finally:
-        await client.delete(f"/api/apps/{app_id}")
+        await client.delete(f"/api/apps/{app['id']}")
 
 
 async def test_password_shaped_key_in_the_registration_is_refused(client, apps_root):
