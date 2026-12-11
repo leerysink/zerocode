@@ -296,6 +296,25 @@ def test_external_spring_services_get_datasource_env_automatically():
     assert "ZC_SVC_BACKEND_SPRING_DATA_REDIS_HOST=redis.example" in lines2
 
 
+def test_external_mysql_url_leaves_a_sha2_auth_path():
+    """MySQL 外部库的连接串必须留一条能完成 caching_sha2_password 完整认证的路。
+
+    现场（2026-12-11，hdmx）：渲染出的串带 `useSSL=false` 又没开 `allowPublicKeyRetrieval`，
+    外部库重启清空服务端认证缓存后，后端作为第一个连库的客户端直接撞
+    `Public Key Retrieval is not allowed`，Spring 启动即退出。平台自己的 aiomysql
+    会自动取公钥所以照常连得上，这条串只坑导入的 JVM 工程。
+    """
+    svc = {**DRAFT["services"][1], "runtime": "jvm", "command": "mvn -B spring-boot:run",
+           "env": {}}
+    dbs = {k: {**v, "engine": "mysql"} for k, v in EXT_DBS.items()}
+    m = manifest(db_mode="external", dbs=dbs, services=[DRAFT["services"][0], svc])
+    env = yaml.safe_load(compose.render_dev_compose(m))["services"]["backend"]["environment"]
+    url = env["SPRING_DATASOURCE_URL"]
+    assert url.startswith("jdbc:mysql://host.docker.internal:5433/${DEV_DB}")
+    assert "useSSL=false" not in url
+    assert "sslMode=PREFERRED" in url and "allowPublicKeyRetrieval=true" in url
+
+
 def test_localhost_proxy_is_bridged_into_the_entry_netns(tmp_path):
     """工程把 /api 代理到 localhost:<后端端口>：平台把后端并进入口的网络命名空间，
     让这条约定在容器里继续成立——工程的 vite 配置一个字都不用改。"""

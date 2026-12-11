@@ -121,8 +121,11 @@ def auto_db_env(m: Manifest, svc) -> dict:
     conn = ((m.dbs or {}).get("dev") or (m.dbs or {}).get("prod") or {})
     engine = str(conn.get("engine") or "").strip().lower()
     if engine == "mysql":
+        # MySQL 8 账号默认 caching_sha2_password，服务端认证缓存冷时（外部库重启后第一次连）必须走完整认证：
+        # 要么 TLS，要么显式允许取 RSA 公钥。原先的 useSSL=false 把两条路都堵死 → "Public Key Retrieval is not allowed"。
         url = ("jdbc:mysql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
-               "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false")
+               "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+               "&sslMode=PREFERRED&allowPublicKeyRetrieval=true")
     elif engine == "postgres":
         url = "jdbc:postgresql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
     else:
