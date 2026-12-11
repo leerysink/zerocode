@@ -1,7 +1,7 @@
 # app/api/metrics.py
 """应用资源监控 REST：当前实时 `GET /api/apps/{app_id}/metrics/current`。
 
-与 apps.py / dev_logs.py 同前缀但独立成模块（沿用 dev_logs 的隔离纪律：路由互不干涉，
+与 apps.py / runtime_logs.py 同前缀但独立成模块（沿用 runtime_logs 的隔离纪律：路由互不干涉，
 避免把别人的半成品卷进本次改动）。本期（Ticket 001）只回 workspace_size + prod_status；
 CPU/内存/db_size 由后续票在同一响应形状上扩字段，前端一处读取不随之改结构。
 

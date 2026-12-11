@@ -200,9 +200,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
     # 部署发布套件（Task 6）：/api/apps 创建/校验 slug/列表/详情
     from app.api import apps as apps_api
     app.include_router(apps_api.router)
-    # 预览日志：GET /api/apps/{id}/dev/logs（页面「查看日志」的历史来源，与 apps_api 同前缀）
-    from app.api import dev_logs
-    app.include_router(dev_logs.router)
+    # 运行日志：GET /api/apps/{id}/logs/{env}（页面「查看日志」的历史来源，与 apps_api 同前缀）
+    from app.api import runtime_logs
+    app.include_router(runtime_logs.router)
     # 应用资源监控：GET /api/apps/{id}/metrics/current（Ticket 001，与 apps_api 同前缀、独立模块）
     from app.api import metrics as metrics_api
     app.include_router(metrics_api.router)

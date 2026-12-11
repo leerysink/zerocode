@@ -52,17 +52,28 @@ describe('appendRows', () => {
 })
 
 describe('rowFromEvent', () => {
-  it('dev_log → 一行（带 seq 供去重）', () => {
-    const r = rowFromEvent({ type: 'dev_log', seq: 9, line: '[zerocode] ✓ 迁移完成' },
-                           '2026-09-20T22:27:58+08:00')
+  it('当前环境的 runtime_log → 一行（带 seq 供去重）', () => {
+    const r = rowFromEvent({ type: 'runtime_log', env: 'dev', seq: 9,
+                             line: '[zerocode] ✓ 迁移完成' },
+                           '2026-09-20T22:27:58+08:00', 'dev')
     expect(r).toMatchObject({ seq: 9, line: '[zerocode] ✓ 迁移完成', source: 'platform' })
     expect(r.ts).toBe('2026-09-20T22:27:58+08:00')
   })
-  it('hello/ping/dev_status 不是日志，返回 null', () => {
-    expect(rowFromEvent({ type: 'hello', app_id: 1 })).toBeNull()
-    expect(rowFromEvent({ type: 'ping' })).toBeNull()
-    expect(rowFromEvent({ type: 'dev_status', status: 'running' })).toBeNull()
-    expect(rowFromEvent(null)).toBeNull()
+  it('另一个环境的帧不属于当前段（prod 发布不得混进 dev 视图，反之亦然）', () => {
+    expect(rowFromEvent({ type: 'runtime_log', env: 'prod', seq: 3, line: '▶ 发布' },
+                        undefined, 'dev')).toBeNull()
+    expect(rowFromEvent({ type: 'runtime_log', env: 'dev', seq: 4, line: '▶ 启动预览' },
+                        undefined, 'prod')).toBeNull()
+  })
+  it('旧事件名 dev_log 不再是日志（改名没漏改就该返回 null）', () => {
+    expect(rowFromEvent({ type: 'dev_log', seq: 1, line: 'x' }, undefined, 'dev')).toBeNull()
+  })
+  it('hello/ping/dev_status/prod_status 不是日志，返回 null', () => {
+    expect(rowFromEvent({ type: 'hello', app_id: 1 }, undefined, 'dev')).toBeNull()
+    expect(rowFromEvent({ type: 'ping' }, undefined, 'dev')).toBeNull()
+    expect(rowFromEvent({ type: 'dev_status', status: 'running' }, undefined, 'dev')).toBeNull()
+    expect(rowFromEvent({ type: 'prod_status', status: 'running' }, undefined, 'prod')).toBeNull()
+    expect(rowFromEvent(null, undefined, 'dev')).toBeNull()
   })
 })
 

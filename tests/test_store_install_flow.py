@@ -136,6 +136,44 @@ async def test_install_creates_instance_and_link(sf, stubs, release_row):
         await install._teardown(sf, app["id"], app["slug"])
 
 
+async def test_install_step_lines_carry_their_own_env(sf, stubs, release_row, monkeypatch):
+    """商店安装的步骤行按环境归属：dev 迁移行进 dev 槽，prod 迁移与 build 行进 prod 槽。
+
+    钉的是闭包晚绑定那个坑：`on_log` 若不把 env 绑进默认参而直接引用循环变量，
+    dev 的迁移行会**静默**落进 prod 段——界面照常渲染，只是指错了环境。
+    """
+    from app.store import identity
+    actor = await identity.create_actor(sf, "装机人")
+    rel = await release_row()
+    events = []
+
+    async def spy_run_sqlchange(app_dir, env, cred, on_log=None):
+        stubs["migrate"].append((str(app_dir), env, cred["db"]))
+        if on_log:
+            on_log(f"{env} 基线重放完成")
+        return {"ok": True, "code": 0, "log": "ALL DONE"}
+
+    async def spy_docker(*args, cwd=None, on_line=None, timeout=600):
+        stubs["build"].append((args, timeout))
+        if on_line:
+            on_line("镜像构建完成")
+        return 0, "build ok"
+
+    monkeypatch.setattr(sqlrun, "run_sqlchange", spy_run_sqlchange)
+    monkeypatch.setattr(deploy_engine, "docker", spy_docker)
+    app = await install.install_release(sf, release_row=rel, applicant_actor_id=actor["id"],
+                                        want_name="环境归属", notify=lambda aid, ev: events.append(ev))
+    try:
+        env_of = {e["line"]: e["env"] for e in events if e.get("type") == "runtime_log"}
+        assert env_of["dev 基线重放完成"] == "dev"
+        assert env_of["prod 基线重放完成"] == "prod"
+        assert env_of["镜像构建完成"] == "prod"
+        # 反向：没有任何一行还顶着旧事件名（旧名会让行既不进 dev 槽也不进 prod 槽）
+        assert not [e for e in events if e.get("type") == "dev_log"]
+    finally:
+        await install._teardown(sf, app["id"], app["slug"])
+
+
 async def test_install_build_timeout_follows_stack(sf, stubs, release_row):
     """商店安装链的自有镜像 build 也要按栈取超时（与 prod 发布链同族）：
     装一个 vue3-springboot 包，build 调用必须拿到 large 上限（1800），而不是 engine 默认的 600

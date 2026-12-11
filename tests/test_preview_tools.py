@@ -358,18 +358,18 @@ async def test_logs_merges_platform_and_container_lines(sf, tmp_path, monkeypatc
     wid = await _mk_workspace(sf, str(tmp_path / "l1"))
     aid = await _mk_app(sf, wid, "pvlog", dev_port=8257, prod_port=8256)
     hub = DeployHub()
-    hub.publish(aid, {"app_id": aid, "type": "dev_log", "line": "[zerocode] ✓ 预览已就绪"})
+    hub.publish(aid, {"app_id": aid, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
     captured = {}
 
-    async def fake_collect(session_factory, app, h, *, tail=200, since_seq=0, container_timeout=60):
+    async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
         captured.update({"tail": tail, "timeout": container_timeout})
         return {"lines": [{"source": "container", "service": "backend",
                            "ts": "2026-10-29T10:00:02+08:00", "line": "Uvicorn running"},
                           {"source": "platform", "service": "平台",
                            "ts": "2026-10-29T10:00:03+08:00", "line": "[zerocode] ✓ 预览已就绪"}],
-                "note": "", "status_dev": "running", "url": "http://x", "last_seq": 1}
+                "note": "", "status": "running", "url": "http://x", "last_seq": 1}
 
-    monkeypatch.setattr(pt, "collect_dev_logs", fake_collect)
+    monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
     ctx = Ctx({"id": aid}, sf=sf, hub=hub, cfg={"agent.preview_log_lines": 42})
     r = await pt.run_preview_tool(ctx, "preview_logs", {})
     assert captured == {"tail": 42, "timeout": 15}         # 工具侧 15s，不吊死整轮对话
@@ -384,12 +384,12 @@ async def test_logs_clamps_tail_and_keeps_note(sf, tmp_path, monkeypatch):
     aid = await _mk_app(sf, wid, "pvlog2", dev_port=8259, prod_port=8258)
     seen = {}
 
-    async def fake_collect(session_factory, app, h, *, tail=200, since_seq=0, container_timeout=60):
+    async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
         seen["tail"] = tail
         return {"lines": [], "note": "容器日志暂不可用：Docker 未启动", "status_dev": "error",
                 "url": "", "last_seq": 0}
 
-    monkeypatch.setattr(pt, "collect_dev_logs", fake_collect)
+    monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
     r = await pt.run_preview_tool(Ctx({"id": aid}, sf=sf), "preview_logs", {"tail": 99999})
     assert seen["tail"] == 300 and r["note"] == "容器日志暂不可用：Docker 未启动"
     assert r["lines"] == [] and r["ok"] is True
@@ -401,10 +401,10 @@ async def test_logs_are_read_only(sf, tmp_path, monkeypatch):
     wid = await _mk_workspace(sf, str(tmp_path / "l3"))
     aid = await _mk_app(sf, wid, "pvlog3", dev_port=8261, prod_port=8260)
 
-    async def fake_collect(session_factory, app, h, *, tail=200, since_seq=0, container_timeout=60):
+    async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
         return {"lines": [], "note": "", "status_dev": "stopped", "url": "", "last_seq": 0}
 
-    monkeypatch.setattr(pt, "collect_dev_logs", fake_collect)
+    monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
     ctx = Ctx({"id": aid}, sf=sf)
     await pt.run_preview_tool(ctx, "preview_logs", {})
     async with sf() as s:
@@ -419,11 +419,11 @@ async def test_logs_note_is_redacted_before_reaching_the_model(sf, tmp_path, mon
     wid = await _mk_workspace(sf, str(tmp_path / "n1"))
     aid = await _mk_app(sf, wid, "pvnote", dev_port=8265, prod_port=8264)
 
-    async def fake_collect(session_factory, app, h, *, tail=200, since_seq=0, container_timeout=60):
+    async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
         return {"lines": [], "note": "容器日志暂不可用：postgresql://u:supersecret@db:5432/app",
                 "status_dev": "error", "url": "", "last_seq": 0}
 
-    monkeypatch.setattr(pt, "collect_dev_logs", fake_collect)
+    monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
     r = await pt.run_preview_tool(Ctx({"id": aid}, sf=sf), "preview_logs", {})
     assert "supersecret" not in r["note"] and "<redacted:" in r["note"]
 
@@ -431,7 +431,7 @@ async def test_logs_note_is_redacted_before_reaching_the_model(sf, tmp_path, mon
 async def test_credentials_are_gone_from_the_whole_preview_logs_result(sf, tmp_path, monkeypatch):
     """§6 / US-13 的安全主张是**整条链路**的：直调层与 note 层各钉过一段，这条走完整出口。
 
-    容器行 → `collect_dev_logs`（替身，形状取仓库真行的形状）→ `format_log_lines` → 结果 dict →
+    容器行 → `collect_runtime_logs`（替身，形状取仓库真行的形状）→ `format_log_lines` → 结果 dict →
     `json.dumps`。断言打在**整个返回体**上而不是某一层，是因为漏闸的方式通常是「多了一条旁路字段」
     （url / status / 以后新加的什么），逐层各守一段就守不住聚合后的那一份。
     凭据形态取 `memory_service.SENSITIVE_RULES` 已命中的两种（连接串口令、`password=` 键值）。
@@ -440,12 +440,12 @@ async def test_credentials_are_gone_from_the_whole_preview_logs_result(sf, tmp_p
     wid = await _mk_workspace(sf, str(tmp_path / "n2"))
     aid = await _mk_app(sf, wid, "pvred", dev_port=8267, prod_port=8266)
 
-    async def fake_collect(session_factory, app, h, *, tail=200, since_seq=0, container_timeout=60):
+    async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
         return {"lines": [_row("bootstrap db postgresql://u:supersecret@db:5432/app"),
                           _row("admin bootstrap password=hunter2 done")],
-                "note": "", "status_dev": "running", "url": "", "last_seq": 2}
+                "note": "", "status": "running", "url": "", "last_seq": 2}
 
-    monkeypatch.setattr(pt, "collect_dev_logs", fake_collect)
+    monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
     r = await pt.run_preview_tool(Ctx({"id": aid}, sf=sf), "preview_logs", {})
     blob = json.dumps(r, ensure_ascii=False)        # 模型实际拿到的就是这份 JSON 字符串
     assert "supersecret" not in blob and "hunter2" not in blob
@@ -702,7 +702,7 @@ async def test_task_failure_is_shaped_with_status_and_logs(stopped_app, sf, monk
         return None
 
     async def boom(sf_, app, notify=None):
-        notify(app["id"], {"app_id": app["id"], "type": "dev_log",
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
                            "line": "[zerocode] ✗ 迁移失败，dev 栈不启动"})
         await eng._set_status(sf_, app["id"], "error")
         raise DeployError("dev 迁移失败（sqlrunner 退出码 1），详情见迁移日志")
@@ -862,12 +862,12 @@ async def test_progress_forwards_only_step_lines_and_status_changes(
     from app.deploy import engine as eng
 
     async def with_steps(sf_, app, notify=None):
-        notify(app["id"], {"app_id": app["id"], "type": "dev_log",
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
                            "line": "[zerocode] → 执行 sqlchange 迁移（dev 库 pv_dev）"})
-        notify(app["id"], {"app_id": app["id"], "type": "dev_log", "line": "Collecting fastapi==0.115"})
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev", "line": "Collecting fastapi==0.115"})
         notify(app["id"], {"app_id": app["id"], "type": "dev_status", "status": "starting"})
         await eng._set_status(sf_, app["id"], "running")
-        notify(app["id"], {"app_id": app["id"], "type": "dev_log", "line": "[zerocode] ✓ 预览已就绪"})
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
         return {"status": "running"}
 
     monkeypatch.setattr(eng, "start_dev", with_steps)
@@ -942,7 +942,7 @@ async def test_restart_unsubscribes_the_hub_on_every_exit_path(
         return action, gate
 
     async def success(sf_, app, notify=None):
-        notify(app["id"], {"app_id": app["id"], "type": "dev_log",
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
                            "line": "[zerocode] ✓ 预览已就绪"})
         await eng._set_status(sf_, app["id"], "running")
         return {"status": "running"}
@@ -1052,7 +1052,7 @@ async def test_drain_progress_merges_within_the_window_and_flushes_only_at_the_e
     from app.agent import preview_tools as pt
 
     def step(i):
-        return {"type": "dev_log", "line": f"{pt.STEP_PREFIX} → 第 {i} 步"}
+        return {"type": "runtime_log", "env": "dev", "line": f"{pt.STEP_PREFIX} → 第 {i} 步"}
 
     def line_of(i):
         return f"{pt.STEP_PREFIX} → 第 {i} 步"
@@ -1064,7 +1064,7 @@ async def test_drain_progress_merges_within_the_window_and_flushes_only_at_the_e
         return q
 
     ctx = Ctx()
-    q = q_of([step(1), {"type": "dev_log", "line": "Collecting fastapi==0.115"},
+    q = q_of([step(1), {"type": "runtime_log", "env": "dev", "line": "Collecting fastapi==0.115"},
               step(2), {"type": "dev_status", "status": "starting"}])
     seen: list[str] = []
     last_emit, seen = await pt._drain_progress(ctx, q, 0.0, seen)

@@ -1,5 +1,5 @@
 # tests/test_dev_logs.py
-"""预览日志链路：DeployHub 环形缓冲 → engine 容器日志解析/归并 → GET /api/apps/{id}/dev/logs。
+"""预览日志链路：DeployHub 环形缓冲 → engine 容器日志解析/归并 → GET /api/apps/{id}/logs/dev。
 
 Docker 侧一律替身（真调由 test_engine.py 的 needs_docker 用例负责）；本文件只验三件事：
 ① 步骤行进了内存环、能按 seq 增量取、按应用分槽且不越界；② compose logs 的时间戳与服务名前缀
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from app.api.dev_logs import MAX_TAIL
+from app.api.runtime_logs import MAX_TAIL
 from app.db import make_session_factory
 from app.deploy import engine as eng_mod
 from app.deploy import provision, sqlrun
@@ -73,8 +73,8 @@ def _epoch(iso: str) -> float:
 def test_hub_buffers_platform_lines():
     hub = DeployHub()
     hub.publish(1, {"app_id": 1, "type": "dev_status", "status": "starting"})   # 非日志事件不入缓冲
-    hub.publish(1, {"app_id": 1, "type": "dev_log", "line": "[zerocode] ▶ 启动预览 a（dev）"})
-    hub.publish(1, {"app_id": 1, "type": "dev_log", "line": "[zerocode] ✓ 迁移完成"})
+    hub.publish(1, {"app_id": 1, "type": "runtime_log", "env": "dev", "line": "[zerocode] ▶ 启动预览 a（dev）"})
+    hub.publish(1, {"app_id": 1, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 迁移完成"})
     rows = hub.tail_logs(1)
     assert [r["line"] for r in rows] == ["[zerocode] ▶ 启动预览 a（dev）", "[zerocode] ✓ 迁移完成"]
     assert [r["seq"] for r in rows] == [1, 2]
@@ -84,19 +84,19 @@ def test_hub_buffers_platform_lines():
 def test_hub_seq_written_back_for_ws_dedupe():
     """seq 要回写进事件本身：REST 历史与 WS 实时共用一套编号，前端才可能去重。"""
     hub = DeployHub()
-    ev = {"app_id": 7, "type": "dev_log", "line": "hello"}
+    ev = {"app_id": 7, "type": "runtime_log", "env": "dev", "line": "hello"}
     hub.publish(7, ev)
     assert ev["seq"] == 1
     q = hub.subscribe(7)
-    hub.publish(7, {"app_id": 7, "type": "dev_log", "line": "again"})
+    hub.publish(7, {"app_id": 7, "type": "runtime_log", "env": "dev", "line": "again"})
     assert q.get_nowait()["seq"] == 2
 
 
 def test_hub_ring_is_bounded_and_per_app():
     hub = DeployHub(log_ring=3)
     for i in range(5):
-        hub.publish(1, {"app_id": 1, "type": "dev_log", "line": f"l{i}"})
-    hub.publish(2, {"app_id": 2, "type": "dev_log", "line": "别人的应用"})
+        hub.publish(1, {"app_id": 1, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
+    hub.publish(2, {"app_id": 2, "type": "runtime_log", "env": "dev", "line": "别人的应用"})
     assert [r["line"] for r in hub.tail_logs(1)] == ["l2", "l3", "l4"]      # 只留最近 3 条
     assert [r["line"] for r in hub.tail_logs(2)] == ["别人的应用"]            # 分槽隔离，不串读
     assert hub.tail_logs(99) == []                                          # 没日志的应用 = 空，不是异常
@@ -105,7 +105,7 @@ def test_hub_ring_is_bounded_and_per_app():
 def test_hub_tail_since_seq_and_limit():
     hub = DeployHub()
     for i in range(4):
-        hub.publish(1, {"app_id": 1, "type": "dev_log", "line": f"l{i}"})
+        hub.publish(1, {"app_id": 1, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
     assert [r["seq"] for r in hub.tail_logs(1, since_seq=2)] == [3, 4]       # 增量取（轮询续读用）
     assert [r["seq"] for r in hub.tail_logs(1, limit=1)] == [4]              # limit 取尾部
 
@@ -190,21 +190,21 @@ async def test_container_logs_degrades_without_docker(monkeypatch, sf, dev_app):
         raise FileNotFoundError(2, "docker not found")
 
     monkeypatch.setattr(eng_mod, "docker", boom)
-    rows, note = await eng_mod.container_logs(sf, app)
+    rows, note = await eng_mod.container_logs(sf, app, "dev")
     assert rows == [] and "容器日志暂不可用" in note and "docker" in note.lower()
 
     async def nonzero(*args, **kwargs):
         return 17, "Error response from daemon: No such container"
 
     monkeypatch.setattr(eng_mod, "docker", nonzero)
-    rows, note = await eng_mod.container_logs(sf, app)
+    rows, note = await eng_mod.container_logs(sf, app, "dev")
     assert rows == [] and "17" in note
 
     async def empty(*args, **kwargs):
         return 0, ""
 
     monkeypatch.setattr(eng_mod, "docker", empty)
-    rows, note = await eng_mod.container_logs(sf, app)
+    rows, note = await eng_mod.container_logs(sf, app, "dev")
     assert rows == [] and "暂无容器输出" in note
 
 
@@ -217,9 +217,10 @@ async def test_container_logs_asks_compose_for_tailed_timestamps(monkeypatch, sf
         return 0, "2026-09-20T14:27:58.000000000Z backend | hello"
 
     monkeypatch.setattr(eng_mod, "docker", fake)
-    rows, note = await eng_mod.container_logs(sf, {"id": dev_app, "slug": SLUG}, tail=42)
+    rows, note = await eng_mod.container_logs(sf, {"id": dev_app, "slug": SLUG}, "dev", tail=42)
     args = calls[0]["args"]
     assert args[:2] == ("compose", "-f") and "logs" in args
+    assert args[2].endswith("dev-compose.yml")       # env 决定读哪一侧的栈（prod 段靠同一个形状）
     assert "--timestamps" in args and "--no-color" in args
     assert args[args.index("--tail") + 1] == "42"
     assert calls[0]["timeout"] == 60                                  # 读日志不许把请求吊死
@@ -230,18 +231,18 @@ async def test_container_logs_asks_compose_for_tailed_timestamps(monkeypatch, sf
 
 async def test_dev_logs_endpoint_merges_both_sources(client, dev_app, monkeypatch):
     hub = client.app.state.deploy_hub
-    hub.publish(dev_app, {"app_id": dev_app, "type": "dev_log", "line": "[zerocode] ✓ 预览已就绪"})
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
 
     captured = {}
 
-    async def fake_container(sf, app, tail=200, timeout=60):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60):
         captured["slug"] = app["slug"]
         captured["tail"] = tail
         return [{"source": "container", "service": "backend", "ts": "2026-09-20T14:27:58+00:00",
                  "epoch": _epoch("2026-09-20T14:27:58+00:00"), "line": "Uvicorn running"}], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", fake_container)
-    r = await client.get(f"/api/apps/{dev_app}/dev/logs", params={"tail": 50})
+    r = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"tail": 50})
     assert r.status_code == 200, r.text
     body = r.json()
     assert captured == {"slug": SLUG, "tail": 50}                     # tail 透传，应用取的就是这一条
@@ -249,7 +250,7 @@ async def test_dev_logs_endpoint_merges_both_sources(client, dev_app, monkeypatc
     assert [l["source"] for l in lines] == ["container", "platform"]  # 两路来源按时间归并
     assert lines[1]["line"] == "[zerocode] ✓ 预览已就绪" and lines[1]["seq"] >= 1
     assert lines[1]["ts"] and "epoch" not in lines[1]                 # 人看的时间有，内部键不外传
-    assert body["status_dev"] == "stopped" and body["url"] == "http://localhost:8265"
+    assert body["status"] == "stopped" and body["url"] == "http://localhost:8265"
     assert body["last_seq"] == lines[1]["seq"]
 
 
@@ -257,24 +258,24 @@ async def test_dev_logs_url_follows_preview_base_host(client, dev_app, monkeypat
     """日志面板顶部的「预览地址」也读后端，基址一换就要跟着换（否则远程部署复制到的还是 localhost）。"""
     monkeypatch.setenv("ZEROCODE_PREVIEW_HOST", "10.0.1.25")
 
-    async def fake_container(sf, app, tail=200, timeout=60):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60):
         return [], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", fake_container)
-    r = await client.get(f"/api/apps/{dev_app}/dev/logs")
+    r = await client.get(f"/api/apps/{dev_app}/logs/dev")
     assert r.status_code == 200, r.text
     assert r.json()["url"] == "http://10.0.1.25:8265"
 
 
 async def test_dev_logs_endpoint_fail_soft_when_docker_missing(client, dev_app, monkeypatch):
     hub = client.app.state.deploy_hub
-    hub.publish(dev_app, {"app_id": dev_app, "type": "dev_log", "line": "[zerocode] ✗ 启动预览失败"})
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✗ 启动预览失败"})
 
-    async def unavailable(sf, app, tail=200, timeout=60):
+    async def unavailable(sf, app, env, *, tail=200, timeout=60):
         return [], "容器日志暂不可用：Docker 未启动或不可用"
 
     monkeypatch.setattr(eng_mod, "container_logs", unavailable)
-    r = await client.get(f"/api/apps/{dev_app}/dev/logs")
+    r = await client.get(f"/api/apps/{dev_app}/logs/dev")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["note"] == "容器日志暂不可用：Docker 未启动或不可用"
@@ -284,65 +285,79 @@ async def test_dev_logs_endpoint_fail_soft_when_docker_missing(client, dev_app, 
 async def test_dev_logs_endpoint_clamps_tail_and_filters_since(client, dev_app, monkeypatch):
     hub = client.app.state.deploy_hub
     for i in range(3):
-        hub.publish(dev_app, {"app_id": dev_app, "type": "dev_log", "line": f"l{i}"})
+        hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
     seen = {}
 
-    async def fake_container(sf, app, tail=200, timeout=60):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60):
         seen["tail"] = tail
         return [], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", fake_container)
-    r = await client.get(f"/api/apps/{dev_app}/dev/logs", params={"tail": 999999})
+    r = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"tail": 999999})
     assert seen["tail"] == MAX_TAIL                                   # 上限夹住，不连锅端
     last = r.json()["last_seq"]
-    r2 = await client.get(f"/api/apps/{dev_app}/dev/logs", params={"since_seq": last - 1})
+    r2 = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"since_seq": last - 1})
     assert [l["line"] for l in r2.json()["lines"]] == ["l2"]           # 只要 seq 更新的
-    await client.get(f"/api/apps/{dev_app}/dev/logs", params={"tail": 0})
+    await client.get(f"/api/apps/{dev_app}/logs/dev", params={"tail": 0})
     assert seen["tail"] == 1                                          # 下限夹住
 
 
 async def test_dev_logs_endpoint_404_for_unknown_app(client):
-    r = await client.get("/api/apps/999999/dev/logs")
+    r = await client.get("/api/apps/999999/logs/dev")
     assert r.status_code == 404
+
+
+async def test_logs_endpoint_rejects_unknown_env(client, dev_app):
+    """env 走白名单：它会拼进 `compose -f <env>-compose.yml`，不校验就是把外部输入递进命令行。"""
+    r = await client.get(f"/api/apps/{dev_app}/logs/test")
+    assert r.status_code == 400, r.text
+    r2 = await client.get(f"/api/apps/{dev_app}/logs/%20dev")
+    assert r2.status_code == 400          # 「 dev」不是合法环境，别被解码后当 dev 放行
+
+
+async def test_old_dev_logs_route_is_deleted_not_forwarded(client, dev_app):
+    """旧的 `/dev/logs` 必须真的消失（ADR-0089 D11）：留 301/200 就是养第二份口径。"""
+    r = await client.get(f"/api/apps/{dev_app}/dev/logs")
+    assert r.status_code == 404, r.text
 
 
 # ---------- 共享收集器（app/deploy/logs.py）：REST 与 Agent 工具读同一份归并结果 ----------
 
-async def test_collect_dev_logs_returns_endpoint_shape(sf, dev_app, monkeypatch):
+async def test_collect_runtime_logs_returns_endpoint_shape(sf, dev_app, monkeypatch):
     from app.deploy import logs as logs_mod
     from app.deploy.hub import DeployHub
     from app.services import app_service
 
     hub = DeployHub()
-    hub.publish(dev_app, {"app_id": dev_app, "type": "dev_log", "line": "[zerocode] ✓ 预览已就绪"})
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
 
-    async def fake_container(session_factory, app, tail=200, timeout=60):
-        assert tail == 5
+    async def fake_container(session_factory, app, env, *, tail=200, timeout=60):
+        assert tail == 5 and env == "dev"           # env 一路传到 compose 文件选择
         return [{"source": "container", "service": "backend", "ts": "2026-09-20T14:27:58+00:00",
                  "epoch": _epoch("2026-09-20T14:27:58+00:00"), "line": "Uvicorn running"}], ""
 
     monkeypatch.setattr(logs_mod.engine, "container_logs", fake_container)
-    # 传真实应用行：status_dev / preview_url 是收集器从行上读的，两个出口读的是同一份投影
-    body = await logs_mod.collect_dev_logs(sf, await app_service.get_app(sf, dev_app), hub, tail=5)
+    # 传真实应用行：status / url 是收集器按 env 从行上投影的，两个出口读的是同一份投影
+    body = await logs_mod.collect_runtime_logs(sf, await app_service.get_app(sf, dev_app), hub, "dev", tail=5)
     assert [l["source"] for l in body["lines"]] == ["container", "platform"]
-    assert body["note"] == "" and body["status_dev"] == "stopped"
+    assert body["note"] == "" and body["status"] == "stopped"
     assert body["url"] == f"http://localhost:{body['url'].rsplit(':', 1)[1]}"
     assert body["last_seq"] == body["lines"][1]["seq"]
 
 
-async def test_collect_dev_logs_since_seq_and_empty_ring(sf, dev_app, monkeypatch):
+async def test_collect_runtime_logs_since_seq_and_empty_ring(sf, dev_app, monkeypatch):
     from app.deploy import logs as logs_mod
     from app.deploy.hub import DeployHub
 
     hub = DeployHub()
     for i in range(3):
-        hub.publish(dev_app, {"app_id": dev_app, "type": "dev_log", "line": f"l{i}"})
+        hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
 
-    async def no_container(session_factory, app, tail=200, timeout=60):
+    async def no_container(session_factory, app, env, *, tail=200, timeout=60):
         return [], ""
 
     monkeypatch.setattr(logs_mod.engine, "container_logs", no_container)
-    body = await logs_mod.collect_dev_logs(sf, {"id": dev_app, "slug": SLUG}, hub, since_seq=1)
+    body = await logs_mod.collect_runtime_logs(sf, {"id": dev_app, "slug": SLUG}, hub, "dev", since_seq=1)
     assert [l["line"] for l in body["lines"]] == ["l1", "l2"]
-    empty = await logs_mod.collect_dev_logs(sf, {"id": dev_app, "slug": SLUG}, DeployHub())
+    empty = await logs_mod.collect_runtime_logs(sf, {"id": dev_app, "slug": SLUG}, DeployHub(), "dev")
     assert empty["lines"] == [] and empty["last_seq"] == 0

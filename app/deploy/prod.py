@@ -60,13 +60,13 @@ async def get_status(sf, app_id: int) -> str:
 
 async def _step(app_id, notify, message: str, *, since: float | None = None,
                 level: int | None = None) -> None:
-    """prod 步骤行：与 engine._step 同形态（dev_log 事件，前端日志面板同源），独立 prod 日志源。
+    """prod 步骤行：与 engine._step 同形态（runtime_log 事件，前端日志面板同源），独立 prod 日志槽。
     since 给出时附「+秒数」累计耗时（brief 原稿收了该参数却没用——死参收口）。"""
     line = f"{LOG_PREFIX} {message}"
     if since is not None:
         line += f"（+{time.monotonic() - since:.1f}s）"
     logger.log(level or logging.INFO, "%s", line)
-    await _notify(notify, app_id, {"type": "dev_log", "line": line})
+    await _notify(notify, app_id, {"type": "runtime_log", "env": "prod", "line": line})
 
 
 async def _docker(*args, cwd=None, on_line=None, timeout=600):
@@ -123,7 +123,8 @@ async def app_health(sf, app: dict, root: Path, port: int, timeout: int) -> tupl
 
 
 def _prod_compose_args(root: Path):
-    return ("compose", "-f", str(root / "deploy" / "prod-compose.yml"))
+    # 路径形状来自 engine.compose_path：dev 与 prod 是同一族文件，别在这儿再抄一份字面量
+    return ("compose", "-f", str(engine.compose_path(root, "prod")))
 
 
 async def prod_start(sf, app: dict, notify=None) -> dict:
@@ -704,7 +705,7 @@ async def publish(sf, app: dict, notify=None, *, force: bool = False,
         async def blog(line):
             await _notify(notify, app_id, {"type": "build_log", "line": line})
 
-        compose_file = str(root / "deploy" / "prod-compose.yml")
+        compose_file = str(engine.compose_path(root, "prod"))
         # D-T4：dev 侧凭据真读再传（渲染器对「没带」的语义是保留既有 DEV_*，谎称没带会错位）；
         # 读空=数据异常（provision 从未跑过或被清），显式 500，不静默传空 dict 让发布继续吃灰。
         cred_dev = await read_cred(sf, slug, "dev")

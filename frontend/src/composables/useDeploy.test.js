@@ -34,14 +34,14 @@ describe('useDeploy', () => {
     expect(d.steps.value.preflight).toBe('wait')   // 未收到事件的步骤保持初始态
   })
 
-  it('build_log/dev_log 合并进尾部缓冲且封顶 300', () => {
+  it('build_log/runtime_log 合并进尾部缓冲且封顶 300', () => {
     const d = useDeploy(7)
     d.connect(); FakeWS.instances.at(-1).open()
     const ws = FakeWS.instances.at(-1)
     for (let i = 0; i < 320; i++) ws.recv({ type: 'build_log', line: `l${i}` })
     expect(d.buildTail.value.length).toBe(300)
     expect(d.buildTail.value.at(-1).line).toBe('l319')
-    ws.recv({ type: 'dev_log', line: 'step-x' })
+    ws.recv({ type: 'runtime_log', line: 'step-x' })
     expect(d.buildTail.value.at(-1)).toMatchObject({ line: 'step-x', kind: 'step' })
     expect(d.buildTail.value.length).toBe(300)
   })

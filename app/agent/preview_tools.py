@@ -18,7 +18,7 @@ from datetime import datetime
 from app.deploy import engine
 from app.deploy import tasks as deploy_tasks
 from app.deploy.errors import DeployError
-from app.deploy.logs import collect_dev_logs
+from app.deploy.logs import collect_runtime_logs
 from app.services import app_service
 from app.services.memory_service import redact_sensitive
 
@@ -280,7 +280,8 @@ async def _drain_progress(ctx, q, last_emit: float, seen: list[str],
     fresh: list[str] = []
     while not q.empty():
         ev = q.get_nowait()
-        if ev.get("type") == "dev_log":
+        # 聊天进度流**不分环境**（dev 预览与 prod 发布的步骤行都要转成进度）；分环境是日志面板的口径
+        if ev.get("type") == "runtime_log":
             line = str(ev.get("line") or "")
             if not line.startswith(STEP_PREFIX):
                 continue
@@ -394,9 +395,9 @@ async def _logs(ctx, args: dict) -> dict:
     app = await fetch_app(ctx)
     if app is None:
         return {"ok": False, "error": "应用已被删除或不可用，预览工具无法使用"}
-    collected = await collect_dev_logs(ctx.session_factory, app, ctx.deploy_hub,
-                                       tail=tail_of(ctx.cfg, args),
-                                       container_timeout=TOOL_LOG_TIMEOUT)
+    collected = await collect_runtime_logs(ctx.session_factory, app, ctx.deploy_hub, "dev",
+                                           tail=tail_of(ctx.cfg, args),
+                                           container_timeout=TOOL_LOG_TIMEOUT)
     lines, truncated, redacted = format_log_lines(collected["lines"])
     return {"ok": True, "status": app.get("status_dev") or "stopped",
             "url": app.get("preview_url") or "", "lines": lines, "truncated": truncated,

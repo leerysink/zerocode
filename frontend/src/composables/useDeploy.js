@@ -59,7 +59,7 @@ export function useDeploy(appId) {
           steps.value = { ...steps.value, [ev.step]: ev.state }
           break
         case 'build_log': pushTail(ev.line, 'build'); break
-        case 'dev_log': pushTail(ev.line, 'step'); break
+        case 'runtime_log': pushTail(ev.line, 'step'); break
         case 'migrate_result':
           migrateResult.value = ev
           pushTail(`迁移 ${ev.ok ? '成功' : '失败'}（${ev.env}）`, 'step')

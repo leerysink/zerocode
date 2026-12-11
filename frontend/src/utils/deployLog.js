@@ -23,7 +23,7 @@ export function tsShort(ts) {
 /**
  * 行种类（决定着色）：失败/告警 → err，成功/就绪 → ok，
  * 平台步骤行 → step，其余为容器原始输出 → out。
- * 判据用「词面」而不是 source：平台步骤行与转发进来的迁移/compose 行同属一条 dev_log 流。
+ * 判据用「词面」而不是 source：平台步骤行与转发进来的迁移/compose 行同属一条 runtime_log 流。
  */
 export function lineKind(row) {
   const t = String((row && row.line) || '')
@@ -53,9 +53,10 @@ export function appendRows(current, rows, { max = MAX_LINES, lastSeq = 0 } = {})
   return { rows: next.length > max ? next.slice(-max) : next, lastSeq: from }
 }
 
-/** WS 事件 → 面板一行。非日志事件（dev_status/ping/hello）返回 null，由调用方忽略。 */
-export function rowFromEvent(ev, ts = new Date().toISOString()) {
-  if (!ev || ev.type !== 'dev_log') return null
+/** WS 事件 → 面板一行。非日志事件（dev_status/prod_status/ping/hello）与**别的环境**的日志帧
+ *  都返回 null，由调用方忽略——面板一次只展示一个环境，跨环境的帧混进来就是串环境。 */
+export function rowFromEvent(ev, ts = new Date().toISOString(), env = 'dev') {
+  if (!ev || ev.type !== 'runtime_log' || (ev.env || 'dev') !== env) return null
   return { seq: ev.seq || 0, ts, source: 'platform', service: '平台', line: String(ev.line ?? '') }
 }
 

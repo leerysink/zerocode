@@ -50,7 +50,7 @@ async def test_B按id操作A的应用全部404(two_auth_clients):
     assert (await bob.delete(f"/api/apps/{aid}")).status_code == 404
     assert (await bob.get(f"/api/apps/{aid}/dev/status")).status_code == 404
     assert (await bob.get(f"/api/apps/{aid}/urls")).status_code == 404
-    assert (await bob.get(f"/api/apps/{aid}/dev/logs")).status_code == 404
+    assert (await bob.get(f"/api/apps/{aid}/logs/dev")).status_code == 404
     assert (await bob.post(f"/api/apps/{aid}/dev/start")).status_code == 404
     assert (await bob.get(f"/api/apps/{aid}/sqlchange/records")).status_code == 404
     # A 自己的详情/状态一切正常（dev 未起，status 查询不依赖 docker 常驻态）

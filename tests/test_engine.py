@@ -90,7 +90,9 @@ def _statuses(events) -> list:
 
 
 def _dev_logs(events) -> list:
-    return [e["line"] for e in events if e["type"] == "dev_log"]
+    """dev 环境的步骤行（runtime_log + env=dev）：别的环境混进来就该让用例炸。"""
+    return [e["line"] for e in events
+            if e["type"] == "runtime_log" and e.get("env") == "dev"]
 
 
 def _events_of(events, typ) -> list:
@@ -227,6 +229,19 @@ async def test_deploy_hub_pubsub():
     assert q.empty()
 
 
+async def test_hub_log_rings_are_isolated_per_env():
+    """prod 发布连打步骤行，不该把 dev 段的历史挤掉（ADR-0089：一槽拆两槽）。"""
+    hub = DeployHub(log_ring=3)
+    for i in range(5):
+        hub.publish(9, {"type": "runtime_log", "env": "dev", "line": f"dev {i}"})
+    for i in range(20):
+        hub.publish(9, {"type": "runtime_log", "env": "prod", "line": f"prod {i}"})
+    dev = hub.tail_logs(9, "dev", limit=10)
+    prod = hub.tail_logs(9, "prod", limit=10)
+    assert [r["line"] for r in dev] == ["dev 2", "dev 3", "dev 4"]
+    assert [r["line"] for r in prod] == ["prod 17", "prod 18", "prod 19"]
+
+
 async def test_hub_slots_are_per_app_and_reclaimed():
     hub = DeployHub()
     a, b = hub.subscribe(1), hub.subscribe(2)
@@ -304,7 +319,7 @@ async def test_start_dev_static_stack_skips_migration_gate(sf, make_app, seams):
 
 
 async def test_dev_log_lines_forwarded_and_migrate_seam(sf, make_app, seams):
-    """迁移与启动的每行输出都经 notify 的 dev_log 事件转发；无 notify 时不注入日志回调。
+    """迁移与启动的每行输出都经 notify 的 runtime_log（env=dev）事件转发；无 notify 时不注入日志回调。
 
     引擎自己的步骤日志（`[zerocode] …`）与转发的原始输出同流，断言时先剔掉步骤行，
     保证「每行都转发、顺序不变」这条契约仍然单独可验。

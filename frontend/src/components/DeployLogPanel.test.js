@@ -6,9 +6,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const devLogs = vi.fn()
+const appLogs = vi.fn()
 vi.mock('../api', () => ({
-  devLogs: (...args) => devLogs(...args),
+  appLogs: (...args) => appLogs(...args),
   deployWsUrl: (id) => `ws://t/ws/deploy/${id}`,
 }))
 
@@ -54,8 +54,8 @@ async function mountPanel(props = {}) {
 
 beforeEach(() => {
   FakeWS.instances = []
-  devLogs.mockReset()
-  devLogs.mockResolvedValue({ data: { lines: lineRows, note: '', status_dev: 'running',
+  appLogs.mockReset()
+  appLogs.mockResolvedValue({ data: { lines: lineRows, note: '', status: 'running',
                                       url: 'http://localhost:8213', last_seq: 1 } })
   globalThis.WebSocket = FakeWS
   Object.defineProperty(globalThis.navigator, 'clipboard',
@@ -66,8 +66,8 @@ beforeEach(() => {
 describe('DeployLogPanel', () => {
   it('打开即拉历史并渲染两路来源的行', async () => {
     const w = await mountPanel()
-    expect(devLogs).toHaveBeenCalledTimes(1)
-    expect(devLogs).toHaveBeenCalledWith(5, 300)
+    expect(appLogs).toHaveBeenCalledTimes(1)
+    expect(appLogs).toHaveBeenCalledWith(5, 'dev', 300)
     const rows = w.findAll('.zc-dlog-line')
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('[zerocode] ✓ 预览已就绪')
@@ -75,7 +75,7 @@ describe('DeployLogPanel', () => {
     expect(rows[1].classes()).toContain('out')      // 容器输出走中性色
   })
 
-  it('WS 的 dev_log 逐行上屏，重复 seq 不双份', async () => {
+  it('WS 的 runtime_log 逐行上屏，重复 seq 不双份', async () => {
     const w = await mountPanel()
     const sock = FakeWS.instances[0]
     expect(sock.url).toBe('ws://t/ws/deploy/5')
@@ -83,11 +83,11 @@ describe('DeployLogPanel', () => {
     await flushPromises()                                      // 状态翻转要等一次渲染
     expect(w.text()).toContain('实时')
 
-    sock.emit({ type: 'dev_log', seq: 2, line: '[zerocode] ▶ 停止预览（dev）' })
+    sock.emit({ type: 'runtime_log', env: 'dev', seq: 2, line: '[zerocode] ▶ 停止预览（dev）' })
     await flushPromises()
     expect(w.findAll('.zc-dlog-line')).toHaveLength(3)
 
-    sock.emit({ type: 'dev_log', seq: 1, line: '[zerocode] ✓ 预览已就绪 http://localhost:8213' })
+    sock.emit({ type: 'runtime_log', env: 'dev', seq: 1, line: '[zerocode] ✓ 预览已就绪 http://localhost:8213' })
     await flushPromises()
     expect(w.findAll('.zc-dlog-line')).toHaveLength(3)    // REST 历史里已有 seq=1 → 丢弃
 
@@ -126,7 +126,7 @@ describe('DeployLogPanel', () => {
   })
 
   it('note 与失败原因照面：Docker 没开也能看到平台步骤行', async () => {
-    devLogs.mockResolvedValue({ data: { lines: [lineRows[0]],
+    appLogs.mockResolvedValue({ data: { lines: [lineRows[0]],
                                         note: '容器日志暂不可用：Docker 未启动或不可用',
                                         status_dev: 'stopped', last_seq: 1 } })
     const w = await mountPanel()
@@ -191,7 +191,7 @@ describe('DeployLogPanel', () => {
 
     await w.setProps({ active: true })
     await flushPromises()
-    expect(devLogs).toHaveBeenCalledTimes(2)
+    expect(appLogs).toHaveBeenCalledTimes(2)
     expect(FakeWS.instances).toHaveLength(2)
     w.unmount()
     expect(FakeWS.instances[1].closed).toBe(true)
@@ -215,7 +215,7 @@ describe('DeployLogPanel', () => {
   })
 
   it('拉取失败不白屏：错误进 note', async () => {
-    devLogs.mockRejectedValue({ response: { data: { detail: '应用不存在' } } })
+    appLogs.mockRejectedValue({ response: { data: { detail: '应用不存在' } } })
     const w = await mountPanel()
     expect(w.find('.zc-dlog-note').text()).toBe('应用不存在')
   })

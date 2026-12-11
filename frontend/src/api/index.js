@@ -112,8 +112,8 @@ export const devRestart = (id) => http.post(`/apps/${id}/dev/restart`)
 // 一键重建 dev 库：drop+provision+从 sqlchange 文件全量 fold（破坏性，202 受理，进度走 WS）
 export const devReset = (id) => http.post(`/apps/${id}/dev/reset`)
 export const devStatus = (id) => http.get(`/apps/${id}/dev/status`)
-export const devLogs = (id, tail = 200, sinceSeq = 0) =>
-  http.get(`/apps/${id}/dev/logs`, { params: { tail, since_seq: sinceSeq } })
+export const appLogs = (id, env, tail = 200, sinceSeq = 0) =>
+  http.get(`/apps/${id}/logs/${env}`, { params: { tail, since_seq: sinceSeq } })
 export const sqlFiles = (id) => http.get(`/apps/${id}/sqlchange/files`)
 
 // 部署事件流 /ws/deploy/{app_id}（dev 由 vite proxy 转发到 8100，与 wsUrl 同前缀规则）

@@ -164,10 +164,12 @@ async def test_start_stop_events_and_sequence(monkeypatch, sf, seed):
     # 状态机全序：starting → running（set_status 调用序，spy 记录 + 真写库）
     seq = [c for c in seams.calls if c[0] == "status"]
     assert seq == [("status", "starting"), ("status", "running")]
-    # prod_status 事件与落库同序；步骤行走 dev_log 通道（前端日志面板同源）：首 ▶、尾 ✓
+    # prod_status 事件与落库同序；步骤行走 runtime_log 通道并标 env=prod（前端日志面板同源）：首 ▶、尾 ✓
     assert seams.statuses == ["starting", "running"]
-    assert seams.events[0]["type"] == "dev_log" and "启动正式环境" in seams.events[0]["line"]
-    assert seams.events[-1]["type"] == "dev_log" and "已就绪" in seams.events[-1]["line"]
+    assert seams.events[0]["type"] == "runtime_log" and seams.events[0]["env"] == "prod" \
+        and "启动正式环境" in seams.events[0]["line"]
+    assert seams.events[-1]["type"] == "runtime_log" and seams.events[-1]["env"] == "prod" \
+        and "已就绪" in seams.events[-1]["line"]
     # 调用序：预检最前（预检失败=状态零变更的前提）、渲染先于起栈、起栈先于体检
     kinds = [c[0] for c in seams.calls]
     assert kinds.index("preflight") < kinds.index("ensure") < kinds.index("docker") < kinds.index("health")
@@ -204,7 +206,7 @@ async def test_start_requires_prod_cred(monkeypatch, sf):
 
 async def test_start_preflight_failure_zero_change_zero_event(monkeypatch, sf, seed):
     """I-2①（对位 dev 的 test_start_dev_docker_unavailable；03 §5 prod 同构、Task 11/12 立约点）：
-    预检失败先于任何状态变更与事件——status_prod 零变更、零事件（连 dev_log ▶ 都不发）、503 原样上抛。"""
+    预检失败先于任何状态变更与事件——status_prod 零变更、零事件（连 runtime_log ▶ 都不发）、503 原样上抛。"""
     wid, aid = await seed(status_prod="stopped")
     app = _app(aid)
     seams = Seams(monkeypatch, preflight_exc=DeployError("Docker 引擎不可用", status=503))
@@ -213,7 +215,7 @@ async def test_start_preflight_failure_zero_change_zero_event(monkeypatch, sf, s
         await prod.prod_start(sf, app, notify=seams.notify)
     assert ei.value.status == 503
     assert seams.calls == [("preflight",)]                  # 预检之外什么都没发生
-    assert seams.events == []                               # 零事件（dev_log ▶ 亦不得发）
+    assert seams.events == []                               # 零事件（runtime_log ▶ 亦不得发）
     assert await _status_prod(sf, aid) == "stopped"         # 真库零变更
 
 
@@ -245,7 +247,8 @@ async def test_stop_down_nonzero_still_stopped(monkeypatch, sf, seed, caplog):
         res = await prod.prod_stop(sf, app, notify=seams.notify)
     assert res == {"status": "stopped"}
     assert seams.statuses == ["stopped"]
-    assert seams.events[-1]["type"] == "dev_log" and "已停止" in seams.events[-1]["line"]
+    assert seams.events[-1]["type"] == "runtime_log" and seams.events[-1]["env"] == "prod" \
+        and "已停止" in seams.events[-1]["line"]
     assert any("非零" in r.getMessage() for r in caplog.records)   # 失败可见但不改收口
     assert await _status_prod(sf, aid) == "stopped"
 
@@ -279,7 +282,8 @@ async def test_start_up_failure_sets_error(monkeypatch, sf, seed):
     assert "启动失败" in str(ei.value)
     assert [c[1] for c in seams.calls if c[0] == "status"] == ["starting", "error"]
     assert seams.statuses == ["starting", "error"]
-    assert seams.events[-1]["type"] == "dev_log" and "启动失败" in seams.events[-1]["line"]
+    assert seams.events[-1]["type"] == "runtime_log" and seams.events[-1]["env"] == "prod" \
+        and "启动失败" in seams.events[-1]["line"]
     assert await _status_prod(sf, aid) == "error"
 
 
@@ -670,7 +674,9 @@ class PubSeams(Seams):
 
     @property
     def logs(self) -> list:
-        return [e["line"] for e in self.events if e["type"] == "dev_log"]
+        """prod 链的步骤行（runtime_log 且 env=prod）：别的环境混进来就该让用例炸。"""
+        return [e["line"] for e in self.events
+                if e["type"] == "runtime_log" and e.get("env") == "prod"]
 
     @property
     def bare_events(self) -> list:

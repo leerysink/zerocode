@@ -760,7 +760,7 @@ async def _run_sqlchange(sf, app: dict, hub) -> None:
     app_id = app["id"]
 
     def on_log(line: str) -> None:
-        hub.publish(app_id, {"app_id": app_id, "type": "dev_log", "line": line})
+        hub.publish(app_id, {"app_id": app_id, "type": "runtime_log", "env": "dev", "line": line})
 
     try:
         cred = await read_cred(sf, app["slug"], "dev")
@@ -801,7 +801,7 @@ async def _reset_dev(sf, app: dict, hub) -> None:
     slug = app["slug"]
 
     def on_log(line: str) -> None:
-        hub.publish(app_id, {"app_id": app_id, "type": "dev_log", "line": line})
+        hub.publish(app_id, {"app_id": app_id, "type": "runtime_log", "env": "dev", "line": line})
 
     try:
         await provision.drop_env(sf, slug, "dev")
@@ -828,7 +828,7 @@ async def _db_mode_of(sf, app) -> str | None:
 
 @router.post("/{app_id}/dev/reset", status_code=202)
 async def dev_reset(request: Request, app_id: int):
-    """一键重建 dev 库（drop+provision+fold sqlchange）：202 受理 + 后台执行，进度走 dev_log/dev_reset_result。
+    """一键重建 dev 库（drop+provision+fold sqlchange）：202 受理 + 后台执行，进度走 runtime_log/dev_reset_result。
 
     外部直连的应用**没有这件事可做**：库不是平台建的，重建 = 删掉使用者自己的生产/开发库。
     这条闸门是路径上的唯一防线（`drop_env` 自己按 slug 拼库名，对不上客户库名只是巧合，

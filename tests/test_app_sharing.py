@@ -266,7 +266,7 @@ async def test_collaborator_can_run_and_observe_dev(env):
     assert (await collab.get(f"/api/apps/{aid}/urls")).status_code == 200
     st = await collab.get(f"/api/apps/{aid}/dev/status")
     assert st.status_code == 200 and "status_dev" in st.json()
-    lg = await collab.get(f"/api/apps/{aid}/dev/logs")
+    lg = await collab.get(f"/api/apps/{aid}/logs/dev")
     assert lg.status_code == 200 and "lines" in lg.json()
 
     for action in ("start", "stop", "restart"):

@@ -104,9 +104,13 @@ async def install_release(sf, *, release_row: dict, applicant_actor_id: int,
             owner_user_id=applicant_actor_id)   # 安装者即归属人（Ticket 003 扩展态）
         rid = await records.begin(sf, app["id"], "install", release_row["version"])
 
-        def on_log(line: str) -> None:
+        def on_log(line: str, *, env: str = "prod") -> None:
+            """步骤行按环境入槽：迁移按所在库归属，build / prod_start 那几段属 prod。
+            循环里必须用默认参把 env 绑进回调（见下方 `run_sqlchange` 调用），
+            直接引用循环变量会让 dev 迁移行静默落进 prod 段。"""
             if notify:
-                notify(app["id"], {"app_id": app["id"], "type": "dev_log", "line": line})
+                notify(app["id"], {"app_id": app["id"], "type": "runtime_log",
+                                   "env": env, "line": line})
 
         cred_dev = await provision.read_cred(sf, slug, "dev")
         cred_prod = await provision.provision_env(sf, slug, "prod")
@@ -116,7 +120,8 @@ async def install_release(sf, *, release_row: dict, applicant_actor_id: int,
         # 基线重放：空库按序全跑（run.sh 的「跳过已应用」在空库上自然成立）
         for env, cred in (("dev", cred_dev), ("prod", cred_prod)):
             await records.set_step(sf, rid, f"migrate:{env}")
-            res = await sqlrun.run_sqlchange(root, env, cred, on_log=on_log)
+            res = await sqlrun.run_sqlchange(
+                root, env, cred, on_log=lambda line, _env=env: on_log(line, env=_env))
             if not res["ok"]:
                 raise DeployError(f"{env} 库基线迁移失败（退出码 {res['code']}）："
                                   f"{res['log'][-600:]}")

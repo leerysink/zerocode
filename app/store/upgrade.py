@@ -105,7 +105,7 @@ async def run_upgrade(sf, *, app: dict, to_release_id: int, notify=None) -> dict
 
     def on_log(line: str) -> None:
         if notify:
-            notify(app_id, {"app_id": app_id, "type": "dev_log", "line": line})
+            notify(app_id, {"app_id": app_id, "type": "runtime_log", "env": "prod", "line": line})
 
     admin = create_async_engine(provision.admin_url(), isolation_level="AUTOCOMMIT")
     prev = None

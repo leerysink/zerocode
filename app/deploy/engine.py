@@ -212,7 +212,7 @@ async def _step(app_id, notify, message: str, *, since: float | None = None,
                 level: int = logging.INFO) -> None:
     """预览启动/停止流程的步骤日志。
 
-    双通道：① 平台日志（backend 控制台，start.bat/dev.bat 窗口看得见）；② `dev_log` 事件，
+    双通道：① 平台日志（backend 控制台，start.bat/dev.bat 窗口看得见）；② `runtime_log` 事件（env=dev），
     与容器输出走同一条预览日志流，前端按行渲染即可——用户点「启动预览」后不再只对着
     starting 转圈，而是能看到「预检/渲染/迁移/起栈/健康检查」走到哪一步、各花了多久。
     `since` 给出时附「+秒数」的累计耗时（时间相关，测试只断言前缀与关键字）。
@@ -221,7 +221,7 @@ async def _step(app_id, notify, message: str, *, since: float | None = None,
     if since is not None:
         line += f"（+{time.monotonic() - since:.1f}s）"
     logger.log(level, "%s", line)
-    await _notify(notify, app_id, {"type": "dev_log", "line": line})
+    await _notify(notify, app_id, {"type": "runtime_log", "env": "dev", "line": line})
 
 
 def _probe_headers(port: int) -> dict:
@@ -389,7 +389,7 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         on_log = None
         if notify:
             async def on_log(line):
-                await _notify(notify, app_id, {"type": "dev_log", "line": line})
+                await _notify(notify, app_id, {"type": "runtime_log", "env": "dev", "line": line})
         # 迁移跑不跑的判据只有一份（`externaldb.data_track_plan`），dev 与 prod 共用；
         # 台账落在哪里也只有一个分派点（`migrate_context`）。漏拼一处的后果很安静：
         # 迁移照跑、报绿，台账却写进了客户的库（ADR-0083 决策 4 禁止的那件事）。
@@ -688,8 +688,15 @@ def merge_logs(*groups: list[dict]) -> list[dict]:
     return [{k: v for k, v in r.items() if k != "epoch"} for r in flat]
 
 
-async def container_logs(sf, app: dict, tail: int = 200, timeout: int = 60) -> tuple[list[dict], str]:
-    """dev 栈的容器输出（含应用自己打的启动 banner）。
+def compose_path(root, env: str):
+    """env → 那一侧的 compose 文件路径。**唯一形状**：起栈、发布、读日志都从这里取，
+    免得「dev-compose.yml」这个字面量散落成三份（`logs.py` 的白名单与之配套）。"""
+    return Path(root) / "deploy" / f"{env}-compose.yml"
+
+
+async def container_logs(sf, app: dict, env: str, *, tail: int = 200,
+                         timeout: int = 60) -> tuple[list[dict], str]:
+    """某一侧栈的容器输出（含应用自己打的启动 banner）。
 
     看日志是**排障入口**，它自己不许 500：Docker 没开 / 命令失败 / 非零退出一律降级成
     `([], 中文提示)`，让平台侧的步骤行照样返回——那正是「应用起不来时唯一看得见的东西」。
@@ -697,17 +704,17 @@ async def container_logs(sf, app: dict, tail: int = 200, timeout: int = 60) -> t
     """
     try:
         root = await _app_root(sf, app)
-        code, out = await docker("compose", "-f", str(root / "deploy" / "dev-compose.yml"),
+        code, out = await docker("compose", "-f", str(compose_path(root, env)),
                                  "logs", "--no-color", "--timestamps", "--tail", str(int(tail)),
                                  cwd=str(root), timeout=timeout)
     except Exception as e:        # DeployError（含 504 超时）与 FileNotFoundError（CLI 没装）都要收口
-        logger.warning("读取 dev 容器日志失败: %s", e)
+        logger.warning("读取 %s 容器日志失败: %s", env, e)
         return [], f"容器日志暂不可用：{str(e).splitlines()[0][:200]}"
     if code != 0:
         return [], f"容器日志暂不可用（docker compose logs 退出码 {code}）"
     rows = parse_compose_logs(out, tail)
     if not rows:
-        return [], "dev 栈暂无容器输出（预览未运行，或应用还没打印日志）"
+        return [], f"{env} 栈暂无容器输出（未运行，或应用还没打印日志）"
     return rows, ""
 
 

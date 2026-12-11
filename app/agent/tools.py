@@ -72,7 +72,7 @@ class ToolContext:
     app: dict | None = None          # run 开始时解析出的应用行；None = 预览工具不挂载
     cfg: dict = dataclasses.field(default_factory=dict)          # 本轮配置快照（agent.preview_* 阈值）
     cancel: asyncio.Event | None = None                          # 本轮取消信号：等待循环据此尽快返回
-    deploy_hub: Any = None           # DeployHub：订阅 dev_log/dev_status 转成聊天进度
+    deploy_hub: Any = None           # DeployHub：订阅 runtime_log/dev_status 转成聊天进度
     deploy_tasks: dict = dataclasses.field(default_factory=dict)  # app.state.dev_tasks（与 REST 共用同一张表）
     run_state: dict = dataclasses.field(default_factory=dict)     # 单次 run 的计数（preview_restarts），不落库
     # 视觉诊断（规格 2026-10-31 §8）：当前 run 实际模型的能力位与实例；缺省 None 时

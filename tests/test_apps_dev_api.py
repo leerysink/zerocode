@@ -322,7 +322,7 @@ async def test_sqlchange_records_fail_soft_without_reachable_db(client, dev_app)
 
 
 async def test_sqlchange_apply_202_and_events(client, dev_app, monkeypatch):
-    """apply 受理 202；迁移每行日志与终态以 dev_log/migrate_result 进 DeployHub（WS 的下发源）。"""
+    """apply 受理 202；迁移每行日志与终态以 runtime_log(env=dev)/migrate_result 进 DeployHub（WS 的下发源）。"""
     await _set_cred(client.app.state.session_factory, SLUG)
     hub = client.app.state.deploy_hub
     q = hub.subscribe(dev_app)
@@ -341,7 +341,8 @@ async def test_sqlchange_apply_202_and_events(client, dev_app, monkeypatch):
     assert seen["env"] == "dev" and seen["root"] == str(ROOT)      # 跑在应用根的 dev 库上
     assert seen["cred"]["db"] == f"{SLUG}_dev"
     evs = _drain(q)
-    assert [e["type"] for e in evs] == ["dev_log", "migrate_result"]
+    assert [e["type"] for e in evs] == ["runtime_log", "migrate_result"]
+    assert evs[0]["env"] == "dev"          # 步骤行自带环境：分槽后 prod 再也挤不掉 dev
     assert evs[0]["line"] == "OK V20260918_01_a.sql" and evs[0]["app_id"] == dev_app
     assert evs[1]["env"] == "dev" and evs[1]["ok"] is True and evs[1]["app_id"] == dev_app
 

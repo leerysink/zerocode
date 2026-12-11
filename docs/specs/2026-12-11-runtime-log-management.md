@@ -29,7 +29,7 @@
 - **读侧**：`container_logs` 的 compose 文件名参数化 → REST 收成一个环境化端点 →
   面板顶部加 dev/prod 分段（沿用数据库页 `DbAdminView.vue:198` 那个 `a-segmented` 的先例）。
 - **推侧**：WS 事件 `dev_log` → `runtime_log` 并带 env；hub 环形缓冲按 `(app_id, env)` 分槽。
-  六个发射点逐个定环境归属（见 §7 清单），这是本次最容易漏的一半。
+  七处发射点逐个定环境归属（见 §7 清单），这是本次最容易漏的一半。
 - **底线**：compose 渲染器烘 `max-size: 10m × max-file: 3` 轮转，存量应用下次 `up -d` 自然带上。
 - **收口**：面板出口也过 `redact_sensitive`，与 Agent 工具同口径。判据不是"生产更敏感"，而是
   `deploy/**` 在文件面板本就读禁（`app/deploy/guard.py:28`）——只在 AI 出口遮断、人的出口放行，
@@ -136,7 +136,7 @@ REST 面板与 Agent 工具都汇到它，一条用例同时钉住两个出口�
 
 ## 7. 补充说明
 
-### 7.1 六个 `dev_log` 发射点的 env 归属（漏一处就静默错环境）
+### 7.1 七处 `dev_log` 发射点的 env 归属（漏一处就静默错环境）
 
 | 位置 | 归属 | 依据 |
 |---|---|---|

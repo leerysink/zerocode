@@ -1644,7 +1644,7 @@ def pv_seams(monkeypatch):
     async def start_ok(sf_, app, notify=None):
         await eng._set_status(sf_, app["id"], "running")
         if notify:
-            notify(app["id"], {"app_id": app["id"], "type": "dev_log",
+            notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
                                "line": "[zerocode] ✓ 预览已就绪"})
         return {"status": "running"}
 

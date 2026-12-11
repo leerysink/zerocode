@@ -224,7 +224,7 @@ APP_ROWS = [
     ("POST", "/api/apps/{aid}/publish-requests", {}, 403, 201),
     ("GET", "/api/apps/{aid}/urls", {}, 200, 200),
     ("GET", "/api/apps/{aid}/dev/status", {}, 200, 200),
-    ("GET", "/api/apps/{aid}/dev/logs", {}, 200, 200),
+    ("GET", "/api/apps/{aid}/logs/dev", {}, 200, 200),
     ("POST", "/api/apps/{aid}/dev/start", {}, 202, 202),
     ("POST", "/api/apps/{aid}/dev/stop", {}, 202, 202),
     ("POST", "/api/apps/{aid}/dev/restart", {}, 202, 202),

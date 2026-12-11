@@ -1,0 +1,44 @@
+# app/api/runtime_logs.py
+"""运行日志 REST：`GET /api/apps/{app_id}/logs/{env}`。
+
+一次请求拼两路来源（平台步骤行 + **那一侧栈**的容器输出），归并逻辑在 `app/deploy/logs.py`——
+Agent 的 `preview_logs` 工具读的是同一个收集器，两路口径不会漂移。
+实时增量继续走 `/ws/deploy/{app_id}` 的 `runtime_log` 事件（带 `seq` 与 `env`，前端据此与 REST 历史去重）。
+
+旧的 `/dev/logs` 已删除且不留转发（ADR-0089）：一个只通 dev 的端点名字会一直诱使前端把 prod 段
+指过去，而环境现在是这条链的一个普通维度。
+
+刻意单独成模块而不是塞进 app/api/apps.py：前缀同为 /api/apps，路由互不干涉，
+而 apps.py 同一时间有另一路改动在改（避免把别人的半成品卷进本次提交）。
+"""
+from fastapi import APIRouter, HTTPException, Request
+
+from app.deploy.errors import DeployError
+from app.deploy.logs import MAX_TAIL, VALID_ENVS, collect_runtime_logs
+from app.services import app_service
+
+router = APIRouter(prefix="/api/apps")
+
+__all__ = ["router", "MAX_TAIL", "VALID_ENVS"]     # MAX_TAIL 仍是既有测试的导入锚（tests/test_dev_logs.py 从这里取）
+
+
+@router.get("/{app_id}/logs/{env}")
+async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200, since_seq: int = 0):
+    """某环境的运行日志（平台步骤行 + 容器输出，按时间归并）。
+
+    `env` 过白名单：非法值 400——它会拼进 `docker compose -f <env>-compose.yml`，
+    不校验就是把外部输入递到命令行参数里。
+    `tail` 夹在 [1, MAX_TAIL]：手改 URL 传个 999999 不该把平台内存里的历史连锅端走。
+    `since_seq` 只要平台侧 seq 大于它的行——不开 WS 时前端可用它做增量轮询。
+    """
+    if env not in VALID_ENVS:
+        raise HTTPException(400, f"非法环境: {env}（仅 {'/'.join(VALID_ENVS)}）")
+    sf = request.app.state.session_factory
+    hub = request.app.state.deploy_hub
+    try:
+        # Ticket 003：日志随预览一起对被共享者开放（只读、不产生版本）。prod 段的收口在下一票。
+        app, _role = await app_service.get_app_for_user(sf, app_id, request.state.actor["id"])
+    except DeployError as e:
+        raise HTTPException(e.status, str(e))
+    n = min(max(int(tail), 1), MAX_TAIL)
+    return await collect_runtime_logs(sf, app, hub, env, tail=n, since_seq=max(int(since_seq), 0))

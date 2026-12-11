@@ -99,7 +99,7 @@ tests/                 后端 pytest，与 `app/` 分层对应
 | `/api/workspaces`、`/api/fs/*` | 工作区与本机文件 | 建/列/删工作区；`/fs/browse`、`/fs/tree`、`/fs/ls`、`/fs/download`、`/fs/open-folder` |
 | `/api/sessions` | 会话与消息 | 会话 CRUD、`PATCH /{id}/model` 换模型、`GET /{id}/messages`、`GET /{id}/file-changes` |
 | `/api/files/read`、`/api/files/save` | 文件读写 | 供编辑器/预览使用 |
-| `/api/apps` | 应用与 dev 预览 | 应用 CRUD、`POST /validate-slug`、`POST /{id}/dev/start|stop|restart`（202 异步）、`GET /{id}/dev/status`、`GET /{id}/dev/logs`、`POST /{id}/sqlchange/apply`、`GET /{id}/sqlchange/records|files` |
+| `/api/apps` | 应用与 dev 预览 | 应用 CRUD、`POST /validate-slug`、`POST /{id}/dev/start|stop|restart`（202 异步）、`GET /{id}/dev/status`、`GET /{id}/logs/{env}`（env ∈ dev/prod）、`POST /{id}/sqlchange/apply`、`GET /{id}/sqlchange/records|files` |
 | `WS /ws/chat/{session_id}` | 聊天主通道 | 流式回复、工具调用事件、写文件确认、执行中插话 |
 | `WS /ws/deploy/{app_id}` | 部署事件流 | 状态变更与 `dev_log` 实时行；只搬运，不解释业务语义 |
 

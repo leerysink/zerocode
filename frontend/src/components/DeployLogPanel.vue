@@ -1,5 +1,5 @@
 <script setup>
-// 预览日志面板：REST 拉历史（平台步骤行 + dev 栈容器输出）+ /ws/deploy/{id} 追实时。
+// 运行日志面板：REST 拉历史（平台步骤行 + 该环境栈的容器输出）+ /ws/deploy/{id} 追实时。
 //
 // 为什么两路都要：环形缓冲与容器日志回答的是「刚才那次启动走到哪一步」，
 // WS 回答的是「此刻正在发生的这一步」——只有 REST 就得手点刷新，只有 WS 就看不到历史。
@@ -8,7 +8,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   ClearOutlined, CopyOutlined, ReloadOutlined,
 } from '@ant-design/icons-vue'
-import { deployWsUrl, devLogs } from '../api'
+import { appLogs, deployWsUrl } from '../api'
 import {
   appendRows, formatRow, lineKind, rowFromEvent, statusText, tsShort,
 } from '../utils/deployLog'
@@ -18,6 +18,8 @@ const props = defineProps({
   appId: { type: [Number, String], default: null },
   appName: { type: String, default: '' },
   active: { type: Boolean, default: false },
+  // 面板一次只展示一个环境；分段控件由抽屉层负责（当前固定 dev，见工单 002）
+  env: { type: String, default: 'dev' },
 })
 
 const lines = ref([])
@@ -53,11 +55,11 @@ async function refresh() {
   if (!props.appId) return
   loading.value = true
   try {
-    const { data } = await devLogs(props.appId, 300)
+    const { data } = await appLogs(props.appId, props.env, 300)
     lines.value = data.lines || []
     lastSeq = data.last_seq || 0
     note.value = data.note || ''
-    status.value = data.status_dev || 'stopped'
+    status.value = data.status || 'stopped'
     url.value = data.url || ''
     scrollBottom()
   } catch (e) {
@@ -84,7 +86,7 @@ function handleEvent(ev) {
             line: `[zerocode] ${ev.ok ? '✓' : '✗'} dev 库重建${ev.ok ? '完成' : '失败'}（${ev.env || 'dev'}）` }])
     return
   }
-  const row = rowFromEvent(ev)
+  const row = rowFromEvent(ev, undefined, props.env)
   if (row) push([row])
 }
 
@@ -150,6 +152,15 @@ watch(() => [props.active, props.appId], async ([open]) => {
     disconnect()
   }
 }, { immediate: true })
+
+// 换环境就是换一整套数据：先清干净再整份重建。refresh 不带 since_seq，服务端给什么就是什么，
+// 但 lastSeq 仍要归零——它是 WS 增量并桶的去重基准，留着上一个环境的号会让新帧被误判成重复。
+watch(() => props.env, async () => {
+  lines.value = []
+  note.value = ''
+  lastSeq = 0
+  if (props.active) await refresh()
+})
 
 onUnmounted(disconnect)
 

@@ -1,16 +1,27 @@
 # app/deploy/logs.py
-"""dev 预览日志的两路归并：平台步骤行（DeployHub 环形缓冲）+ 容器输出（compose logs）。
+"""运行日志的两路归并：平台步骤行（DeployHub 环形缓冲，**按环境分槽**）+ 那一侧栈的容器输出。
 
-应用页「查看日志」面板（api/dev_logs.py）与 Agent 的 `preview_logs` 工具读的是**同一份**结果：
+应用页「查看日志」面板（api/runtime_logs.py）与 Agent 的 `preview_logs` 工具读的是**同一份**结果：
 两路各自维护一份归并逻辑早晚漂移，而「Agent 看到的日志」与「用户看到的日志」不一致会让排障
 变成两个人各说各话。本模块只做收集与归并，不做限长/遮断/整形——那是各出口的口径
-（面板要 1000 行原文，工具要 300 行遮断后的短行）。
+（面板要成批原文，工具要遮断后的短行）。
+
+环境是这条链的一个维度，不是两条链：dev 与 prod 各自的步骤行槽、各自的 compose 文件
+（形状来自 `engine.compose_path` 这个唯一出处）。
 """
 from datetime import datetime, timezone
 
 from app.deploy import engine
 
 MAX_TAIL = 1000        # 日志面板要的是「最近发生了什么」，不是全量转储
+
+# 与 `db_admin_service.ENV_WHITELIST` 同值但**刻意不合并**：那份还牵动 provision.drop_env 等
+# 写侧语义，为一个元组把 DB 控制台的依赖引进部署层不值。改环境取值时两处一起看
+# （第三处是 `engine.STACK_PROJECT_RE` 里的 `(dev|prod)`）。
+VALID_ENVS = ("dev", "prod")
+
+_STATUS_FIELD = {"dev": "status_dev", "prod": "status_prod"}
+_URL_FIELD = {"dev": "preview_url", "prod": "prod_url"}
 
 
 def iso(epoch) -> str:
@@ -22,24 +33,27 @@ def iso(epoch) -> str:
         return ""
 
 
-async def collect_dev_logs(session_factory, app: dict, hub, *,
-                           tail: int = 200, since_seq: int = 0,
-                           container_timeout: int = 60) -> dict:
-    """取某应用最近的 dev 日志（平台步骤行 + 容器输出，按时间归并）。
+async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
+                               tail: int = 200, since_seq: int = 0,
+                               container_timeout: int = 60) -> dict:
+    """取某应用某环境最近的运行日志（平台步骤行 + 那一侧栈的容器输出，按时间归并）。
 
-    `tail` 由调用方自行夹取（面板 1..1000，Agent 工具 10..300）；`since_seq` 只要平台侧
-    seq 大于它的行。容器侧拿不到（Docker 没开 / 栈没起）**不报错**：note 讲明原因，
-    步骤行照样返回——那正是应用起不来时唯一看得见的线索。
+    `env` 由调用方保证合法（HTTP 层过 `VALID_ENVS` 白名单）；`tail` 由调用方自行夹取
+    （面板 1..1000，Agent 工具 10..300）；`since_seq` 只要平台侧 seq 大于它的行。
+    容器侧拿不到（Docker 没开 / 栈没起 / 那一侧的 compose 还没渲染出来）**不报错**：
+    note 讲明原因，步骤行照样返回——那正是应用起不来时唯一看得见的线索。
 
-    `container_timeout` 默认 60s（REST 面板）；Agent 工具传 15s，避免一次日志读取卡住整轮对话。
+    `container_timeout` 默认 60s（REST 面板）；Agent 的 preview_logs 传 15s，避免一次日志读取卡住整轮对话。
     """
     n = max(int(tail), 1)
     since = max(int(since_seq), 0)
     platform = [{"seq": r["seq"], "ts": iso(r["epoch"]), "epoch": r["epoch"],
                  "source": "platform", "service": "平台", "line": r["line"]}
-                for r in hub.tail_logs(app["id"], limit=n, since_seq=since)]
-    container, note = await engine.container_logs(session_factory, app, n, timeout=container_timeout)
+                for r in hub.tail_logs(app["id"], env, limit=n, since_seq=since)]
+    container, note = await engine.container_logs(session_factory, app, env, tail=n,
+                                                  timeout=container_timeout)
     lines = engine.merge_logs(platform, container)
-    return {"lines": lines, "note": note, "status_dev": app.get("status_dev"),
-            "url": app.get("preview_url") or "",
+    return {"lines": lines, "note": note, "env": env,
+            "status": app.get(_STATUS_FIELD[env]) or "stopped",
+            "url": app.get(_URL_FIELD[env]) or "",
             "last_seq": platform[-1]["seq"] if platform else since}
