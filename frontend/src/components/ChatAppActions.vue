@@ -65,7 +65,10 @@ const historyOpen = shellOf('history')
 const publishOpen = shellOf('publish')
 const mobileOpen = shellOf('mobile')
 // 语义仍是「打开某个壳子」，供菜单项与重建后的自动开日志调用
-function openShell(key) {
+// logs 的落点环境由入口决定（预览日志→dev，生产日志→prod）；面板内部还能再切
+const logsEnv = ref('dev')
+function openShell(key, env) {
+  if (key === 'logs' && env) logsEnv.value = env
   active.value = key
 }
 
@@ -111,12 +114,13 @@ function openProd() {
 }
 
 // 失败提示里挂一个可点的「查看日志」：排查启动失败时用户下一步几乎必然是看日志，
-// 让他在 message 和菜单之间来回找是浪费。
-function failWithLogs(text) {
+// 让他在 message 和菜单之间来回找是浪费。`env` 决定点开后落在哪一段——
+// dev 失败的现场在 dev 段，prod 失败的现场在 prod 段（ADR-0089 之后 prod 已有接口）。
+function failWithLogs(text, env = 'dev') {
   message.error({
     content: h('span', null, [
       text + ' ',
-      h('a', { onClick: () => openShell('logs') }, '查看日志'),
+      h('a', { onClick: () => openShell('logs', env) }, '查看日志'),
     ]),
   })
 }
@@ -187,8 +191,8 @@ async function toggleProd() {
 }
 
 // 启停结果只有轮询这一条通道。失败原文（如「尚未发布过：prod 数据库凭据不存在」）落在
-// deploy 日志里，而 prod 侧没有运行日志接口，所以这里只报结论，不挂「查看日志」——
-// 那个链接开的是 dev 栈的日志，把它指到 prod 失败上是骗人。
+// deploy 日志里，ADR-0089 之后 prod 有自己的运行日志接口，所以失败提示里的「查看日志」
+// 直接落在 prod 段——把它指回 dev 段才是骗人。
 watch(prodStatus, (next) => {
   const pending = prodPending.value
   // null 是切应用时轮询读数被清空，不是启停结果——那一轮由上面的会话切换 watch 负责解自锁
@@ -196,7 +200,7 @@ watch(prodStatus, (next) => {
   prodPending.value = null
   const ok = pending === 'start' ? next === 'running' : next === 'stopped'
   if (ok) message.success(pending === 'start' ? '正式环境已启动' : '正式环境已停止')
-  else message.error(pending === 'start' ? '正式环境启动失败' : '正式环境停止失败')
+  else failWithLogs(pending === 'start' ? '正式环境启动失败' : '正式环境停止失败', 'prod')
 })
 </script>
 
@@ -262,6 +266,9 @@ watch(prodStatus, (next) => {
           <div class="zc-app-menu-item zc-menu-logs" @click="openShell('logs')">
             <profile-outlined /> 预览日志
           </div>
+          <div class="zc-app-menu-item zc-menu-logs-prod" @click="openShell('logs', 'prod')">
+            <cloud-server-outlined /> 生产日志
+          </div>
         </div>
       </template>
     </a-dropdown>
@@ -279,6 +286,7 @@ watch(prodStatus, (next) => {
         :app-id="app.id"
         :app-name="app.name"
         :active="logsOpen"
+        :env="logsEnv"
       />
     </a-drawer>
 

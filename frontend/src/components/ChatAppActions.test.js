@@ -355,9 +355,10 @@ it('轮询到 status_prod 转 running 后「打开生产」从禁用变为可点
 // 它们的内部行为各有自己的测试文件。
 const LogsStub = {
   name: 'DeployLogPanel',
-  props: ['appId', 'appName', 'active'],
+  props: ['appId', 'appName', 'active', 'env'],
   render() {
-    return h('div', { class: 'stub-logs', 'data-app-id': String(this.appId), 'data-active': String(this.active) })
+    return h('div', { class: 'stub-logs', 'data-app-id': String(this.appId),
+                      'data-active': String(this.active), 'data-env': String(this.env) })
   },
 }
 const MetricsStub = {
@@ -397,7 +398,7 @@ it('「更多」渲染七项并按三段分隔线组织', async () => {
   const items = w.findAll('.zc-app-menu-item').map((n) => n.text())
   expect(items).toEqual([
     '启动生产', '数据库操作', '重建 dev 库',
-    '发布新版本', '发布记录', '资源监控', '预览日志',
+    '发布新版本', '发布记录', '资源监控', '预览日志', '生产日志',
   ])
   expect(w.findAll('.zc-app-menu-sep').length).toBe(2)
 })
@@ -411,6 +412,19 @@ it('点「预览日志」打开抽屉，并把当前应用的 id 传给面板', 
   expect(panel.exists()).toBe(true)
   expect(panel.attributes('data-app-id')).toBe('12')
   expect(panel.attributes('data-active')).toBe('true')
+  expect(panel.attributes('data-env')).toBe('dev')       // 预览日志落 dev 段
+})
+
+// ADR-0089 之后 prod 已有运行日志接口：原来的「不挂」是从「没有数据源」来的结论，前提没了
+it('点「生产日志」打开同一抽屉，但落在 prod 段', async () => {
+  useChatStore().currentWorkspaceId = 102
+  const w = mountActions()
+  await flushPromises()
+  await w.find('.zc-menu-logs-prod').trigger('click')
+  const panel = w.find('.stub-logs')
+  expect(panel.exists()).toBe(true)
+  expect(panel.attributes('data-app-id')).toBe('12')
+  expect(panel.attributes('data-env')).toBe('prod')
 })
 
 // 关抽屉必须把 active 落回 false——它驱动面板内部的 WS 连与不连，
@@ -623,6 +637,26 @@ it('启动失败/超时的提示里带可点的「查看日志」，点了直接
   anchor.props.onClick()
   await flushPromises()
   expect(w.find('.stub-logs').exists()).toBe(true)
+})
+
+// prod 失败原来"只报结论"是因为没有日志可看；接口有了之后，提示里的入口就该落在 prod 段
+it('正式环境启停失败同样带可点「查看日志」，且落在 prod 段', async () => {
+  useChatStore().currentWorkspaceId = 102
+  const w = mountActions()
+  await flushPromises()
+  await w.find('.zc-menu-prod').trigger('click')          // prodPending = 'start'
+
+  getApp.mockResolvedValue({ data: { ...APPS[1], status_prod: 'error' } })
+  await vi.advanceTimersByTimeAsync(5000)
+  await flushPromises()
+
+  const cfg = message.error.mock.calls.at(-1)[0]
+  expect(cfg).toBeTypeOf('object')
+  const anchor = cfg.content.children.find((c) => c.type === 'a')
+  expect(anchor.children).toContain('查看日志')
+  anchor.props.onClick()
+  await flushPromises()
+  expect(w.find('.stub-logs').attributes('data-env')).toBe('prod')
 })
 
 // 后端把 Docker 不可用等原因直接写在 detail 里，超时则是本地判定——两种都要给出去，
