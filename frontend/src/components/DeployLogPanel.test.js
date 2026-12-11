@@ -40,6 +40,12 @@ function stubs() {
     'a-button': { template: '<button><slot /></button>', props: ['size', 'loading'] },
     'a-checkbox': { template: '<label><slot /></label>', props: ['checked'],
                     emits: ['update:checked'] },
+    // a-segmented 用可点击的桩：真组件靠 v-model:value，测试要的是「点了哪一段」这件事可观察
+    'a-segmented': {
+      props: ['value', 'options'], emits: ['update:value'],
+      template: '<div class="zc-seg"><button v-for="o in options" :key="o.value" class="zc-seg-item"'
+                + ' @click="$emit(\'update:value\', o.value)">{{ o.value }}</button></div>',
+    },
   }
 }
 
@@ -218,5 +224,55 @@ describe('DeployLogPanel', () => {
     appLogs.mockRejectedValue({ response: { data: { detail: '应用不存在' } } })
     const w = await mountPanel()
     expect(w.find('.zc-dlog-note').text()).toBe('应用不存在')
+  })
+})
+
+describe('环境分段（票 002）', () => {
+  it('服务端给了两个环境才渲染分段，点 prod 按 prod 重新拉', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
+                                        last_seq: 0, envs: ['dev', 'prod'] } })
+    const w = await mountPanel()
+    const items = w.findAll('.zc-seg-item')
+    expect(items).toHaveLength(2)
+    await items[1].trigger('click')
+    await flushPromises()
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'prod', 300)
+  })
+
+  it('只给了 dev（被共享者）时段不出现，也就点不到 prod', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
+                                        last_seq: 0, envs: ['dev'] } })
+    const w = await mountPanel()
+    expect(w.find('.zc-seg').exists()).toBe(false)
+  })
+
+  it('切到 prod 段：dev 的帧不进视图，prod_status 才改状态', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'stopped', url: '',
+                                        last_seq: 0, envs: ['dev', 'prod'] } })
+    const w = await mountPanel()
+    await w.findAll('.zc-seg-item')[1].trigger('click')
+    await flushPromises()
+    const sock = FakeWS.instances[0]
+    sock.onopen()
+    await flushPromises()
+    sock.emit({ type: 'runtime_log', env: 'dev', seq: 7, line: '[zerocode] ✓ 预览已就绪' })
+    sock.emit({ type: 'prod_status', status: 'running' })
+    await flushPromises()
+    expect(w.findAll('.zc-dlog-line')).toHaveLength(0)     // 另一环境的帧被丢弃
+    expect(w.text()).toContain('运行中')                     // 本环境的 status 事件生效
+  })
+
+  it('dev 段收 dev 行、对 prod 侧事件免疫', async () => {
+    appLogs.mockResolvedValue({ data: { lines: lineRows, note: '', status: 'stopped', url: '',
+                                        last_seq: 1, envs: ['dev'] } })
+    const w = await mountPanel()
+    const sock = FakeWS.instances[0]
+    sock.onopen()
+    await flushPromises()
+    sock.emit({ type: 'runtime_log', env: 'prod', seq: 9, line: '[zerocode] ▶ 发布新版本' })
+    sock.emit({ type: 'prod_status', status: 'running' })
+    await flushPromises()
+    expect(w.findAll('.zc-dlog-line')).toHaveLength(2)     // 只剩历史两行
+    expect(w.text()).toContain('已停止')                     // prod_status 没改当前段的状态
   })
 })

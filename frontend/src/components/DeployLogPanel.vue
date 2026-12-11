@@ -26,6 +26,10 @@ const lines = ref([])
 const note = ref('')
 const status = ref('stopped')
 const url = ref('')
+// 当前段：入口给初始值，用户在面板上切。envs 是**服务端**给出的可见环境
+// （被共享者只有 dev），前端不自己猜 role。缺省按只给 dev 处理。
+const env = ref(props.env)
+const envs = ref(['dev'])
 const loading = ref(false)
 const live = ref(false)          // WS 是否连着（面板上的「实时 / 快照」）
 const autoScroll = ref(true)
@@ -36,6 +40,7 @@ let retryTimer = null
 let retries = 0
 
 const asText = computed(() => lines.value.map(formatRow).join('\n'))
+const envOptions = computed(() => envs.value.map((v) => ({ value: v })))
 const copied = ref(false)
 
 async function scrollBottom() {
@@ -55,12 +60,13 @@ async function refresh() {
   if (!props.appId) return
   loading.value = true
   try {
-    const { data } = await appLogs(props.appId, props.env, 300)
+    const { data } = await appLogs(props.appId, env.value, 300)
     lines.value = data.lines || []
     lastSeq = data.last_seq || 0
     note.value = data.note || ''
     status.value = data.status || 'stopped'
     url.value = data.url || ''
+    envs.value = Array.isArray(data.envs) && data.envs.length ? data.envs : ['dev']
     scrollBottom()
   } catch (e) {
     note.value = e?.response?.data?.detail || '日志加载失败'
@@ -72,21 +78,28 @@ async function refresh() {
 /** WS 帧处理：单独列出来既给测试用，也让「忽略 ping/hello」只有一处定义。 */
 function handleEvent(ev) {
   if (!ev || typeof ev !== 'object') return
-  if (ev.type === 'dev_status') {
+  // 状态事件按环境分流：prod 的 prod_status 不该改 dev 段的读数（反之亦然）
+  if (ev.type === 'dev_status' && env.value === 'dev') {
+    status.value = ev.status || status.value
+    return
+  }
+  if (ev.type === 'prod_status' && env.value === 'prod') {
     status.value = ev.status || status.value
     return
   }
   if (ev.type === 'migrate_result') {
+    if ((ev.env || 'dev') !== env.value) return      // 另一侧库的迁移结果不属于当前段
     push([{ seq: 0, ts: new Date().toISOString(), source: 'platform', service: '平台',
             line: `[zerocode] ${ev.ok ? '✓' : '✗'} 迁移${ev.ok ? '成功' : '失败'}（${ev.env || 'dev'}）` }])
     return
   }
   if (ev.type === 'dev_reset_result') {
+    if (env.value !== 'dev') return                  // 重建 dev 库是 dev 专属动作
     push([{ seq: 0, ts: new Date().toISOString(), source: 'platform', service: '平台',
             line: `[zerocode] ${ev.ok ? '✓' : '✗'} dev 库重建${ev.ok ? '完成' : '失败'}（${ev.env || 'dev'}）` }])
     return
   }
-  const row = rowFromEvent(ev, undefined, props.env)
+  const row = rowFromEvent(ev, undefined, env.value)
   if (row) push([row])
 }
 
@@ -153,9 +166,12 @@ watch(() => [props.active, props.appId], async ([open]) => {
   }
 }, { immediate: true })
 
-// 换环境就是换一整套数据：先清干净再整份重建。refresh 不带 since_seq，服务端给什么就是什么，
+// 入口换环境（例如聊天页点「生产日志」打开）→ 跟着切段
+watch(() => props.env, (next) => { env.value = next })
+
+// 换段就是换一整套数据：先清干净再整份重建。refresh 不带 since_seq，服务端给什么就是什么，
 // 但 lastSeq 仍要归零——它是 WS 增量并桶的去重基准，留着上一个环境的号会让新帧被误判成重复。
-watch(() => props.env, async () => {
+watch(env, async () => {
   lines.value = []
   note.value = ''
   lastSeq = 0
@@ -171,6 +187,8 @@ defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, l
   <div class="zc-dlog">
     <div class="zc-dlog-bar">
       <a-space>
+        <!-- 分段只在服务端给了两个环境时出现：被共享者连入口都看不见，而不是点了报错 -->
+        <a-segmented v-if="envs.length > 1" v-model:value="env" :options="envOptions" />
         <a-tag :color="status === 'running' ? 'green' : (status === 'error' ? 'red' : 'default')">
           {{ statusText(status) }}
         </a-tag>
@@ -191,7 +209,9 @@ defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, l
     <p v-if="note" class="zc-dlog-note">{{ note }}</p>
     <div ref="box" class="zc-dlog-body">
       <p v-if="!lines.length && !loading" class="zc-dlog-empty">
-        暂无日志。点「启动预览」后再看这里，或先确认 Docker Desktop 已启动。
+        {{ env === 'prod'
+          ? '暂无日志。prod 栈没在跑、或这个应用还没发布过——先启动生产或走一次发布，再回来看这里。'
+          : '暂无日志。点「启动预览」后再看这里，或先确认 Docker Desktop 已启动。' }}
       </p>
       <pre v-for="(l, i) in lines" :key="`${l.seq || 0}-${i}`" class="zc-dlog-line" :class="lineKind(l)">
         <span class="zc-dlog-ts">{{ tsShort(l.ts) }}</span><span

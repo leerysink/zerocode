@@ -35,10 +35,20 @@ async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200,
         raise HTTPException(400, f"非法环境: {env}（仅 {'/'.join(VALID_ENVS)}）")
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
+    actor = request.state.actor
+    # 归属过滤沿用旧 `/dev/logs` 的严格口径：按当前账号筛，**不给创始人 bypass**
+    # （`tests/test_app_sharing.py` 的 FENCED 矩阵把「非所有者 404」钉成契约；metrics 那种
+    #  创始人看全部是另一个域的裁定，不在这里悄悄换轨）
     try:
-        # Ticket 003：日志随预览一起对被共享者开放（只读、不产生版本）。prod 段的收口在下一票。
-        app, _role = await app_service.get_app_for_user(sf, app_id, request.state.actor["id"])
+        # Ticket 003：dev 段随预览对被共享者开放（只读、不产生版本）。
+        # prod 段不随（票 002 / 规格 US-05）：共享语义是「试用这个应用」，不含观测生产环境。
+        app, role = await app_service.get_app_for_user(sf, app_id, actor["id"])
+        if env != "dev":
+            app_service.require_owner(role)
     except DeployError as e:
         raise HTTPException(e.status, str(e))
     n = min(max(int(tail), 1), MAX_TAIL)
-    return await collect_runtime_logs(sf, app, hub, env, tail=n, since_seq=max(int(since_seq), 0))
+    body = await collect_runtime_logs(sf, app, hub, env, tail=n, since_seq=max(int(since_seq), 0))
+    # 分段可见性的唯一权威来源：仓里没有应用级 role 信号，前端据此渲染，不自己猜
+    body["envs"] = list(VALID_ENVS) if role == "owner" else ["dev"]
+    return body

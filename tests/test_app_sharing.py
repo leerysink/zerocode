@@ -216,6 +216,8 @@ FENCED = [
     ("post", "/rollback", {"json": {"version": "b20260920123456"}}),
     ("post", "/dev/reset", None),
     ("post", "/sqlchange/apply", None),
+    # 生产运行日志（ADR-0089 / 票 002）：dev 段随预览开放给被共享者，prod 段不随
+    ("get", "/logs/prod", None),
     ("post", "/sqlchange/scaffold-backfill", None),
     ("delete", "/records/1", None),
     ("post", "/release", {"json": {"title": "x", "summary": ""}}),
@@ -230,6 +232,65 @@ FENCED = [
     ("post", "/mobile/miniprogram/preview", None),
     ("post", "/mobile/miniprogram/upload", None),
 ]
+
+
+def _pub(tc, hub, aid, ev):
+    """hub 的队列是 loop 仿的：投递必须发生在 app 那一侧的事件循环里。
+    从测试自己的 loop 直接 publish，接收方唤不醒，只能等到保活 ping（表现成「帧全丢了」）。"""
+    tc.portal.call(hub.publish, aid, ev)
+
+
+def _next_frame(ws, limit=30):
+    """跳过保活 ping 取下一帧业务事件；超过 limit 说明这条连接上根本没有业务帧到达。"""
+    for _ in range(limit):
+        ev = ws.receive_json()
+        if ev.get("type") != "ping":
+            return ev
+    raise AssertionError("只收到保活 ping，没有业务帧")
+
+
+async def test_ws_deploy_hides_prod_stream_from_collaborator(env, monkeypatch):
+    """被共享者的部署事件流里不该出现 prod 侧的帧（票 002）。
+
+    REST 挡住而 WS 漏着，等于给同一份数据开了第二个不设防的出口——面板正是靠这条流实时滚的。
+    判据用「哨兵」：prod 几类帧之后再发一条 dev 行，先到的业务帧必须是哨兵，否则说明有帧漏下来。
+    """
+    from fastapi.testclient import TestClient
+    import app.api.deploy_ws as ws_api
+    monkeypatch.setattr(ws_api, "_KEEPALIVE", 0.05)     # ping 变密，但判据不依赖它
+    await _share(env)
+    app_, collab, aid = env["app"], env["collab"], env["aid"]
+    with TestClient(app_) as tc:
+        # hub 必须在 with 里取：lifespan 启动会重建 app.state.deploy_hub，早拿会发到旧实例上
+        hub = tc.app.state.deploy_hub
+        tc.cookies.set("zc_actor", collab.cookies.get("zc_actor"))
+        with tc.websocket_connect(f"/ws/deploy/{aid}") as ws:
+            assert ws.receive_json()["type"] == "hello"
+            _pub(tc, hub, aid, {"app_id": aid, "type": "runtime_log", "env": "prod", "line": "prod 步骤"})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "prod_status", "status": "running"})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "build_log", "line": "mvn package"})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "migrate_result", "env": "prod", "ok": True})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "runtime_log", "env": "dev", "line": "哨兵"})
+            assert _next_frame(ws)["line"] == "哨兵"
+
+
+async def test_ws_deploy_keeps_prod_stream_for_owner(env, monkeypatch):
+    """反向：所有者同一条连接照样收得到 prod 帧（过滤只按角色，不是把 prod 流整条掐掉）。"""
+    from fastapi.testclient import TestClient
+    import app.api.deploy_ws as ws_api
+    monkeypatch.setattr(ws_api, "_KEEPALIVE", 0.05)
+    await _share(env)
+    app_, owner, aid = env["app"], env["owner"], env["aid"]
+    with TestClient(app_) as tc:
+        hub = tc.app.state.deploy_hub
+        tc.cookies.set("zc_actor", owner.cookies.get("zc_actor"))
+        with tc.websocket_connect(f"/ws/deploy/{aid}") as ws:
+            assert ws.receive_json()["type"] == "hello"
+            _pub(tc, hub, aid, {"app_id": aid, "type": "runtime_log", "env": "prod", "line": "prod 步骤"})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "prod_status", "status": "running"})
+            _pub(tc, hub, aid, {"app_id": aid, "type": "build_log", "line": "mvn package"})
+            assert [_next_frame(ws)["type"] for _ in range(3)] == [
+                "runtime_log", "prod_status", "build_log"]
 
 
 @pytest.mark.parametrize("method, suffix, kwargs", FENCED,
@@ -268,6 +329,8 @@ async def test_collaborator_can_run_and_observe_dev(env):
     assert st.status_code == 200 and "status_dev" in st.json()
     lg = await collab.get(f"/api/apps/{aid}/logs/dev")
     assert lg.status_code == 200 and "lines" in lg.json()
+    # 分段可见性由服务端权威给出（前端不自己猜 role）：被共享者只有 dev 一路
+    assert lg.json()["envs"] == ["dev"]
 
     for action in ("start", "stop", "restart"):
         r = await collab.post(f"/api/apps/{aid}/dev/{action}")
