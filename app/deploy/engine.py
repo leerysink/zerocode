@@ -695,18 +695,25 @@ def compose_path(root, env: str):
 
 
 async def container_logs(sf, app: dict, env: str, *, tail: int = 200,
-                         timeout: int = 60) -> tuple[list[dict], str]:
+                         timeout: int = 60, since: str | None = None) -> tuple[list[dict], str]:
     """某一侧栈的容器输出（含应用自己打的启动 banner）。
 
     看日志是**排障入口**，它自己不许 500：Docker 没开 / 命令失败 / 非零退出一律降级成
     `([], 中文提示)`，让平台侧的步骤行照样返回——那正是「应用起不来时唯一看得见的东西」。
     `timeout` 默认 60s（REST 面板）；Agent 的 preview_logs 传 15s，避免一次日志读取卡住整轮对话。
+
+    `since` 是已校验的相对量（5m/30m/1h/24h，白名单在 `logs.validate_since`）：docker 先按
+    时间筛、`--tail` 再取**筛后**的最后 N 行（对 pg16 实测过）。裸 ISO 不收——不带时区时
+    docker 按本地时区解析，同一串在不同机器上筛出的窗口不一样。
     """
     try:
         root = await _app_root(sf, app)
-        code, out = await docker("compose", "-f", str(compose_path(root, env)),
-                                 "logs", "--no-color", "--timestamps", "--tail", str(int(tail)),
-                                 cwd=str(root), timeout=timeout)
+        cmd = ["compose", "-f", str(compose_path(root, env)),
+               "logs", "--no-color", "--timestamps"]
+        if since:
+            cmd += ["--since", str(since)]
+        cmd += ["--tail", str(int(tail))]
+        code, out = await docker(*cmd, cwd=str(root), timeout=timeout)
     except Exception as e:        # DeployError（含 504 超时）与 FileNotFoundError（CLI 没装）都要收口
         logger.warning("读取 %s 容器日志失败: %s", env, e)
         return [], f"容器日志暂不可用：{str(e).splitlines()[0][:200]}"

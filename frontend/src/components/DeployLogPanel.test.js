@@ -43,8 +43,8 @@ function stubs() {
     // a-segmented 用可点击的桩：真组件靠 v-model:value，测试要的是「点了哪一段」这件事可观察
     'a-segmented': {
       props: ['value', 'options'], emits: ['update:value'],
-      template: '<div class="zc-seg"><button v-for="o in options" :key="o.value" class="zc-seg-item"'
-                + ' @click="$emit(\'update:value\', o.value)">{{ o.value }}</button></div>',
+      template: '<div class="zc-seg"><span v-for="o in options" :key="o.value" class="zc-seg-item"'
+                + ' @click="$emit(\'update:value\', o.value)">{{ o.value }}</span></div>',
     },
   }
 }
@@ -73,7 +73,7 @@ describe('DeployLogPanel', () => {
   it('打开即拉历史并渲染两路来源的行', async () => {
     const w = await mountPanel()
     expect(appLogs).toHaveBeenCalledTimes(1)
-    expect(appLogs).toHaveBeenCalledWith(5, 'dev', 300)
+    expect(appLogs).toHaveBeenCalledWith(5, 'dev', 300, 0, undefined)
     const rows = w.findAll('.zc-dlog-line')
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('[zerocode] ✓ 预览已就绪')
@@ -232,25 +232,25 @@ describe('环境分段（票 002）', () => {
     appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
                                         last_seq: 0, envs: ['dev', 'prod'] } })
     const w = await mountPanel()
-    const items = w.findAll('.zc-seg-item')
+    const items = w.findAll('.zc-dlog-env .zc-seg-item')
     expect(items).toHaveLength(2)
     await items[1].trigger('click')
     await flushPromises()
-    expect(appLogs).toHaveBeenLastCalledWith(5, 'prod', 300)
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'prod', 300, 0, undefined)
   })
 
   it('只给了 dev（被共享者）时段不出现，也就点不到 prod', async () => {
     appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
                                         last_seq: 0, envs: ['dev'] } })
     const w = await mountPanel()
-    expect(w.find('.zc-seg').exists()).toBe(false)
+    expect(w.find('.zc-dlog-env').exists()).toBe(false)
   })
 
   it('切到 prod 段：dev 的帧不进视图，prod_status 才改状态', async () => {
     appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'stopped', url: '',
                                         last_seq: 0, envs: ['dev', 'prod'] } })
     const w = await mountPanel()
-    await w.findAll('.zc-seg-item')[1].trigger('click')
+    await w.findAll('.zc-dlog-env .zc-seg-item')[1].trigger('click')
     await flushPromises()
     const sock = FakeWS.instances[0]
     sock.onopen()
@@ -288,5 +288,18 @@ describe('出口遮断（票 004）', () => {
   it('0 处时不挂这块提示，免得每屏都挂一句废话', async () => {
     const w = await mountPanel()                            // beforeEach 的桩没有 redacted
     expect(w.text()).not.toContain('已遮断')
+  })
+})
+
+describe('时间窗（票 005）', () => {
+  it('选 30 分钟就带 since=30m 重新拉（相对量原样透传）', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
+                                        last_seq: 0, envs: ['dev'] } })
+    const w = await mountPanel()
+    const item = w.findAll('.zc-seg-item').find((i) => i.text() === '30m')
+    expect(item, '时间窗选项没渲染出来').toBeTruthy()
+    await item.trigger('click')
+    await flushPromises()
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'dev', 300, 0, '30m')
   })
 })

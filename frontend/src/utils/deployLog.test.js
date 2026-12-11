@@ -47,7 +47,7 @@ describe('appendRows', () => {
     const { rows, lastSeq } = appendRows(many, [row(11, 'new')], { max: 3, lastSeq: 10 })
     expect(rows.map(r => r.line)).toEqual(['l8', 'l9', 'new'])
     expect(lastSeq).toBe(11)
-    expect(MAX_LINES).toBeGreaterThan(100)
+    expect(MAX_LINES).toBe(5000)          // 与后端 MAX_TAIL 对齐（票 005）
   })
 })
 

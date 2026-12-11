@@ -2,7 +2,7 @@
 //
 // 为什么单独成 utils：这三件事都有「错了不报错、只是看起来怪」的性质（重复行、按错颜色、
 // 面板无限增长），是单测最划算的那类；组件只留接线。
-export const MAX_LINES = 2000        // 面板上限：dev 栈长跑几天也不会把浏览器拖死
+export const MAX_LINES = 5000        // 面板驻留上限：与后端 MAX_TAIL 对齐，prod 长跑应用也够看
 
 export const STATUS_TEXT = {
   running: '运行中', stopped: '已停止', starting: '启动中…', stopping: '停止中…',

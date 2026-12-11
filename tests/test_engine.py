@@ -1179,7 +1179,7 @@ async def test_container_logs_passes_timeout_through(monkeypatch, sf, make_app):
     app = await make_app("zcto", prod_port=8234, dev_port=8235)
     runner = FakeRunner({"compose logs": (0, "2026-09-20T14:27:58Z backend | hi")})
     monkeypatch.setattr(engine, "docker", runner)
-    rows, note = await engine.container_logs(sf, app, 10, timeout=15)
+    rows, note = await engine.container_logs(sf, app, "dev", tail=10, timeout=15)
     assert runner.calls[0]["timeout"] == 15 and note == "" and rows[0]["line"] == "hi"
-    await engine.container_logs(sf, app, 10)
+    await engine.container_logs(sf, app, "dev", tail=10)
     assert runner.calls[1]["timeout"] == 60

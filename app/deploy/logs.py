@@ -12,8 +12,22 @@
 from datetime import datetime, timezone
 
 from app.deploy import engine
+from app.deploy.errors import DeployError
 
-MAX_TAIL = 1000        # 日志面板要的是「最近发生了什么」，不是全量转储
+MAX_TAIL = 5000        # 日志面板要的是「最近发生了什么」，不是全量转储
+
+# 时间窗只收相对量：docker 原样接受、没有时区歧义。裸 ISO 在无时区时按**本地时区**解析
+# （实测：同一串在不同机器上筛出的窗口不一样），所以一律不收。
+VALID_SINCE = ("5m", "30m", "1h", "24h")
+
+
+def validate_since(value: str | None) -> str | None:
+    """空值 = 不限时间窗；白名单之外一律 400——它会拼进 docker 命令行，校验就是防注入面。"""
+    if value in (None, ""):
+        return None
+    if value not in VALID_SINCE:
+        raise DeployError(f"非法时间窗: {value}（仅 {'/'.join(VALID_SINCE)}）", status=400)
+    return value
 
 # 与 `db_admin_service.ENV_WHITELIST` 同值但**刻意不合并**：那份还牵动 provision.drop_env 等
 # 写侧语义，为一个元组把 DB 控制台的依赖引进部署层不值。改环境取值时两处一起看
@@ -35,7 +49,8 @@ def iso(epoch) -> str:
 
 async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
                                tail: int = 200, since_seq: int = 0,
-                               container_timeout: int = 60) -> dict:
+                               container_timeout: int = 60,
+                               since: str | None = None) -> dict:
     """取某应用某环境最近的运行日志（平台步骤行 + 那一侧栈的容器输出，按时间归并）。
 
     `env` 由调用方保证合法（HTTP 层过 `VALID_ENVS` 白名单）；`tail` 由调用方自行夹取
@@ -46,12 +61,12 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
     `container_timeout` 默认 60s（REST 面板）；Agent 的 preview_logs 传 15s，避免一次日志读取卡住整轮对话。
     """
     n = max(int(tail), 1)
-    since = max(int(since_seq), 0)
+    since_seq_from = max(int(since_seq), 0)
     platform = [{"seq": r["seq"], "ts": iso(r["epoch"]), "epoch": r["epoch"],
                  "source": "platform", "service": "平台", "line": r["line"]}
-                for r in hub.tail_logs(app["id"], env, limit=n, since_seq=since)]
+                for r in hub.tail_logs(app["id"], env, limit=n, since_seq=since_seq_from)]
     container, note = await engine.container_logs(session_factory, app, env, tail=n,
-                                                  timeout=container_timeout)
+                                                  timeout=container_timeout, since=since)
     lines = engine.merge_logs(platform, container)
     # 凭据遮断收口在这里（ADR-0089 决策 6）：`deploy/**` 在文件面板是读禁的，日志是第二条出口；
     # 只在 AI 出口遮、人的出口放行，那条读禁就是纸面承诺。逐行处理——行是面板的渲染单位。
@@ -67,4 +82,4 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
     return {"lines": lines, "note": note, "env": env, "redacted": redacted,
             "status": app.get(_STATUS_FIELD[env]) or "stopped",
             "url": app.get(_URL_FIELD[env]) or "",
-            "last_seq": platform[-1]["seq"] if platform else since}
+            "last_seq": platform[-1]["seq"] if platform else since_seq_from}

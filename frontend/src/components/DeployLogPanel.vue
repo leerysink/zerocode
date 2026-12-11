@@ -31,6 +31,14 @@ const url = ref('')
 const env = ref(props.env)
 const envs = ref(['dev'])
 const redacted = ref(0)          // 本段被遮断的凭据处数（服务端透出，与 Agent 工具同一份）
+// 时间窗：'' = 全部。只放相对量——后端白名单同一套，裸 ISO 有时区歧义。
+const win = ref('')
+const winOptions = [
+  { value: '', label: '全部' },
+  { value: '5m', label: '5 分钟' },
+  { value: '30m', label: '30 分钟' },
+  { value: '1h', label: '1 小时' },
+]
 const loading = ref(false)
 const live = ref(false)          // WS 是否连着（面板上的「实时 / 快照」）
 const autoScroll = ref(true)
@@ -61,7 +69,7 @@ async function refresh() {
   if (!props.appId) return
   loading.value = true
   try {
-    const { data } = await appLogs(props.appId, env.value, 300)
+    const { data } = await appLogs(props.appId, env.value, 300, 0, win.value || undefined)
     lines.value = data.lines || []
     lastSeq = data.last_seq || 0
     note.value = data.note || ''
@@ -181,6 +189,11 @@ watch(env, async () => {
   if (props.active) await refresh()
 })
 
+// 换时间窗同理：整份重建，别在旧窗口的行上叠加
+watch(win, async () => {
+  if (props.active) await refresh()
+})
+
 onUnmounted(disconnect)
 
 defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, live })
@@ -191,7 +204,9 @@ defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, l
     <div class="zc-dlog-bar">
       <a-space>
         <!-- 分段只在服务端给了两个环境时出现：被共享者连入口都看不见，而不是点了报错 -->
-        <a-segmented v-if="envs.length > 1" v-model:value="env" :options="envOptions" />
+        <a-segmented v-if="envs.length > 1" v-model:value="env" :options="envOptions"
+                     class="zc-dlog-env" />
+        <a-segmented v-model:value="win" :options="winOptions" class="zc-dlog-win" />
         <a-tag :color="status === 'running' ? 'green' : (status === 'error' ? 'red' : 'default')">
           {{ statusText(status) }}
         </a-tag>

@@ -14,7 +14,7 @@ Agent 的 `preview_logs` 工具读的是同一个收集器，两路口径不会�
 from fastapi import APIRouter, HTTPException, Request
 
 from app.deploy.errors import DeployError
-from app.deploy.logs import MAX_TAIL, VALID_ENVS, collect_runtime_logs
+from app.deploy.logs import MAX_TAIL, VALID_ENVS, collect_runtime_logs, validate_since
 from app.services import app_service
 
 router = APIRouter(prefix="/api/apps")
@@ -23,16 +23,22 @@ __all__ = ["router", "MAX_TAIL", "VALID_ENVS"]     # MAX_TAIL 仍是既有测试
 
 
 @router.get("/{app_id}/logs/{env}")
-async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200, since_seq: int = 0):
+async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200,
+                       since_seq: int = 0, since: str | None = None):
     """某环境的运行日志（平台步骤行 + 容器输出，按时间归并）。
 
     `env` 过白名单：非法值 400——它会拼进 `docker compose -f <env>-compose.yml`，
     不校验就是把外部输入递到命令行参数里。
+    `since` 只收相对量（5m/30m/1h/24h），同样 400 兜住——它会原样进 docker 命令行。
     `tail` 夹在 [1, MAX_TAIL]：手改 URL 传个 999999 不该把平台内存里的历史连锅端走。
     `since_seq` 只要平台侧 seq 大于它的行——不开 WS 时前端可用它做增量轮询。
     """
     if env not in VALID_ENVS:
         raise HTTPException(400, f"非法环境: {env}（仅 {'/'.join(VALID_ENVS)}）")
+    try:
+        window = validate_since(since)
+    except DeployError as e:
+        raise HTTPException(e.status, str(e))
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     actor = request.state.actor
@@ -48,7 +54,8 @@ async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200,
     except DeployError as e:
         raise HTTPException(e.status, str(e))
     n = min(max(int(tail), 1), MAX_TAIL)
-    body = await collect_runtime_logs(sf, app, hub, env, tail=n, since_seq=max(int(since_seq), 0))
+    body = await collect_runtime_logs(sf, app, hub, env, tail=n,
+                                      since_seq=max(int(since_seq), 0), since=window)
     # 分段可见性的唯一权威来源：仓里没有应用级 role 信号，前端据此渲染，不自己猜
     body["envs"] = list(VALID_ENVS) if role == "owner" else ["dev"]
     return body
