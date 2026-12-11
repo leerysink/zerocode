@@ -694,8 +694,32 @@ def compose_path(root, env: str):
     return Path(root) / "deploy" / f"{env}-compose.yml"
 
 
+def compose_services(root, env: str) -> list[str]:
+    """该侧 compose 文件里声明的服务名（按出现顺序）。
+
+    读**已渲染的产物**而不是再问 docker（`config --services` 要多起一次 CLI，读日志被它拖慢）：
+    与 `_with_logging` 用的是同一套「services 段里 2 空格缩进的键」形状。文件还没渲染出来时返回空。
+    """
+    try:
+        text = compose_path(root, env).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    _, _, rest = text.partition("\nservices:\n")
+    if not rest:
+        return []
+    m = re.search(r"(?m)^[A-Za-z][A-Za-z0-9_-]*:", rest)
+    body = rest if m is None else rest[:m.start()]
+    return [svc for svc in re.findall(r"(?m)^  ([A-Za-z0-9][A-Za-z0-9_.-]*):$", body)]
+
+
+async def app_compose_services(sf, app: dict, env: str) -> list[str]:
+    """某应用某侧的服务清单（服务筛选的白名单与前端选项都读这一份）。"""
+    return compose_services(await _app_root(sf, app), env)
+
+
 async def container_logs(sf, app: dict, env: str, *, tail: int = 200,
-                         timeout: int = 60, since: str | None = None) -> tuple[list[dict], str]:
+                         timeout: int = 60, since: str | None = None,
+                         services: list[str] | None = None) -> tuple[list[dict], str]:
     """某一侧栈的容器输出（含应用自己打的启动 banner）。
 
     看日志是**排障入口**，它自己不许 500：Docker 没开 / 命令失败 / 非零退出一律降级成
@@ -705,6 +729,10 @@ async def container_logs(sf, app: dict, env: str, *, tail: int = 200,
     `since` 是已校验的相对量（5m/30m/1h/24h，白名单在 `logs.validate_since`）：docker 先按
     时间筛、`--tail` 再取**筛后**的最后 N 行（对 pg16 实测过）。裸 ISO 不收——不带时区时
     docker 按本地时区解析，同一串在不同机器上筛出的窗口不一样。
+
+    `services` 是已校验的服务名清单（白名单来自 `compose_services`）：下推给
+    `compose logs <svc…>`，而不是先拉全量再在出口筛——`--tail` 是容器侧截尾，
+    先拉后筛会让某个安静服务的行被噪音挤到窗口外。
     """
     try:
         root = await _app_root(sf, app)
@@ -713,6 +741,8 @@ async def container_logs(sf, app: dict, env: str, *, tail: int = 200,
         if since:
             cmd += ["--since", str(since)]
         cmd += ["--tail", str(int(tail))]
+        if services:
+            cmd += [str(s) for s in services]
         code, out = await docker(*cmd, cwd=str(root), timeout=timeout)
     except Exception as e:        # DeployError（含 504 超时）与 FileNotFoundError（CLI 没装）都要收口
         logger.warning("读取 %s 容器日志失败: %s", env, e)

@@ -24,7 +24,8 @@ __all__ = ["router", "MAX_TAIL", "VALID_ENVS"]     # MAX_TAIL 仍是既有测试
 
 @router.get("/{app_id}/logs/{env}")
 async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200,
-                       since_seq: int = 0, since: str | None = None):
+                       since_seq: int = 0, since: str | None = None,
+                       services: str | None = None):
     """某环境的运行日志（平台步骤行 + 容器输出，按时间归并）。
 
     `env` 过白名单：非法值 400——它会拼进 `docker compose -f <env>-compose.yml`，
@@ -54,8 +55,15 @@ async def runtime_logs(request: Request, app_id: int, env: str, tail: int = 200,
     except DeployError as e:
         raise HTTPException(e.status, str(e))
     n = min(max(int(tail), 1), MAX_TAIL)
-    body = await collect_runtime_logs(sf, app, hub, env, tail=n,
-                                      since_seq=max(int(since_seq), 0), since=window)
+    # 服务筛选：逗号分隔；名字由收集器按该侧 compose 的清单校验（未知 → 400），
+    # 因为清单要读渲染产物，只有收集器那一层拿得到。
+    svc = [s for s in services.split(",") if s] if services else None
+    try:
+        body = await collect_runtime_logs(sf, app, hub, env, tail=n,
+                                          since_seq=max(int(since_seq), 0),
+                                          since=window, services=svc)
+    except DeployError as e:
+        raise HTTPException(e.status, str(e))
     # 分段可见性的唯一权威来源：仓里没有应用级 role 信号，前端据此渲染，不自己猜
     body["envs"] = list(VALID_ENVS) if role == "owner" else ["dev"]
     return body

@@ -235,7 +235,7 @@ async def test_dev_logs_endpoint_merges_both_sources(client, dev_app, monkeypatc
 
     captured = {}
 
-    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         captured["slug"] = app["slug"]
         captured["tail"] = tail
         return [{"source": "container", "service": "backend", "ts": "2026-09-20T14:27:58+00:00",
@@ -258,7 +258,7 @@ async def test_dev_logs_url_follows_preview_base_host(client, dev_app, monkeypat
     """日志面板顶部的「预览地址」也读后端，基址一换就要跟着换（否则远程部署复制到的还是 localhost）。"""
     monkeypatch.setenv("ZEROCODE_PREVIEW_HOST", "10.0.1.25")
 
-    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         return [], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", fake_container)
@@ -271,7 +271,7 @@ async def test_dev_logs_endpoint_fail_soft_when_docker_missing(client, dev_app, 
     hub = client.app.state.deploy_hub
     hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✗ 启动预览失败"})
 
-    async def unavailable(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def unavailable(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         return [], "容器日志暂不可用：Docker 未启动或不可用"
 
     monkeypatch.setattr(eng_mod, "container_logs", unavailable)
@@ -288,7 +288,7 @@ async def test_dev_logs_endpoint_clamps_tail_and_filters_since(client, dev_app, 
         hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
     seen = {}
 
-    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def fake_container(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         seen["tail"] = tail
         return [], ""
 
@@ -347,13 +347,37 @@ async def test_logs_endpoint_rejects_unknown_since(client, dev_app):
 async def test_since_reaches_the_collector(client, dev_app, monkeypatch):
     seen = {}
 
-    async def fake(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def fake(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         seen.update({"tail": tail, "since": since})
         return [], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", fake)
     r = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"since": "30m"})
     assert r.status_code == 200 and seen["since"] == "30m"
+
+
+async def test_services_filter_is_validated_and_pushed_down(client, dev_app, monkeypatch):
+    """服务筛选：白名单来自该侧 compose 清单，名字下推进 docker 参数；未知服务 400。
+
+    下推而不是先拉后筛：`--tail` 是容器侧截尾，先拉全量再在出口筛，
+    安静服务的行会被噪音挤到窗口外，用户看到「筛了等于没筛」。
+    """
+    async def inventory(sf, app, env):
+        return ["backend", "frontend"]
+
+    monkeypatch.setattr(eng_mod, "app_compose_services", inventory)
+    seen = {}
+
+    async def fake(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
+        seen["services"] = services
+        return [], ""
+
+    monkeypatch.setattr(eng_mod, "container_logs", fake)
+    r = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"services": "backend"})
+    assert r.status_code == 200 and seen["services"] == ["backend"]
+    assert r.json()["services"] == ["backend", "frontend"]      # 前端选项读这一份
+    bad = await client.get(f"/api/apps/{dev_app}/logs/dev", params={"services": "backend;rm -rf"})
+    assert bad.status_code == 400
 
 
 async def test_collector_redacts_credentials_for_both_envs(client, dev_app, monkeypatch):
@@ -370,7 +394,7 @@ async def test_collector_redacts_credentials_for_both_envs(client, dev_app, monk
     hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev",
                           "line": "普通信息：a < b 不误伤"})
 
-    async def empty(sf, app, env, *, tail=200, timeout=60, since=None):
+    async def empty(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
         return [], ""
 
     monkeypatch.setattr(eng_mod, "container_logs", empty)
@@ -394,7 +418,7 @@ async def test_collect_runtime_logs_returns_endpoint_shape(sf, dev_app, monkeypa
     hub = DeployHub()
     hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
 
-    async def fake_container(session_factory, app, env, *, tail=200, timeout=60, since=None):
+    async def fake_container(session_factory, app, env, *, tail=200, timeout=60, since=None, services=None):
         assert tail == 5 and env == "dev"           # env 一路传到 compose 文件选择
         return [{"source": "container", "service": "backend", "ts": "2026-09-20T14:27:58+00:00",
                  "epoch": _epoch("2026-09-20T14:27:58+00:00"), "line": "Uvicorn running"}], ""
@@ -416,7 +440,7 @@ async def test_collect_runtime_logs_since_seq_and_empty_ring(sf, dev_app, monkey
     for i in range(3):
         hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev", "line": f"l{i}"})
 
-    async def no_container(session_factory, app, env, *, tail=200, timeout=60, since=None):
+    async def no_container(session_factory, app, env, *, tail=200, timeout=60, since=None, services=None):
         return [], ""
 
     monkeypatch.setattr(logs_mod.engine, "container_logs", no_container)

@@ -50,11 +50,12 @@ def iso(epoch) -> str:
 async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
                                tail: int = 200, since_seq: int = 0,
                                container_timeout: int = 60,
-                               since: str | None = None) -> dict:
+                               since: str | None = None,
+                               services: list[str] | None = None) -> dict:
     """取某应用某环境最近的运行日志（平台步骤行 + 那一侧栈的容器输出，按时间归并）。
 
     `env` 由调用方保证合法（HTTP 层过 `VALID_ENVS` 白名单）；`tail` 由调用方自行夹取
-    （面板 1..1000，Agent 工具 10..300）；`since_seq` 只要平台侧 seq 大于它的行。
+    （面板 1..MAX_TAIL，Agent 工具 10..300）；`since_seq` 只要平台侧 seq 大于它的行。
     容器侧拿不到（Docker 没开 / 栈没起 / 那一侧的 compose 还没渲染出来）**不报错**：
     note 讲明原因，步骤行照样返回——那正是应用起不来时唯一看得见的线索。
 
@@ -65,8 +66,17 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
     platform = [{"seq": r["seq"], "ts": iso(r["epoch"]), "epoch": r["epoch"],
                  "source": "platform", "service": "平台", "line": r["line"]}
                 for r in hub.tail_logs(app["id"], env, limit=n, since_seq=since_seq_from)]
+    inventory = await engine.app_compose_services(session_factory, app, env)
+    chosen = None
+    if services:
+        unknown = [s for s in services if s not in inventory]
+        if unknown:
+            raise DeployError(
+                f"未知服务: {', '.join(unknown)}（可选 {'/'.join(inventory) or '无'}）", status=400)
+        chosen = list(services)
     container, note = await engine.container_logs(session_factory, app, env, tail=n,
-                                                  timeout=container_timeout, since=since)
+                                                  timeout=container_timeout, since=since,
+                                                  services=chosen)
     lines = engine.merge_logs(platform, container)
     # 凭据遮断收口在这里（ADR-0089 决策 6）：`deploy/**` 在文件面板是读禁的，日志是第二条出口；
     # 只在 AI 出口遮、人的出口放行，那条读禁就是纸面承诺。逐行处理——行是面板的渲染单位。
@@ -80,6 +90,7 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
             row["line"] = body
             redacted += hits
     return {"lines": lines, "note": note, "env": env, "redacted": redacted,
+            "services": inventory,
             "status": app.get(_STATUS_FIELD[env]) or "stopped",
             "url": app.get(_URL_FIELD[env]) or "",
             "last_seq": platform[-1]["seq"] if platform else since_seq_from}

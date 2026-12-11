@@ -39,6 +39,9 @@ const winOptions = [
   { value: '30m', label: '30 分钟' },
   { value: '1h', label: '1 小时' },
 ]
+// 服务筛选：清单来自后端（该侧 compose 的服务表）。单服务栈不出现这个控件。
+const services = ref([])
+const svc = ref('')
 const loading = ref(false)
 const live = ref(false)          // WS 是否连着（面板上的「实时 / 快照」）
 const autoScroll = ref(true)
@@ -50,6 +53,10 @@ let retries = 0
 
 const asText = computed(() => lines.value.map(formatRow).join('\n'))
 const envOptions = computed(() => envs.value.map((v) => ({ value: v })))
+const svcOptions = computed(() => [
+  { value: '', label: '全部服务' },
+  ...services.value.map((s) => ({ value: s, label: s })),
+])
 const copied = ref(false)
 
 async function scrollBottom() {
@@ -69,13 +76,15 @@ async function refresh() {
   if (!props.appId) return
   loading.value = true
   try {
-    const { data } = await appLogs(props.appId, env.value, 300, 0, win.value || undefined)
+    const { data } = await appLogs(props.appId, env.value, 300, 0,
+                                   win.value || undefined, svc.value || undefined)
     lines.value = data.lines || []
     lastSeq = data.last_seq || 0
     note.value = data.note || ''
     status.value = data.status || 'stopped'
     url.value = data.url || ''
     envs.value = Array.isArray(data.envs) && data.envs.length ? data.envs : ['dev']
+    services.value = Array.isArray(data.services) ? data.services : []
     redacted.value = data.redacted || 0
     scrollBottom()
   } catch (e) {
@@ -185,12 +194,17 @@ watch(env, async () => {
   lines.value = []
   note.value = ''
   redacted.value = 0
+  svc.value = ''            // 服务名是分栈的：换段后旧的筛选名可能在新栈里不存在
   lastSeq = 0
   if (props.active) await refresh()
 })
 
 // 换时间窗同理：整份重建，别在旧窗口的行上叠加
 watch(win, async () => {
+  if (props.active) await refresh()
+})
+
+watch(svc, async () => {
   if (props.active) await refresh()
 })
 
@@ -207,6 +221,8 @@ defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, l
         <a-segmented v-if="envs.length > 1" v-model:value="env" :options="envOptions"
                      class="zc-dlog-env" />
         <a-segmented v-model:value="win" :options="winOptions" class="zc-dlog-win" />
+        <a-select v-if="services.length > 1" v-model:value="svc" :options="svcOptions"
+                  class="zc-dlog-svc" style="min-width: 120px" />
         <a-tag :color="status === 'running' ? 'green' : (status === 'error' ? 'red' : 'default')">
           {{ statusText(status) }}
         </a-tag>

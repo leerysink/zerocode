@@ -46,6 +46,14 @@ function stubs() {
       template: '<div class="zc-seg"><span v-for="o in options" :key="o.value" class="zc-seg-item"'
                 + ' @click="$emit(\'update:value\', o.value)">{{ o.value }}</span></div>',
     },
+    // a-select 用原生 select 桩：setValue 驱动的就是 v-model:value 那一跳
+    'a-select': {
+      props: ['value', 'options'], emits: ['update:value'],
+      template: '<select class="zc-sel" :value="value"'
+                + ' @change="$emit(\'update:value\', $event.target.value)">'
+                + '<option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option>'
+                + '</select>',
+    },
   }
 }
 
@@ -73,7 +81,7 @@ describe('DeployLogPanel', () => {
   it('打开即拉历史并渲染两路来源的行', async () => {
     const w = await mountPanel()
     expect(appLogs).toHaveBeenCalledTimes(1)
-    expect(appLogs).toHaveBeenCalledWith(5, 'dev', 300, 0, undefined)
+    expect(appLogs).toHaveBeenCalledWith(5, 'dev', 300, 0, undefined, undefined)
     const rows = w.findAll('.zc-dlog-line')
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toContain('[zerocode] ✓ 预览已就绪')
@@ -236,7 +244,7 @@ describe('环境分段（票 002）', () => {
     expect(items).toHaveLength(2)
     await items[1].trigger('click')
     await flushPromises()
-    expect(appLogs).toHaveBeenLastCalledWith(5, 'prod', 300, 0, undefined)
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'prod', 300, 0, undefined, undefined)
   })
 
   it('只给了 dev（被共享者）时段不出现，也就点不到 prod', async () => {
@@ -300,6 +308,27 @@ describe('时间窗（票 005）', () => {
     expect(item, '时间窗选项没渲染出来').toBeTruthy()
     await item.trigger('click')
     await flushPromises()
-    expect(appLogs).toHaveBeenLastCalledWith(5, 'dev', 300, 0, '30m')
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'dev', 300, 0, '30m', undefined)
+  })
+})
+
+describe('服务筛选（票 006）', () => {
+  it('多服务栈出现筛选，选中 backend 后按 services 重新拉', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
+                                        last_seq: 0, envs: ['dev'],
+                                        services: ['backend', 'frontend'] } })
+    const w = await mountPanel()
+    const sel = w.find('.zc-sel')
+    expect(sel.exists()).toBe(true)
+    await sel.setValue('backend')
+    await flushPromises()
+    expect(appLogs).toHaveBeenLastCalledWith(5, 'dev', 300, 0, undefined, 'backend')
+  })
+
+  it('单服务栈不出现筛选（省一个永远只有一项的下拉）', async () => {
+    appLogs.mockResolvedValue({ data: { lines: [], note: '', status: 'running', url: '',
+                                        last_seq: 0, envs: ['dev'], services: ['frontend'] } })
+    const w = await mountPanel()
+    expect(w.find('.zc-sel').exists()).toBe(false)
   })
 })

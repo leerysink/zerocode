@@ -1174,6 +1174,25 @@ async def test_strip_ansi_removes_subprocess_escape_sequences():
     assert engine.strip_ansi("plain") == "plain"
 
 
+async def test_compose_services_lists_declared_services(monkeypatch, tmp_path):
+    """服务清单来自已渲染的产物（不再问 docker：读日志不该多起一次 CLI）。"""
+    d = tmp_path / "deploy"
+    d.mkdir()
+    (d / "dev-compose.yml").write_text(
+        "name: zc-x-dev\nnetworks:\n  default: {}\n  zcnet:\n    external: true\n"
+        "services:\n  migrate:\n    image: a\n  appredis:\n    image: r\n  backend:\n    image: b\n"
+        "volumes:\n  v: {}\n",
+        encoding="utf-8", newline="")
+
+    async def root(sf, app):
+        return tmp_path
+
+    monkeypatch.setattr(engine, "_app_root", root)
+    assert await engine.app_compose_services(None, {"id": 1}, "dev") == \
+        ["migrate", "appredis", "backend"]
+    assert await engine.app_compose_services(None, {"id": 1}, "prod") == []   # 还没渲染出来
+
+
 async def test_container_logs_passes_timeout_through(monkeypatch, sf, make_app):
     """工具侧传 15s：读日志不许把整轮对话吊死；REST 仍是 60s 默认。"""
     app = await make_app("zcto", prod_port=8234, dev_port=8235)
