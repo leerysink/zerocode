@@ -11,7 +11,10 @@ v1 的五个栈各有一份写死的 YAML 模板（`compose.py` 的 `_DEV_COMPOS
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+from pathlib import Path
 
 import yaml
 
@@ -106,15 +109,206 @@ def _env_key(name: str) -> str:
     return _ENVKEY_RE.sub("_", str(name)).upper()
 
 
+def auto_db_env(m: Manifest, svc) -> dict:
+    """外部直连 + JVM 服务：按 Spring 约定注入连接串（清单里声明过的键优先）。
+
+    这是「工程包一行不改」的落点之一：项目自己的 application.yml 写死 localhost 或只认
+    `MYSQL_PASSWORD` 一类变量，平台用 Spring Boot 的标准覆盖键（SPRING_DATASOURCE_*）
+    指到登记的外部库。engine 取自清单登记的连接；不认识的引擎不注入——宁可不猜。
+    """
+    if not externaldb.is_external(m) or (svc.runtime or "") != "jvm":
+        return {}
+    conn = ((m.dbs or {}).get("dev") or (m.dbs or {}).get("prod") or {})
+    engine = str(conn.get("engine") or "").strip().lower()
+    if engine == "mysql":
+        url = ("jdbc:mysql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
+               "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false")
+    elif engine == "postgres":
+        url = "jdbc:postgresql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
+    else:
+        return {}
+    env = {"SPRING_DATASOURCE_URL": url,
+           "SPRING_DATASOURCE_USERNAME": "${ZC_DB_USER}",
+           "SPRING_DATASOURCE_PASSWORD": "${ZC_DB_PASSWORD}"}
+    if any(getattr(i, "name", "") == "appredis" for i in (m.infra or ())):
+        env["SPRING_DATA_REDIS_HOST"] = "appredis"
+        env["SPRING_DATA_REDIS_PORT"] = "6379"
+    return env
+
+
+# 工程自己的 dev server 配置：平台只读，用来发现「前端把 /api 代理到 localhost:<端口>」这层约定。
+_DEV_CONF_FILES = ("vite.config.ts", "vite.config.js", "vite.config.mjs",
+                   "vue.config.js", "webpack.config.js")
+_LOCAL_TARGET_RE = re.compile(r"https?://(?:localhost|127\.0\.0\.1):(\d+)")
+
+
+def dev_local_bridge(m: Manifest, root) -> str | None:
+    """入口服务的开发代理指向 localhost:<某内部服务端口> 时，返回该内部服务的名字。
+
+    容器里 `localhost` 指向入口服务自己，代理注定 ECONNREFUSED。让那个内部服务并入入口的
+    网络命名空间（compose 的 `network_mode: service:<入口>`），`localhost:<端口>` 在容器里
+    就重新成立了——**不改工程的 vite 配置**。只在「恰好一个入口 + 一个内部服务」且端口
+    对得上时启用；多服务或代理指向 DNS 名的情况不动，沿用原语义。
+    """
+    if root is None:
+        return None
+    entries = [s for s in m.services if s.expose]
+    inners = [s for s in m.services if not s.expose]
+    if len(entries) != 1 or len(inners) != 1:
+        return None
+    entry, inner = entries[0], inners[0]
+    ports = {p for p in (inner.dev_port, inner.container_port) if p}
+    if not ports:
+        return None
+    base = Path(root) / entry.context
+    for name in _DEV_CONF_FILES:
+        conf = base / name
+        if not conf.is_file():
+            continue
+        text = conf.read_text(encoding="utf-8", errors="replace")
+        if any(int(p) in ports for p in _LOCAL_TARGET_RE.findall(text)):
+            return inner.name
+    return None
+
+
+MAVEN_SETTINGS = "maven-settings.xml"
+MAVEN_MIRROR_ENV = "ZEROCODE_MAVEN_MIRROR"
+DEFAULT_MAVEN_MIRROR = "https://maven.aliyun.com/repository/public"
+
+
+def _maven_mirror() -> str:
+    """构建期 Maven 镜像；`off`/空串显式关闭。默认值面向境内部署（Central 实测 7-17KB/s）。"""
+    raw = os.environ.get(MAVEN_MIRROR_ENV)
+    if raw is None:
+        return DEFAULT_MAVEN_MIRROR
+    raw = raw.strip()
+    return "" if raw.lower() in ("", "off", "none") else raw
+
+
+def _vite_project(ctx: Path) -> bool:
+    pkg = ctx / "package.json"
+    if not pkg.is_file():
+        return False
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8", errors="replace"))
+    except ValueError:
+        return False
+    deps = set(data.get("dependencies") or ()) | set(data.get("devDependencies") or ())
+    return "vite" in deps
+
+
+def _nginx_conf(upstream: str | None, upstream_port: int | None) -> str:
+    proxy = ""
+    if upstream and upstream_port:
+        proxy = f"""
+    location /api/ {{
+        proxy_pass http://{upstream}:{upstream_port};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }}
+"""
+    return f"""server {{
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    client_max_body_size 50m;
+{proxy}
+    location / {{
+        try_files $uri $uri/ /index.html;
+    }}
+}}
+"""
+
+
+def write_build_assets(root: Path, m: Manifest) -> None:
+    """为「工程没自带 Dockerfile」的服务在 `deploy/`（平台保留区）生成构建件。
+
+    US-22 的原口径是「不改工程、但工程要自己可构建」；现在改成平台兜底：生成的 Dockerfile
+    与 nginx 反代都落在 deploy/ 里，工程目录一个字节都不动，prod 发布照常七步走。
+    已自带 Dockerfile 的服务不生成（render_prod 仍用工程自己的）。
+    """
+    root = Path(root)
+    deploy = root / "deploy"
+    mirror = _maven_mirror()
+    jvm_needs_mirror = mirror and any(
+        (s.runtime or "") == "jvm" and (root / s.context / "pom.xml").is_file()
+        for s in m.services)
+    if jvm_needs_mirror:
+        settings = (f'<?xml version="1.0" encoding="UTF-8"?>\n<settings>\n  <mirrors>\n'
+                    f'    <mirror>\n      <id>platform-mirror</id>\n      <url>{mirror}</url>\n'
+                    f'      <mirrorOf>*</mirrorOf>\n    </mirror>\n  </mirrors>\n</settings>\n')
+        _write(deploy / MAVEN_SETTINGS, settings)
+
+    entries = [s for s in m.services if s.expose]
+    inners = [s for s in m.services if not s.expose and s.container_port]
+    upstream = inners[0].name if len(inners) == 1 else None
+    upstream_port = inners[0].container_port if len(inners) == 1 else None
+
+    for svc in m.services:
+        ctx = root / svc.context
+        if (ctx / "Dockerfile").is_file():
+            continue
+        port = svc.container_port or 8080
+        if (ctx / "pom.xml").is_file():
+            settings_line = (f"COPY deploy/{MAVEN_SETTINGS} /root/.m2/settings.xml\n"
+                             if jvm_needs_mirror else "")
+            _write(deploy / f"Dockerfile.{svc.name}", f"""# syntax=docker/dockerfile:1
+# 平台生成（工程未自带 Dockerfile）：构建上下文 = 应用根，产物落在 deploy/ 保留区。
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /src
+{settings_line}COPY {svc.context}/pom.xml ./pom.xml
+COPY {svc.context}/src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests -Dmaven.test.skip=true package
+
+FROM eclipse-temurin:17-jre
+WORKDIR /app
+COPY --from=build /src/target/*.jar /app/app.jar
+EXPOSE {port}
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+""")
+            continue
+        if svc.expose and _vite_project(ctx):
+            lock = (f"COPY {svc.context}/package-lock.json ./package-lock.json\n"
+                    if (ctx / "package-lock.json").is_file() else "")
+            _write(deploy / f"nginx.{svc.name}.conf", _nginx_conf(upstream, upstream_port))
+            _write(deploy / f"Dockerfile.{svc.name}", f"""# syntax=docker/dockerfile:1
+# 平台生成（工程未自带 Dockerfile）：vite 构建静态产物，nginx 托管并反代 /api。
+FROM node:20-alpine AS build
+WORKDIR /src
+COPY {svc.context}/package.json ./package.json
+{lock}RUN npm install --no-audit --no-fund
+COPY {svc.context} .
+RUN npx vite build
+
+FROM nginx:1.27-alpine
+COPY deploy/nginx.{svc.name}.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /src/dist /usr/share/nginx/html
+EXPOSE 80
+""")
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text(encoding="utf-8") != content:
+        path.write_text(content, encoding="utf-8", newline="")
+
+
 class _Render:
     """一次渲染的可变累加器：卷声明、.env 追加行、已定义的变量名。"""
 
-    def __init__(self, m: Manifest, side: str):
+    def __init__(self, m: Manifest, side: str, *, root=None):
         self.m = m
         self.side = side
+        self.root = Path(root) if root is not None else None
         self.volumes: dict[str, dict] = {}
         self.env_lines: list[str] = []
         self.defined: set[str] = set(RESERVED_ENV)
+        self.bridge = None      # 并入入口网络命名空间的内部服务名（dev only）
 
     def env_of(self, svc: str, env: dict, port, *, namespaced: bool) -> dict:
         out: dict[str, str] = {}
@@ -136,7 +330,9 @@ class _Render:
 
     def service(self, svc, *, dev: bool) -> dict:
         port = (svc.dev_port or svc.container_port) if dev else svc.container_port
-        env = self.env_of(svc.name, svc.env, port, namespaced=True)
+        # 自动连接键打底、清单里声明的覆盖：声明优先是「用户说了算」的唯一口径。
+        env = self.env_of(svc.name, {**auto_db_env(self.m, svc), **(svc.env or {})},
+                          port, namespaced=True)
         needs_db = self.wants_db(svc.env) and not externaldb.is_external(self.m)
         block: dict = {}
         rt = RUNTIMES.get(svc.runtime or "")
@@ -148,6 +344,11 @@ class _Render:
             vol_name = f"{_ENVKEY_RE.sub('_', svc.name)}_{deps_suffix}"
             vols.append(f"{vol_name}:{deps_path}")
             self.volumes[vol_name] = {}
+            if svc.runtime == "jvm" and self.root is not None \
+                    and (self.root / "deploy" / MAVEN_SETTINGS).is_file():
+                # 构建期镜像源：文件住在 deploy/（平台保留区），不占工程目录；容器里
+                # 没有别的 settings.xml，这个挂载不会覆盖用户自己的配置。
+                vols.append(f"../deploy/{MAVEN_SETTINGS}:/root/.m2/settings.xml:ro")
             block["volumes"] = vols
         else:
             if dev:
@@ -157,13 +358,25 @@ class _Render:
                 block["build"] = f"../{svc.context}"
             else:
                 block["image"] = f"zc-{self.m.slug}-{svc.name}:prod-${{PROD_VERSION}}"
-                block["build"] = f"../{svc.context}"
+                generated = (self.root is not None
+                             and not (self.root / svc.context / "Dockerfile").is_file()
+                             and (self.root / "deploy" / f"Dockerfile.{svc.name}").is_file())
+                block["build"] = ({"context": "..", "dockerfile": f"deploy/Dockerfile.{svc.name}"}
+                                  if generated else f"../{svc.context}")
                 block["restart"] = "unless-stopped"
-        if svc.command:
+        # `command` 是**挂卷预览**的启动命令（mvn spring-boot:run / npm run dev 一类）。
+        # prod 跑的是构建出的镜像，入口归镜像自己的 CMD/ENTRYPOINT；把 dev 命令一并渲进
+        # prod，会把 nginx/JRE 镜像覆盖成一条容器里根本不存在的命令，起栈必炸。
+        if dev and svc.dev_mode == "mount" and svc.command:
             block["command"] = ["sh", "-c", svc.command]
         if env:
             block["environment"] = env
-        block["networks"] = ["default"] + (["zcnet"] if needs_db else [])
+        if self.bridge and svc.name == self.bridge:
+            # 并入入口的网络命名空间：前端容器里的 `localhost:<后端端口>` 重新成立，
+            # 工程自己的 dev 代理配置一行都不用改。并网后不能再声明自己的 networks。
+            block["network_mode"] = f"service:{self.entry_name}"
+        else:
+            block["networks"] = ["default"] + (["zcnet"] if needs_db else [])
         # 依赖顺序只给 `service_started`：平台不知道别人家的服务什么时候「就绪」，
         # 谎报 service_healthy 会让整栈卡在等一个不存在的健康检查上。
         # 迁移闸门是唯一例外——那个容器是平台的，退出码就是就绪信号。
@@ -214,6 +427,8 @@ class _Render:
         entry = [s for s in m.services if s.expose]
         if len(entry) != 1:
             raise DeployError(f"清单的入口服务必须恰好一个，当前 {len(entry)} 个", status=500)
+        self.entry_name = entry[0].name
+        self.bridge = dev_local_bridge(m, self.root) if dev else None
         managed = not externaldb.is_external(m)
         services: dict[str, dict] = {}
         if managed:
@@ -244,19 +459,25 @@ class _Render:
         return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
 
 
-def render_dev(m: Manifest) -> str:
-    return _Render(m, "dev").doc(dev=True)
+def render_dev(m: Manifest, *, root=None) -> str:
+    """root 是可选的工程根：给了才能做「localhost 代理桥」与 Maven 镜像挂载。"""
+    return _Render(m, "dev", root=root).doc(dev=True)
 
 
-def render_prod(m: Manifest) -> str:
-    return _Render(m, "prod").doc(dev=False)
+def render_prod(m: Manifest, *, root=None) -> str:
+    return _Render(m, "prod", root=root).doc(dev=False)
 
 
 def env_lines(m: Manifest) -> list[str]:
-    """清单里那些字面量环境变量的 .env 行（服务级加前缀、基础设施用自己的名字）。"""
+    """清单里那些字面量环境变量的 .env 行（服务级加前缀、基础设施用自己的名字）。
+
+    平台自动注入的连接键（`auto_db_env`）必须一起进 .env：compose 对未定义变量是
+    静默展开成空串，漏写这行等于 Redis 主机名被展开成空。
+    """
     r = _Render(m, "dev")
     for inf in m.infra:
         r.env_of(inf.name, inf.env, None, namespaced=False)
     for svc in m.services:
-        r.env_of(svc.name, svc.env, svc.dev_port or svc.container_port, namespaced=True)
+        r.env_of(svc.name, {**auto_db_env(m, svc), **(svc.env or {})},
+                 svc.dev_port or svc.container_port, namespaced=True)
     return r.env_lines

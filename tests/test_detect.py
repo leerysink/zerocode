@@ -176,3 +176,34 @@ def test_root_level_project_is_a_single_service(tmp_path):
     draft = detect.detect(tmp_path)
     assert [s["context"] for s in draft["services"]] == ["."]
     assert draft["services"][0]["container_port"] == 3000
+
+
+def test_spring_server_port_is_read_from_application_yml(tmp_path):
+    """后端真实监听端口写在 application.yml 里就按它来，而不是默认 8080：
+    后续的 localhost 代理桥与 prod nginx 反代都靠这个数。"""
+    w(tmp_path, "backend/pom.xml", SPRING_POM)
+    w(tmp_path, "backend/src/main/resources/application.yml",
+      "server:\n  port: 8381\n  servlet:\n    context-path: /api\n\n"
+      "spring:\n  datasource:\n    url: jdbc:mysql://localhost/x\n")
+    be = next(s for s in detect.detect(tmp_path)["services"] if s["name"] == "backend")
+    assert be["container_port"] == 8381
+    assert be["dev_port"] == 8381
+    assert "container_port" not in be["needs_confirm"]
+
+
+def test_properties_style_server_port_is_read(tmp_path):
+    w(tmp_path, "backend/pom.xml", SPRING_POM)
+    w(tmp_path, "backend/src/main/resources/application.properties", "server.port=9001\n")
+    be = next(s for s in detect.detect(tmp_path)["services"] if s["name"] == "backend")
+    assert be["container_port"] == 9001
+
+
+def test_tooling_only_package_json_is_not_a_service(tmp_path):
+    """纯工具脚本包（如 pptx 生成器）：没有 dev/start、没有服务框架、没有 Dockerfile，
+    不是可运行服务——把它当服务会让发布背上一次必挂的构建。"""
+    w(tmp_path, "slides/package.json", {"name": "slides", "scripts": {"test": "echo"},
+                                        "dependencies": {"pptxgenjs": "^4.0.0"}})
+    w(tmp_path, "frontend/package.json", VITE_PKG)
+    w(tmp_path, "frontend/index.html", "<html></html>")
+    draft = detect.detect(tmp_path)
+    assert {s["name"] for s in draft["services"]} == {"frontend"}

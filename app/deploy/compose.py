@@ -488,11 +488,15 @@ def _markers_of(templates: str) -> set:
     return set(_MARKER_RE.findall(templates))
 
 
-def render_dev_compose(meta) -> str:
-    """渲染 dev compose：v1 五个栈走写死的模板，导入应用按清单逐服务生成。"""
+def render_dev_compose(meta, *, root=None) -> str:
+    """渲染 dev compose：v1 五个栈走写死的模板，导入应用按清单逐服务生成。
+
+    `root` 只给导入应用用（localhost 代理桥、Maven 镜像挂载都需要读/看工程根）；
+    v1 的产物与是否传 root 无关，逐字节不变。
+    """
     m = as_manifest(meta)
     if m.stack == IMPORTED_STACK:
-        return compose_imported.render_dev(m)
+        return compose_imported.render_dev(m, root=root)
     return _render_dev_compose_v1(m.raw)
 
 
@@ -539,13 +543,13 @@ def _render_dev_compose_v1(meta: dict) -> str:
         raise DeployError(f"compose 渲染标记残留: {residue}", status=500)
     return y
 
-def render_prod_compose(meta) -> str:
+def render_prod_compose(meta, *, root=None) -> str:
     """prod 栈（规格 03 §4.3 / 07）：镜像即产物，不挂源码卷、无 dev server 命令；
     v1 仅前端对外（prod 端口 -> 容器 80，backend 经 nginx 反代，T3b）；migrate 闸门指 PROD_*。
     导入应用按清单生成，入口服务对外（端口映射见 compose_imported）。"""
     m = as_manifest(meta)
     if m.stack == IMPORTED_STACK:
-        return compose_imported.render_prod(m)
+        return compose_imported.render_prod(m, root=root)
     return _render_prod_compose_v1(m.raw)
 
 
@@ -637,7 +641,11 @@ def ensure_deploy_files(app_root: Path, meta, creds: dict, version: str | None =
     m = as_manifest(meta)
     d = app_root / "deploy"
     d.mkdir(parents=True, exist_ok=True)
-    y = render_dev_compose(m)
+    if m.stack == IMPORTED_STACK:
+        # 工程没自带 Dockerfile 时在 deploy/ 生成构建件；必须在渲染前落盘——
+        # prod 渲染要靠「生成文件存在与否」决定 build 指向，dev 渲染要靠 settings 文件决定挂载。
+        compose_imported.write_build_assets(app_root, m)
+    y = render_dev_compose(m, root=app_root)
     e = render_env(m, creds)
     ef = d / ".env"
     prev = ef.read_text(encoding="utf-8") if ef.exists() else ""
@@ -658,4 +666,4 @@ def ensure_deploy_files(app_root: Path, meta, creds: dict, version: str | None =
     _write_if_changed(d / "dev-compose.yml", y)
     _write_if_changed(ef, e)
     if m.stack in PUBLISHABLE_STACKS:
-        _write_if_changed(d / "prod-compose.yml", render_prod_compose(m))
+        _write_if_changed(d / "prod-compose.yml", render_prod_compose(m, root=app_root))

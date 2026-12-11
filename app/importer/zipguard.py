@@ -22,9 +22,19 @@ from app.deploy.errors import DeployError
 from app.workspace_ignore import IGNORE_DIRS
 
 # 限额是**默认值**，用例与部署端都可下调；函数内按模块属性读，monkeypatch 才生效。
-MAX_TOTAL_BYTES = 200 * 1024 * 1024      # 解压后总量
-MAX_SINGLE_BYTES = 50 * 1024 * 1024       # 单文件
+# 解压后总量必须显著高于 probe.MAX_ZIP_BYTES（1GB）：低于它，「允许 1GB 的包」就是一句空话，
+# 合法包永远死在解压闸上；同时它仍是 zip 炸弹的有效闸门（相对压缩包约 3 倍余量）。
+MAX_TOTAL_BYTES = 3 * 1024 * 1024 * 1024  # 解压后总量
+MAX_SINGLE_BYTES = 200 * 1024 * 1024      # 单文件
 MAX_FILE_COUNT = 20000                    # 文件条目数
+
+
+def fmt_cap(n: int) -> str:
+    """上限的给人看写法：整 GB 报 GB（1GB 比 1024MB 好读），其余按 MB。"""
+    if n >= 1024 ** 3 and n % (1024 ** 3) == 0:
+        return f"{n // (1024 ** 3)}GB"
+    return f"{n // (1024 * 1024)}MB"
+
 
 # 与文件树、Agent 检索共用 IGNORE_DIRS 那一份名单，这里只补导入特有、且明显是产物的目录。
 # 另抄一份的代价是老毛病：文件树看得见、导入却丢了，或反过来。
@@ -99,44 +109,90 @@ def _safe_target(dest: Path, parts: list[str]) -> Path:
     return target
 
 
-def extract(src, dest_dir) -> dict:
+def single_root_prefix(src) -> str:
+    """顶层只有一个目录时返回带斜杠的目录名（如 `hdmx/`），否则返回空串。
+
+    Windows「发送到压缩文件夹」与 GitHub 下载的 zip 都把工程包在一层同名目录里。
+    解压前剥掉它，保留名（`app.json` / `deploy/` / `releases/`）的判定就仍作用在**工程根**上——
+    包裹层里夹带的同名内容不剥，会直接落在平台生成的根上并把平台文件覆盖掉。
+    根上只要散落一个文件（README、.DS_Store）就不剥：那说明包本身就是工程根。
+    """
+    try:
+        with zipfile.ZipFile(src) as z:
+            names = [n.replace("\\", "/") for n in z.namelist()]
+    except (zipfile.BadZipFile, OSError):
+        return ""
+    first = ""
+    for name in names:
+        parts = _parts(name)
+        if not parts:
+            continue
+        if parts[0] in ARTIFACT_DIRS:
+            continue                      # __MACOSX 这类反正会被跳过，不参与包裹判定
+        if len(parts) == 1 and not name.endswith("/"):
+            return ""                     # 根上有散文件：包本身就是工程根
+        if not first:
+            first = parts[0]
+        elif parts[0] != first:
+            return ""
+    return f"{first}/" if first else ""
+
+
+def _strip(name: str, prefix: str) -> str | None:
+    """按包裹层剥掉条目名；包裹目录条目本身返回 None（不落地）。"""
+    if not prefix:
+        return name
+    posix = name.replace("\\", "/")
+    if posix in (prefix, prefix.rstrip("/")):
+        return None
+    if posix.startswith(prefix):
+        return posix[len(prefix):]
+    return name                           # 同源计算不该走到这；保守按原名处理
+
+
+def extract(src, dest_dir, *, strip_prefix: str = "") -> dict:
     """把 zip 铺到 dest_dir，返回 `{files, bytes, skipped}`。
 
     `src` 可以是路径或已打开的可读对象（端点传临时文件对象，测试传 BytesIO）。
+    `strip_prefix` 由 `single_root_prefix` 算出：只剥包裹层，其余判定（保留名/产物/凭据）
+    都以剥后的工程根为准。
     拒收时把本函数创建的目录清掉——半途留下的残树会让「修好再传一次」看到脏状态。
     """
     dest = Path(dest_dir)
     created = not dest.exists()
     dest.mkdir(parents=True, exist_ok=True)
     try:
-        return _extract_into(src, dest)
+        return _extract_into(src, dest, strip_prefix)
     except Exception:
         if created:
             shutil.rmtree(dest, ignore_errors=True)
         raise
 
 
-def _extract_into(src, dest: Path) -> dict:
+def _extract_into(src, dest: Path, strip_prefix: str = "") -> dict:
     skipped: list[dict] = []
     total = files = 0
     with zipfile.ZipFile(src) as z:
         for info in z.infolist():
-            reason = _reject_reason(info.filename)
+            name = _strip(info.filename, strip_prefix)
+            if name is None:
+                continue
+            reason = _reject_reason(name)
             if reason:
-                raise DeployError(f"导入包含有不能落盘的条目：{info.filename}（{reason}）")
+                raise DeployError(f"导入包含有不能落盘的条目：{name}（{reason}）")
             if stat.S_ISLNK(info.external_attr >> 16):
                 # 符号链接可以指向工作区外，也可以把平台文件递进应用镜像里——一律拒收。
-                raise DeployError(f"导入包含符号链接条目：{info.filename}（不支持，请改为真实文件）")
-            parts = _parts(info.filename)
+                raise DeployError(f"导入包含符号链接条目：{name}（不支持，请改为真实文件）")
+            parts = _parts(name)
             if not parts:
                 continue
-            is_dir = info.filename.replace("\\", "/").endswith("/")
+            is_dir = name.replace("\\", "/").endswith("/")
             if _is_artifact(parts, is_dir):
-                skipped.append({"path": info.filename, "kind": "artifact",
+                skipped.append({"path": name, "kind": "artifact",
                                 "reason": "构建产物目录，不需要导入（平台会自己装依赖）"})
                 continue
             if _is_reserved(parts):
-                skipped.append({"path": info.filename, "kind": "reserved",
+                skipped.append({"path": name, "kind": "reserved",
                                 "reason": "平台保留名未导入（app.json 与 deploy/ 由平台生成）；"
                                           "要保留这份内容请改名后重新导入"})
                 continue
@@ -144,16 +200,16 @@ def _extract_into(src, dest: Path) -> dict:
                 _safe_target(dest, parts).mkdir(parents=True, exist_ok=True)
                 continue
             if _is_secret(parts[-1]):
-                skipped.append({"path": info.filename, "kind": "secret",
+                skipped.append({"path": name, "kind": "secret",
                                 "reason": "疑似凭据文件未导入；请在导入清单的环境变量里填写真实值"})
                 continue
             if info.file_size > MAX_SINGLE_BYTES:
-                raise DeployError(f"导入包内单个文件过大：{info.filename}"
-                                  f"（超过 {MAX_SINGLE_BYTES // (1024 * 1024)}MB）")
+                raise DeployError(f"导入包内单个文件过大：{name}"
+                                  f"（超过 {fmt_cap(MAX_SINGLE_BYTES)}）")
             total += info.file_size
             if total > MAX_TOTAL_BYTES:
                 raise DeployError(f"导入包解压后体积超过上限"
-                                  f"（{MAX_TOTAL_BYTES // (1024 * 1024)}MB）")
+                                  f"（{fmt_cap(MAX_TOTAL_BYTES)}）")
             if files + 1 > MAX_FILE_COUNT:
                 raise DeployError(f"导入包文件数量超过上限（{MAX_FILE_COUNT} 个）")
             target = _safe_target(dest, parts)
@@ -164,7 +220,7 @@ def _extract_into(src, dest: Path) -> dict:
                     written += len(chunk)
                     # 头部声明可以撒谎：实际写字节再兜一道，越线即停。
                     if written > MAX_SINGLE_BYTES:
-                        raise DeployError(f"导入包内单个文件实际体积超过上限：{info.filename}")
+                        raise DeployError(f"导入包内单个文件实际体积超过上限：{name}")
                     fout.write(chunk)
             files += 1
             total += max(written - info.file_size, 0)

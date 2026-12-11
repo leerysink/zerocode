@@ -13,10 +13,10 @@ import pytest
 from sqlalchemy import text
 
 from app.deploy.errors import DeployError
-from app.importer import probe
+from app.importer import probe, zipguard
 
-VITE_PKG = ('{"name":"ui","scripts":{"dev":"vite"},"'
-            ' "dependencies":{"vue":"^3.5.0","vite":"^8.0.0"}}')
+VITE_PKG = ('{"name":"ui","scripts":{"dev":"vite"},'
+            '"dependencies":{"vue":"^3.5.0","vite":"^8.0.0"}}')
 FASTAPI_REQ = "fastapi==0.115.0\nuvicorn[standard]==0.30.0\n"
 
 
@@ -63,6 +63,20 @@ def test_probe_stages_the_extracted_tree():
     assert (entry["dir"] / "backend" / "requirements.txt").is_file()
 
 
+def test_wrapped_zip_is_unwrapped_before_detection():
+    """单层包裹（右键压缩 / GitHub 下载）要在探测前剥掉：否则根上没有任何 marker，
+    草稿恒为空。暂存根也必须是剥后的工程根，创建时才能把工程铺对。"""
+    buf = make_zip({"hdmx/frontend/package.json": VITE_PKG,
+                    "hdmx/frontend/index.html": "<html>",
+                    "hdmx/backend/requirements.txt": FASTAPI_REQ,
+                    "hdmx/backend/app/main.py": "from fastapi import FastAPI"})
+    got = probe.probe(io.BytesIO(buf), filename="hdmx.zip")
+    assert {s["context"] for s in got["services"]} == {"frontend", "backend"}
+    entry = probe.take(got["probe_id"])
+    assert (entry["dir"] / "backend" / "requirements.txt").is_file()
+    assert not (entry["dir"] / "hdmx").exists()
+
+
 def test_probe_rejects_non_zip():
     with pytest.raises(DeployError) as ei:
         probe.probe(io.BytesIO(b"definitely not a zip"), filename="x.zip")
@@ -79,6 +93,12 @@ def test_probe_enforces_upload_size(tmp_path, monkeypatch):
     with pytest.raises(DeployError) as ei:
         probe.probe(io.BytesIO(good_zip()))
     assert "MB" in str(ei.value)          # 文案要给出上限，否则用户不知道该压到多小
+
+
+def test_upload_cap_stays_below_extract_cap():
+    """上传闸和解压闸的序不能反过来：包放得进来却过不了解压，等于上限没放开。"""
+    assert probe.MAX_ZIP_BYTES < zipguard.MAX_TOTAL_BYTES
+    assert zipguard.fmt_cap(probe.MAX_ZIP_BYTES) == "1GB"   # 默认 1GB，防止被悄悄退回百 MB 级
 
 
 def test_failed_probe_leaves_no_staging_dir(tmp_path):
@@ -107,13 +127,16 @@ def test_expired_probe_is_purged_with_its_dir():
     probe._PROBES[got["probe_id"]]["at"] = time.time() - probe.PROBE_TTL_SECONDS - 1
     assert probe.take(got["probe_id"]) is None
     assert not d.exists()
+    assert not entry["staging"].exists()
 
 
 def test_drop_removes_dir():
     got = probe.probe(io.BytesIO(good_zip()))
-    d = probe.take(got["probe_id"])["dir"]
+    entry = probe.take(got["probe_id"])
+    d, staging = entry["dir"], entry["staging"]
     probe.drop(got["probe_id"])
     assert not d.exists()
+    assert not staging.exists()          # upload.zip 也在里面，必须一起收掉
 
 
 # ---- 端点 ----

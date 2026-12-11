@@ -163,3 +163,30 @@ def test_directory_entries_create_dirs_without_counting_as_files(tmp_path):
     assert (tmp_path / "out" / "src").is_dir()
     assert (tmp_path / "out" / "src" / "main.py").is_file()
     assert report["files"] == 1
+
+
+def test_single_root_prefix_detection():
+    """单层包裹：Windows 右键压缩 / GitHub 下载都长这样；根上有散文件就不算包裹。"""
+    assert zipguard.single_root_prefix(
+        make_zip({"proj/a.txt": b"1", "proj/sub/b.txt": b"2"})) == "proj/"
+    assert zipguard.single_root_prefix(
+        make_zip({"proj/": b"", "proj/a.txt": b"1"})) == "proj/"
+    assert zipguard.single_root_prefix(make_zip({"README.md": b"x", "src/a.py": b"y"})) == ""
+    assert zipguard.single_root_prefix(make_zip({"a/x.txt": b"1", "b/y.txt": b"2"})) == ""
+    assert zipguard.single_root_prefix(make_zip({})) == ""
+
+
+def test_strip_prefix_keeps_reserved_names_out_of_project_root(tmp_path):
+    """剥掉包裹层后，包内工程根的 app.json / deploy/ 仍按平台保留名跳过并报告。
+
+    不剥的话它们会落进工程根、覆盖平台生成的清单与 compose——导入的「能落地」问题，
+    而不仅是路径好不好看。
+    """
+    buf = make_zip({"proj/app.json": b"{}", "proj/deploy/prod-compose.yml": b"x",
+                    "proj/backend/main.py": b"y"})
+    report = zipguard.extract(buf, tmp_path / "out", strip_prefix="proj/")
+    assert (tmp_path / "out" / "backend" / "main.py").is_file()
+    assert not (tmp_path / "out" / "app.json").exists()
+    assert not (tmp_path / "out" / "deploy").exists()
+    kinds = {s["path"]: s["kind"] for s in report["skipped"]}
+    assert kinds == {"app.json": "reserved", "deploy/prod-compose.yml": "reserved"}

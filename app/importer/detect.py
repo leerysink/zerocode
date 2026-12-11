@@ -126,6 +126,41 @@ def _exposed_port(d: Path) -> int | None:
     return max(ports) if ports else None
 
 
+_SRV_PORT_RE = re.compile(r"\s+port\s*:\s*(\d+)\s*$")
+_SRV_PROP_RE = re.compile(r"(?m)^\s*server\.port\s*=\s*(\d+)\s*$")
+
+
+def _spring_port(d: Path) -> int | None:
+    """`server.port`（Spring 约定）：src/main/resources 与工程根两处找 application.*。
+
+    读配置而不是猜默认端口：后端实际监听 8381 而清单写 8080 时，前端的 localhost:<端口>
+    代理桥与 prod 的 nginx 反代都会指错。只扫顶层 server 块，不引 YAML 依赖。
+    """
+    names = ("application.yml", "application.yaml", "application.properties")
+    candidates = [d / "src" / "main" / "resources" / n for n in names] + [d / n for n in names]
+    for p in candidates:
+        text = _read_text(p)
+        if not text:
+            continue
+        if p.suffix == ".properties":
+            m = _SRV_PROP_RE.search(text)
+            if m:
+                return int(m.group(1))
+            continue
+        in_server = False
+        for line in text.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line[0].isspace():
+                in_server = line.split(":", 1)[0].strip() == "server"
+                continue
+            if in_server:
+                m = _SRV_PORT_RE.match(line)
+                if m:
+                    return int(m.group(1))
+    return None
+
+
 def _classify(d: Path) -> dict | None:
     """一个目录 → 服务画像（role/port/dev/health/confidence）。认不出返回 None。"""
     m = _markers(d)
@@ -147,6 +182,10 @@ def _classify(d: Path) -> dict | None:
                     "dev_port": int(_PORT_FLAG_RE.search(dev_script).group(1))
                                 if _PORT_FLAG_RE.search(dev_script) else 5173,
                     "health": ["/"], "confident_health": True, "needs_command": False}
+        if not dev_script and not (deps & NODE_BACKEND_DEPS) and not (d / "Dockerfile").is_file():
+            # 纯工具脚本包（pptx 生成、运维脚本一类）：没有 dev/start、没有服务框架、
+            # 也没有 Dockerfile——不是可运行服务。当成服务会让文档目录背上一次必挂的构建。
+            return None
         return {"role": "node", "port": port if confident_port else 3000,
                 "confident_port": confident_port, "dev_mode": "mount" if dev_script else "build",
                 "command": "npm install && npm run dev" if dev_script else None,
@@ -164,9 +203,10 @@ def _classify(d: Path) -> dict | None:
         if not runnable:
             return None                   # 纯依赖模块（common/api 包）不是可部署单元
         actuator = "spring-boot-starter-actuator" in build
-        return {"role": "jvm", "port": port if confident_port else 8080,
-                "confident_port": confident_port, "dev_mode": "mount",
-                "command": "mvn -B spring-boot:run", "dev_port": port or 8080,
+        listen = port if port is not None else _spring_port(d)
+        return {"role": "jvm", "port": listen if listen is not None else 8080,
+                "confident_port": listen is not None, "dev_mode": "mount",
+                "command": "mvn -B spring-boot:run", "dev_port": listen or 8080,
                 "health": ["/actuator/health"] if actuator else ["/"],
                 "confident_health": actuator, "needs_command": False}
 

@@ -21,7 +21,7 @@ from app.importer import detect, zipguard
 
 logger = logging.getLogger(__name__)
 
-MAX_ZIP_BYTES = 100 * 1024 * 1024       # 压缩包本身的上限（解压后上限在 zipguard 里，两个数各管一头）
+MAX_ZIP_BYTES = 1024 * 1024 * 1024      # 压缩包本身的上限，默认 1GB（解压后上限在 zipguard 里，两个数各管一头）
 PROBE_TTL_SECONDS = 60 * 60             # 暂存探针结果一小时：够用户填完向导，又不留长期垃圾
 _CHUNK = 1 << 20
 
@@ -46,9 +46,17 @@ def _purge_expired(now: float | None = None) -> None:
 
 
 def _drop_dir(token: str) -> None:
+    """收掉整个暂存目录（树 + upload.zip）。
+
+    只删树会把上传包留在 `<staging>/<token>/upload.zip` 永不释放——体积上限放开到 1GB 后，
+    每次导入都漏一整包；TTL 清理走的也是这里，一并收掉。
+    """
     entry = _PROBES.pop(token, None)
-    if entry and entry.get("dir"):
-        shutil.rmtree(entry["dir"], ignore_errors=True)
+    if not entry:
+        return
+    root = entry.get("staging") or entry.get("dir")
+    if root:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def drop(token: str) -> None:
@@ -75,7 +83,7 @@ def store(raw, dest_path: Path) -> int:
             if total > MAX_ZIP_BYTES:
                 out.close()
                 dest_path.unlink(missing_ok=True)
-                raise DeployError(f"导入包不能超过 {MAX_ZIP_BYTES // (1024 * 1024)}MB")
+                raise DeployError(f"导入包不能超过 {zipguard.fmt_cap(MAX_ZIP_BYTES)}")
             out.write(chunk)
     if total == 0:
         dest_path.unlink(missing_ok=True)
@@ -100,12 +108,15 @@ def probe(raw, filename: str = "") -> dict:
             # 等于在体积闸之前先把 zip 炸弹的成本付掉。
             raise DeployError(f"不是有效的 zip 包：{filename or 'upload.zip'}")
         tree = staging / "tree"
-        report = zipguard.extract(zip_path, tree)
+        # 单层包裹目录（右键压缩 / GitHub 下载的形状）在解压前剥掉：探测、保留名判定
+        # 与后续创建都以**工程根**为准，而不是以包裹层为准。
+        report = zipguard.extract(zip_path, tree,
+                                  strip_prefix=zipguard.single_root_prefix(zip_path))
         draft = detect.detect(tree)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    _PROBES[token] = {"dir": tree, "at": time.time(),
+    _PROBES[token] = {"dir": tree, "staging": staging, "at": time.time(),
                       "report": {"files": report["files"], "bytes": report["bytes"],
                                  "skipped": report["skipped"]}}
     return {"probe_id": token, **draft,

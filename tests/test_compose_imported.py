@@ -56,7 +56,7 @@ def _neutralize_host_mirror_env(monkeypatch):
     test_compose_render.py 里那条同名夹具的理由在这里同样成立：打包机上 setx 过一次镜像源，
     v1 的 golden 逐字节比对就会莫名变红（换台机器又绿）。本文件有跨 v1 的回归钉子，必须同源处理。
     """
-    for name in ("ZEROCODE_PYPI_MIRROR", "ZEROCODE_NPM_REGISTRY"):
+    for name in ("ZEROCODE_PYPI_MIRROR", "ZEROCODE_NPM_REGISTRY", "ZEROCODE_MAVEN_MIRROR"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -133,6 +133,18 @@ def test_prod_is_always_image_based_and_tags_every_service():
         assert svc["build"] == f"../{name}"
         assert svc["restart"] == "unless-stopped"
         assert not any(str(v).startswith("../") for v in svc.get("volumes", []))
+
+
+def test_prod_never_overrides_the_image_entrypoint():
+    """清单的 command 只属于挂卷预览；prod 的入口归镜像自己的 CMD/ENTRYPOINT。
+
+    渲进 prod 的后果不是「不生效」而是「覆盖」：nginx 镜像被套上 `npm run dev`、JRE
+    镜像被套上 `mvn spring-boot:run`，起栈即崩，而 build 步全是绿的。
+    """
+    doc = prod()
+    assert "command" not in doc["services"]["backend"]    # DRAFT 里 backend 带挂卷命令
+    assert "command" not in doc["services"]["frontend"]
+    assert dev()["services"]["backend"]["command"] == ["sh", "-c", DRAFT["services"][1]["command"]]
 
 
 def test_migrate_gate_only_for_platform_managed_db():
@@ -256,3 +268,78 @@ def test_v1_stacks_are_untouched_by_the_imported_branch(tmp_path):
         (golden / "dev-compose.fastapi.yml").read_text(encoding="utf-8")
     assert compose.render_prod_compose(meta) == \
         (golden / "prod-compose.fastapi.yml").read_text(encoding="utf-8")
+
+
+# ---- 不改工程文件的三处平台兜底（2026-12-11 现场：自上传的 zip 预览报错）----
+
+def test_external_spring_services_get_datasource_env_automatically():
+    """外部直连 + JVM 服务：平台按 Spring 约定注入连接键，清单 env 里声明过的值优先。"""
+    svc = {**DRAFT["services"][1], "runtime": "jvm", "command": "mvn -B spring-boot:run",
+           "env": {}}
+    m = manifest(db_mode="external", dbs=EXT_DBS,
+                 services=[DRAFT["services"][0], svc],
+                 infra=[{"name": "appredis", "image": "redis:7-alpine"}])
+    env = yaml.safe_load(compose.render_prod_compose(m))["services"]["backend"]["environment"]
+    assert env["SPRING_DATASOURCE_URL"].startswith(
+        "jdbc:postgresql://192.168.65.254:5433/${PROD_DB}")
+    assert env["SPRING_DATASOURCE_USERNAME"] == "${PROD_USER}"
+    assert env["SPRING_DATASOURCE_PASSWORD"] == "${PROD_PASSWORD}"
+    lines = compose_imported.env_lines(m)
+    assert "ZC_SVC_BACKEND_SPRING_DATA_REDIS_HOST=appredis" in lines
+    assert "ZC_SVC_BACKEND_SPRING_DATA_REDIS_PORT=6379" in lines
+
+    declared = {**svc, "env": {"SPRING_DATA_REDIS_HOST": "redis.example"}}
+    lines2 = compose_imported.env_lines(manifest(
+        db_mode="external", dbs=EXT_DBS,
+        services=[DRAFT["services"][0], declared],
+        infra=[{"name": "appredis", "image": "redis:7-alpine"}]))
+    assert "ZC_SVC_BACKEND_SPRING_DATA_REDIS_HOST=redis.example" in lines2
+
+
+def test_localhost_proxy_is_bridged_into_the_entry_netns(tmp_path):
+    """工程把 /api 代理到 localhost:<后端端口>：平台把后端并进入口的网络命名空间，
+    让这条约定在容器里继续成立——工程的 vite 配置一个字都不用改。"""
+    root = tmp_path / "app"
+    (root / "frontend").mkdir(parents=True)
+    (root / "frontend" / "vite.config.ts").write_text(
+        "export default { server: { proxy: { '/api': "
+        "{ target: 'http://localhost:8000' } } } }", encoding="utf-8")
+    doc = yaml.safe_load(compose.render_dev_compose(manifest(), root=root))
+    be = doc["services"]["backend"]
+    assert be["network_mode"] == "service:frontend"
+    assert "networks" not in be
+    assert doc["services"]["frontend"]["ports"] == ["8211:5173"]
+
+    plain = yaml.safe_load(compose.render_dev_compose(manifest(), root=tmp_path / "empty"))
+    assert "network_mode" not in plain["services"]["backend"]
+
+
+def test_missing_dockerfiles_get_generated_build_assets(tmp_path):
+    """工程没有 Dockerfile：平台在 deploy/ 生成构建件，prod 的 build 指向它。"""
+    root = tmp_path
+    (root / "backend").mkdir()
+    (root / "backend" / "pom.xml").write_text("<project/>", encoding="utf-8")
+    (root / "backend" / "src").mkdir()
+    (root / "frontend").mkdir()
+    (root / "frontend" / "package.json").write_text('{"dependencies": {"vite": "^5.2.0"}}',
+                                                    encoding="utf-8")
+    services = [DRAFT["services"][0],
+                {**DRAFT["services"][1], "runtime": "jvm",
+                 "command": "mvn -B spring-boot:run"}]
+    m = manifest(services=services)
+    compose_imported.write_build_assets(root, m)
+    deploy = root / "deploy"
+    assert (deploy / "Dockerfile.backend").is_file()
+    assert (deploy / "Dockerfile.frontend").is_file()
+    assert "proxy_pass http://backend:8000" in (deploy / "nginx.frontend.conf").read_text(
+        encoding="utf-8")
+    assert "maven.aliyun.com" in (deploy / "maven-settings.xml").read_text(encoding="utf-8")
+
+    doc = yaml.safe_load(compose.render_prod_compose(m, root=root))
+    assert doc["services"]["backend"]["build"] == {
+        "context": "..", "dockerfile": "deploy/Dockerfile.backend"}
+    assert doc["services"]["frontend"]["build"] == {
+        "context": "..", "dockerfile": "deploy/Dockerfile.frontend"}
+    dev = yaml.safe_load(compose.render_dev_compose(m, root=root))
+    assert any("deploy/maven-settings.xml:/root/.m2/settings.xml:ro" in v
+               for v in dev["services"]["backend"]["volumes"])

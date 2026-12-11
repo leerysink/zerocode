@@ -30,13 +30,17 @@ logger = logging.getLogger(__name__)
 SUPPORTED_DB_MODES = (None, "", "platform-pg", "external")
 
 
-def _materializer(src_tree: Path, *, managed_db: bool):
-    """暂存树 → 工程目录：整棵 copy，再补双轨目录。"""
+def _materializer(src_tree: Path):
+    """暂存树 → 工程目录：整棵 copy，再补双轨目录。
+
+    双轨目录对**外部直连**同样必须存在：ADR-0085 之后外部直连也会跑迁移闸门
+    （`run_external_sqlchange`），而它和托管档一样 fail-closed——目录缺失直接判
+    `退出码 2`，dev 预览连起都起不来。空目录 = 一条不跑、退 0。
+    """
     def materialize(root: Path, mapping: dict) -> None:
         shutil.copytree(src_tree, root, dirs_exist_ok=True)
-        if managed_db:
-            (root / "schema").mkdir(parents=True, exist_ok=True)
-            (root / "sqlchange").mkdir(parents=True, exist_ok=True)
+        (root / "schema").mkdir(parents=True, exist_ok=True)
+        (root / "sqlchange").mkdir(parents=True, exist_ok=True)
     return materialize
 
 
@@ -85,7 +89,7 @@ async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: 
     app = await app_service.create_app_project(
         session_factory, name=name, slug=slug, scale=IMPORTED_STACK, stack=IMPORTED_STACK,
         origin="import:zip",
-        materialize=_materializer(tree_root, managed_db=not externaldb.is_external(manifest)),
+        materialize=_materializer(tree_root),
         manifest=manifest, db_passwords=db_passwords, owner_user_id=owner_user_id)
     probe.drop(probe_id)          # 创建成功即收尾，暂存树不再需要
     return app

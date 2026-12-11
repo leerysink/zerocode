@@ -103,6 +103,26 @@ async def test_external_import_never_provisions_a_database(client, apps_root, mo
         await client.delete(f"/api/apps/{r.json()['id']}")
 
 
+async def test_external_import_creates_empty_data_track_dirs(client, apps_root):
+    """外部直连也必须有空的 schema/ 与 sqlchange/。
+
+    ADR-0085 之后外部直连同样过迁移闸门，而闸门对缺目录是 fail-closed（退出码 2）；
+    空目录才是一条不跑、退 0。缺了这两个目录，dev 预览连起都起不来——这条就是
+    hdmx1 现场（2026-12-11）踩到的坑，别再让创建流程漏掉。
+    """
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=external_body(pid))
+    assert r.status_code == 201, r.text
+    try:
+        root = apps_root / "extimp"
+        assert (root / "sqlchange").is_dir()
+        assert not list((root / "sqlchange").iterdir())
+        assert (root / "schema").is_dir()
+        assert not list((root / "schema").iterdir())
+    finally:
+        await client.delete(f"/api/apps/{r.json()['id']}")
+
+
 async def test_platform_mode_import_still_provisions(client, apps_root, monkeypatch):
     """反向半边：把 external 分派整块删掉也能让上一条变绿——所以这条必须存在。"""
     seen = []
