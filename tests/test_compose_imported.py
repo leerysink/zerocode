@@ -93,6 +93,24 @@ def prod(**over):
     return yaml.safe_load(compose.render_prod_compose(manifest(**over)))
 
 
+def test_every_imported_service_carries_json_file_logging():
+    """导入栈（任意服务清单）每个服务都带轮转——包括清单里显式声明的 infra 容器。
+
+    判据同样是「服务数 == 带 logging 的服务数」：只断言「含 logging」对漏掉 infra 的
+    实现完全免疫，而 infra 正是拼装路径里最容易被跳过的那一类。
+    """
+    m = manifest(infra=[{"name": "appredis", "image": "redis:7-alpine"}],
+                 services=[{"name": "backend", "context": "backend", "expose": True},
+                           {"name": "frontend", "context": "frontend"}])
+    for render in (compose.render_dev_compose, compose.render_prod_compose):
+        doc = yaml.safe_load(render(m))
+        assert doc["x-logging"] == {"driver": "json-file",
+                                    "options": {"max-size": "10m", "max-file": "3"}}
+        assert set(doc["services"]) >= {"appredis", "backend", "frontend"}
+        for name, svc in doc["services"].items():
+            assert svc.get("logging") == doc["x-logging"], name
+
+
 def test_dev_only_the_entry_service_publishes_a_port():
     doc = dev()
     publishing = [n for n, s in doc["services"].items() if s.get("ports")]

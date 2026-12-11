@@ -1,8 +1,14 @@
 name: zc-lailiao-prod
 networks:
   default: {}
+x-logging: &zc-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 services:
   frontend:
+    logging: *zc-logging
     image: zc-lailiao-frontend:prod-${PROD_VERSION}
     build: ../frontend
     networks: [default]

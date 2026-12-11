@@ -974,6 +974,28 @@ def test_springboot_and_mobile_match_golden_files():
         (golden / "dev-compose.mobile.yml").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("render, metas", [
+    (compose.render_dev_compose, [META, META_SB, META_SB_MOBILE, META_NODE, META_STATIC]),
+    (compose.render_prod_compose, [META, META_SB, META_NODE, META_STATIC]),
+], ids=["dev", "prod"])
+def test_every_service_carries_json_file_logging(render, metas):
+    """每个服务都带 json-file 轮转（ADR-0089 决策 8）。
+
+    断「服务数 == 带 logging 的服务数」而不是「文件里含 logging」：后者对漏掉 appredis / migrate
+    的实现完全免疫——而那两个恰恰是没人会想起来加的服务。值必须是**字符串**：
+    裸整数 `max-file: 3` 过不了 compose 加载器的 map[string]string。
+    """
+    for meta in metas:
+        y = render(meta)
+        doc = yaml.safe_load(y)
+        assert doc["x-logging"] == {"driver": "json-file",
+                                    "options": {"max-size": "10m", "max-file": "3"}}
+        assert doc["services"], "空服务清单不该出现在这里"
+        for name, svc in doc["services"].items():
+            assert svc.get("logging") == doc["x-logging"], f"{meta.get('stack')} 的 {name} 没带轮转"
+        assert 'max-size: "10m"' in y and 'max-file: "3"' in y   # 文本层再钉一次引号
+
+
 @pytest.mark.parametrize("meta", [META, META_SB, META_SB_MOBILE, META_NODE, META_STATIC],
                          ids=["fastapi", "springboot", "mobile", "node", "static"])
 def test_manifest_entry_point_renders_byte_identical_to_dict(meta):

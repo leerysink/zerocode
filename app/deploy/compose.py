@@ -488,6 +488,34 @@ def _markers_of(templates: str) -> set:
     return set(_MARKER_RE.findall(templates))
 
 
+_LOGGING_ANCHOR = ('x-logging: &zc-logging\n'
+                   '  driver: json-file\n'
+                   '  options:\n'
+                   '    max-size: "10m"\n'
+                   '    max-file: "3"\n')
+
+_SERVICE_KEY_LINE = re.compile(r"^  ([A-Za-z0-9][A-Za-z0-9_.-]*):$", re.M)
+_TOP_LEVEL_KEY_LINE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:", re.M)
+
+
+def _with_logging(doc: str) -> str:
+    """给渲染产物统一挂 json-file 轮转（ADR-0089 决策 8：单容器约 30MB 上限）。
+
+    在**产物**上做，而不是在七个模板里各抄一遍。两条理由：
+    ① YAML 锚点是文件作用域的——每个 compose 文件都得各自声明一次，抄七遍就是七个漂移点；
+    ② 服务的最终集合要到占位符拼完才确定（migrate / mobile / 导入清单的 infra 全是后拼进来的），
+       在模板里手写服务行必然漏掉其中一类。
+    值是带引号的字符串：compose 的 log options 是 map[string]string，裸整数过不了加载器。
+    """
+    if "x-logging:" in doc or "\nservices:\n" not in doc:
+        return doc
+    head, _, rest = doc.partition("\nservices:\n")
+    m = _TOP_LEVEL_KEY_LINE.search(rest)          # services 段到下一个顶层键（volumes 等）为止
+    body, tail = (rest, "") if m is None else (rest[:m.start()], rest[m.start():])
+    body = _SERVICE_KEY_LINE.sub(lambda mo: mo.group(0) + "\n    logging: *zc-logging", body)
+    return head + "\n" + _LOGGING_ANCHOR + "services:\n" + body + tail
+
+
 def render_dev_compose(meta, *, root=None) -> str:
     """渲染 dev compose：v1 五个栈走写死的模板，导入应用按清单逐服务生成。
 
@@ -496,8 +524,8 @@ def render_dev_compose(meta, *, root=None) -> str:
     """
     m = as_manifest(meta)
     if m.stack == IMPORTED_STACK:
-        return compose_imported.render_dev(m, root=root)
-    return _render_dev_compose_v1(m.raw)
+        return _with_logging(compose_imported.render_dev(m, root=root))
+    return _with_logging(_render_dev_compose_v1(m.raw))
 
 
 def _render_dev_compose_v1(meta: dict) -> str:
@@ -549,8 +577,8 @@ def render_prod_compose(meta, *, root=None) -> str:
     导入应用按清单生成，入口服务对外（端口映射见 compose_imported）。"""
     m = as_manifest(meta)
     if m.stack == IMPORTED_STACK:
-        return compose_imported.render_prod(m, root=root)
-    return _render_prod_compose_v1(m.raw)
+        return _with_logging(compose_imported.render_prod(m, root=root))
+    return _with_logging(_render_prod_compose_v1(m.raw))
 
 
 def _render_prod_compose_v1(meta: dict) -> str:

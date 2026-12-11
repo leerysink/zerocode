@@ -3,8 +3,14 @@ networks:
   default: {}
   zcnet:
     external: true
+x-logging: &zc-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 services:
   migrate:
+    logging: *zc-logging
     image: zerocode-sqlrunner:2
     environment:
       TARGET_DB: ${DEV_DB}
@@ -18,10 +24,12 @@ services:
     restart: "no"
 
   appredis:
+    logging: *zc-logging
     image: redis:7-alpine
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?not backfilled, see deploy/.env}"]
     networks: [default]
   backend:
+    logging: *zc-logging
     image: maven:3.9-eclipse-temurin-17
     working_dir: /src
     volumes:
@@ -44,6 +52,7 @@ services:
       appredis:
         condition: service_started
   frontend:
+    logging: *zc-logging
     image: node:20-alpine
     working_dir: /src
     volumes:
