@@ -276,3 +276,17 @@ describe('环境分段（票 002）', () => {
     expect(w.text()).toContain('已停止')                     // prod_status 没改当前段的状态
   })
 })
+
+describe('出口遮断（票 004）', () => {
+  it('遮断处数从服务端透出（人和 AI 读同一份）', async () => {
+    appLogs.mockResolvedValue({ data: { lines: lineRows, note: '', status: 'running', url: '',
+                                        last_seq: 1, envs: ['dev'], redacted: 2 } })
+    const w = await mountPanel()
+    expect(w.text()).toContain('本段已遮断 2 处')
+  })
+
+  it('0 处时不挂这块提示，免得每屏都挂一句废话', async () => {
+    const w = await mountPanel()                            // beforeEach 的桩没有 redacted
+    expect(w.text()).not.toContain('已遮断')
+  })
+})

@@ -321,6 +321,34 @@ async def test_old_dev_logs_route_is_deleted_not_forwarded(client, dev_app):
     assert r.status_code == 404, r.text
 
 
+async def test_collector_redacts_credentials_for_both_envs(client, dev_app, monkeypatch):
+    """遮断收口在收集器：面板与 Agent 工具读同一份结果（ADR-0089 决策 6）。
+
+    dev 段曾经把 `deploy/**` 读禁保护的凭据原样打在抽屉里——而那个抽屉按 Ticket 003
+    对共享者开放。判据同时给出负向：非凭据内容（`a < b`）不被误伤。
+    """
+    hub = client.app.state.deploy_hub
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev",
+                          "line": "dsn postgres://u:supersecret@h/db"})
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "prod",
+                          "line": "boot admin bootstrap password=hunter2 done"})
+    hub.publish(dev_app, {"app_id": dev_app, "type": "runtime_log", "env": "dev",
+                          "line": "普通信息：a < b 不误伤"})
+
+    async def empty(sf, app, env, *, tail=200, timeout=60):
+        return [], ""
+
+    monkeypatch.setattr(eng_mod, "container_logs", empty)
+    dev = (await client.get(f"/api/apps/{dev_app}/logs/dev")).json()
+    prod = (await client.get(f"/api/apps/{dev_app}/logs/prod")).json()
+    dev_text = "\n".join(l["line"] for l in dev["lines"])
+    prod_text = "\n".join(l["line"] for l in prod["lines"])
+    assert "supersecret" not in dev_text and "<redacted:" in dev_text
+    assert "hunter2" not in prod_text and "<redacted:" in prod_text
+    assert dev["redacted"] >= 1 and prod["redacted"] >= 1
+    assert "a < b" in dev_text                     # 负向：正文不被误伤
+
+
 # ---------- 共享收集器（app/deploy/logs.py）：REST 与 Agent 工具读同一份归并结果 ----------
 
 async def test_collect_runtime_logs_returns_endpoint_shape(sf, dev_app, monkeypatch):

@@ -53,7 +53,18 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
     container, note = await engine.container_logs(session_factory, app, env, tail=n,
                                                   timeout=container_timeout)
     lines = engine.merge_logs(platform, container)
-    return {"lines": lines, "note": note, "env": env,
+    # 凭据遮断收口在这里（ADR-0089 决策 6）：`deploy/**` 在文件面板是读禁的，日志是第二条出口；
+    # 只在 AI 出口遮、人的出口放行，那条读禁就是纸面承诺。逐行处理——行是面板的渲染单位。
+    # 由此带来的既有缺口：跨行凭据（多行 PEM）只能遮到 BEGIN/END 两行，与 Agent 工具的逐行遮断同款。
+    # 函数内导入：避免部署层在 import 期就把 agent/embeddings 那条链拉起来。
+    from app.services.memory_service import redact_sensitive
+    redacted = 0
+    for row in lines:
+        body, hits = redact_sensitive(str(row.get("line") or ""))
+        if hits:
+            row["line"] = body
+            redacted += hits
+    return {"lines": lines, "note": note, "env": env, "redacted": redacted,
             "status": app.get(_STATUS_FIELD[env]) or "stopped",
             "url": app.get(_URL_FIELD[env]) or "",
             "last_seq": platform[-1]["seq"] if platform else since}

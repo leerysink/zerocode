@@ -210,15 +210,19 @@ def _source_of(row: dict) -> str:
     return row.get("service") or "容器"
 
 
-def format_log_lines(rows, *, limit_lines: int = LOG_LINES_MAX, limit_chars: int = LOG_TOTAL_CHARS,
+def format_log_lines(rows, *, redacted: int = 0, limit_lines: int = LOG_LINES_MAX,
+                     limit_chars: int = LOG_TOTAL_CHARS,
                      limit_line_chars: int = LOG_LINE_CHARS) -> tuple[list[str], bool, int]:
     """归并行 → 模型可读的短行 `时间 [来源] 正文`；返回 `(lines, truncated, redacted)`。
 
     出口收口（§6）：逐行剥 ANSI、过 `redact_sensitive`、单行限长；总量超限时**从最旧的行开始丢**
     （模型要的是「最近发生了什么」），丢过就标 truncated=True，让它知道还有更早的没给。
+
+    `redacted` 形参是**收集器**已经遮掉的处数（ADR-0089 决策 6：遮断在收集器收口，人和 AI 读同一份）。
+    这里**仍再遮一遍**是刻意的纵深防御：漏闸的方式通常是有人新开一条旁路，绕过收集器直达工具。
+    已遮过的行不会二次命中（规则里的 `_NOT_REDACTED` 边界就是为此留的），所以处数不会翻倍。
     """
     out: list[str] = []
-    redacted = 0
     kept = rows[-max(int(limit_lines), 1):]
     for row in kept:
         body = engine.strip_ansi(str(row.get("line") or "")).rstrip()
@@ -398,7 +402,8 @@ async def _logs(ctx, args: dict) -> dict:
     collected = await collect_runtime_logs(ctx.session_factory, app, ctx.deploy_hub, "dev",
                                            tail=tail_of(ctx.cfg, args),
                                            container_timeout=TOOL_LOG_TIMEOUT)
-    lines, truncated, redacted = format_log_lines(collected["lines"])
+    lines, truncated, redacted = format_log_lines(collected["lines"],
+                                                  redacted=collected.get("redacted", 0))
     return {"ok": True, "status": app.get("status_dev") or "stopped",
             "url": app.get("preview_url") or "", "lines": lines, "truncated": truncated,
             "note": _safe_text(collected.get("note")), "redacted": redacted}

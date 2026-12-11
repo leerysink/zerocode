@@ -242,14 +242,17 @@ async def test_format_log_lines_labels_time_and_source():
     assert truncated is False and redacted == 0
 
 
-async def test_format_log_lines_redacts_credentials_and_strips_ansi():
+async def test_format_log_lines_strips_ansi_and_passes_redaction_count_through():
+    """遮断已上移到收集器（ADR-0089 决策 6）：这里只剥 ANSI，不重复遮。
+
+    两条出口要给出同样的占位与同样的处数；这里再遮一遍会让计数与「人看到的」对不上。
+    """
     from app.agent import preview_tools as pt
     lines, _, redacted = pt.format_log_lines([
-        _row("\x1b[33mDATABASE_URL=postgresql://u:supersecret@db:5432/app\x1b[39m"),
-    ])
+        _row("\x1b[33mDATABASE_URL=postgresql://u:<redacted:password>@db:5432/app\x1b[39m"),
+    ], redacted=1)
     assert "\x1b" not in lines[0]
-    assert "supersecret" not in lines[0] and "<redacted:" in lines[0]
-    assert redacted >= 1
+    assert "<redacted:" in lines[0] and redacted == 1
 
 
 async def test_format_log_lines_caps_each_line_and_total():

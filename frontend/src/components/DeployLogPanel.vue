@@ -30,6 +30,7 @@ const url = ref('')
 // （被共享者只有 dev），前端不自己猜 role。缺省按只给 dev 处理。
 const env = ref(props.env)
 const envs = ref(['dev'])
+const redacted = ref(0)          // 本段被遮断的凭据处数（服务端透出，与 Agent 工具同一份）
 const loading = ref(false)
 const live = ref(false)          // WS 是否连着（面板上的「实时 / 快照」）
 const autoScroll = ref(true)
@@ -67,6 +68,7 @@ async function refresh() {
     status.value = data.status || 'stopped'
     url.value = data.url || ''
     envs.value = Array.isArray(data.envs) && data.envs.length ? data.envs : ['dev']
+    redacted.value = data.redacted || 0
     scrollBottom()
   } catch (e) {
     note.value = e?.response?.data?.detail || '日志加载失败'
@@ -174,6 +176,7 @@ watch(() => props.env, (next) => { env.value = next })
 watch(env, async () => {
   lines.value = []
   note.value = ''
+  redacted.value = 0
   lastSeq = 0
   if (props.active) await refresh()
 })
@@ -193,6 +196,7 @@ defineExpose({ refresh, handleEvent, connect, disconnect, lines, status, note, l
           {{ statusText(status) }}
         </a-tag>
         <span class="zc-dlog-mode">{{ live ? '实时' : '快照' }}</span>
+        <span v-if="redacted" class="zc-dlog-redact">本段已遮断 {{ redacted }} 处</span>
         <a v-if="url && status === 'running'" :href="url" target="_blank">{{ url }}</a>
       </a-space>
       <a-space>
