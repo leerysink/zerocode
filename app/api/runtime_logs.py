@@ -9,7 +9,7 @@ Agent 的 `preview_logs` 工具读的是同一个收集器，两路口径不会�
 指过去，而环境现在是这条链的一个普通维度。
 
 刻意单独成模块而不是塞进 app/api/apps.py：前缀同为 /api/apps，路由互不干涉，
-而 apps.py 同一时间有另一路改动在改（避免把别人的半成品卷进本次提交）。
+而 apps.py 已经很大，日志这条链的三道闸（env 白名单、since 白名单、services 白名单）不适合再塞进去。
 """
 from fastapi import APIRouter, HTTPException, Request
 

@@ -35,12 +35,16 @@ async def _may_see_prod(ws: WebSocket, app_id: int, actor: dict) -> bool:
     对任何登录态都接受订阅），只是少给一份数据。过滤留在这里而不是下沉进 hub——
     hub 不该知道谁能看什么。
     """
+    from app.deploy.errors import DeployError
     from app.services import app_service
     try:
         # 与 REST 同一判据：按当前账号筛，不给创始人 bypass（见 api/runtime_logs.py 的注释）
         _app, role = await app_service.get_app_for_user(
             ws.app.state.session_factory, app_id, actor.get("id"))
-    except Exception:
+    except DeployError:
+        return False                      # 不可见 / 已删：按最小可见面处理
+    except Exception as e:                # 库里查不动也不该把连接打成异常态
+        logger.warning("判定 prod 帧可见性失败 app_id=%s: %s", app_id, e)
         return False
     return role == "owner"
 

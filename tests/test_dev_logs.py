@@ -356,6 +356,17 @@ async def test_since_reaches_the_collector(client, dev_app, monkeypatch):
     assert r.status_code == 200 and seen["since"] == "30m"
 
 
+async def test_collector_redacts_the_note_too(client, dev_app, monkeypatch):
+    """note 是 docker/compose 的错误原文，可能回显连接串；面板会原样把它渲染在正文上方。"""
+    async def dirty(sf, app, env, *, tail=200, timeout=60, since=None, services=None):
+        return [], "compose 报错：postgresql://u:supersecret@db/x 不可达"
+
+    monkeypatch.setattr(eng_mod, "container_logs", dirty)
+    body = (await client.get(f"/api/apps/{dev_app}/logs/dev")).json()
+    assert "supersecret" not in body["note"] and "<redacted:" in body["note"]
+    assert body["redacted"] >= 1
+
+
 async def test_services_filter_is_validated_and_pushed_down(client, dev_app, monkeypatch):
     """服务筛选：白名单来自该侧 compose 清单，名字下推进 docker 参数；未知服务 400。
 

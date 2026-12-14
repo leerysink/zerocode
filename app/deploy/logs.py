@@ -89,6 +89,11 @@ async def collect_runtime_logs(session_factory, app: dict, hub, env: str, *,
         if hits:
             row["line"] = body
             redacted += hits
+    # note 是 docker/compose 的错误原文（可能回显 .env 里的连接串），同样过闸——
+    # 不然面板上会留一条与「本段已遮断 N 处」自相矛盾的明文。
+    if note:
+        note, hits = redact_sensitive(str(note))
+        redacted += hits
     return {"lines": lines, "note": note, "env": env, "redacted": redacted,
             "services": inventory,
             "status": app.get(_STATUS_FIELD[env]) or "stopped",
