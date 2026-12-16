@@ -1310,3 +1310,26 @@ dev 活库的 `pg_dump`，上一版取发布时归档的同种 dump，两端同�
 服务清单的环境变量里可写的 `${ZC_DB_URL}` / `${ZC_DB_USER}` / `${ZC_DB_PASSWORD}` / `${ZC_PORT}` /
 `${ZC_ENV}` 一类标记，平台渲染 `deploy/.env` 与 compose 时换成 dev/prod 真值。其余变量由用户填值，
 存平台库与 `deploy/.env`（不进仓库、AI 禁读）。导入应用因此不改一行代码就能切 dev/prod。
+
+## 外接配置中心（external config center）—— 明确不做
+
+指 Nacos / Apollo 这类由**使用者已有**的远程配置服务。平台**不集成它**：既不接管、也不代管它下发的
+配置内容，也不提供「把应用连到那台配置中心」的登记面。
+理由（2026-12-16 对齐时的判断，别在实现时重新翻）：远程配置在 Spring 的属性源顺序里默认盖过环境
+变量（Apollo 的 `apollo.override-system-properties` 缺省 true，Nacos 的 config starter 自称优先级最高），
+所以「平台注入连接串去顶掉配置中心里的值」这条路原理上就不成立；而配置内容里的库地址、口令、其它系统
+凭据既不在导入包里，平台也读不到，探测层能看到的只有 `bootstrap.yml` 里「去哪台配置中心」那一行。
+**这不涉及多服务清单模型**：N 服务 + M 基础设施容器 + `depends_on` 照常支持，「前后端分离 + 一个队列
+消费者」这类形状与配置中心无关，不在本条范围内。
+与「平台占位符」是一对相反方向：占位符是平台供给值，外接配置中心是值由别人的服务供给。
+
+## 外部组件（external component）
+
+导入应用清单（`app.json` 的 `comps` 字段）里登记的、由**使用者已有的**中间件实例：RabbitMQ /
+Kafka / Elasticsearch / MongoDB。与「外部实例」同形但**不同权**——外部实例专指数据库，它带数据轨、
+迁移台账与结构快照；外部组件只带连接与凭据，平台不建、不管、不删它的任何资源。
+连接描述按白名单进清单（**口令一律拒绝**），真值走平台凭据库与 `deploy/.env`；应用侧读的是
+`${ZC_<组件>_HOST/PORT/USER/PASSWORD/URL}` 一族平台占位符。
+dev 与 prod 指向同一实例且同一隔离单位（RabbitMQ 的 vhost、Mongo 的 database、Kafka 的 bootstrap
+列表）是**硬校验拦下**的，Elasticsearch 只告警——预览期消息被生产消费者取走与「同库」是同一类
+不可逆副作用。平台不起这些组件的容器（见「外接配置中心」同批的范围收口）。
