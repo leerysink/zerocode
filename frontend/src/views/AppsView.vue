@@ -5,7 +5,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import {
-  AppstoreOutlined, ClockCircleOutlined, CloudUploadOutlined, CopyOutlined, DashboardOutlined,
+  ApiOutlined, AppstoreOutlined, ClockCircleOutlined, CloudUploadOutlined, CopyOutlined, DashboardOutlined,
   DatabaseOutlined, DeleteOutlined, DisconnectOutlined, EditOutlined,
   EyeOutlined, FolderOpenOutlined, HistoryOutlined, LogoutOutlined, MenuOutlined, MobileOutlined,
   PlayCircleOutlined, PoweroffOutlined, ProfileOutlined, RedoOutlined, ReloadOutlined,
@@ -23,6 +23,7 @@ import { fmtBytes, fmtPct } from '../utils/metricsFormat'
 import PublishHistory from '../components/PublishHistory.vue'
 import ImportWizard from '../components/ImportWizard.vue'
 import MetricsModal from '../components/MetricsModal.vue'
+import ExternalComponentsModal from '../components/ExternalComponentsModal.vue'
 import MobileModal from '../components/MobileModal.vue'
 import PublishModal from '../components/PublishModal.vue'
 import { LARGE_STACKS, SMALL_STACKS, slugFromName, validateForm } from '../utils/appForm'
@@ -55,6 +56,7 @@ const logs = reactive({ open: false, app: null })
 const pub = reactive({ open: false, app: null, mode: 'publish', version: null, autoStart: false, seq: 0 })
 const hist = reactive({ open: false, app: null })
 const mon = reactive({ open: false, app: null })
+const comps = reactive({ open: false, app: null })
 const mob = reactive({ open: false, app: null })
 const rel = reactive({ open: false, app: null, title: '', summary: '', category: DEFAULT_STORE_CATEGORY, shots: [] })
 const urlsCache = reactive({})
@@ -562,6 +564,11 @@ function openMetrics(a) {
   mon.app = a
   mon.open = true
 }
+// 外部组件弹框（票 005）：只有导入应用才有 comps 清单；口令只写不读。
+function openComponents(a) {
+  comps.app = a
+  comps.open = true
+}
 // 移动端弹框：卡面 ☰ 与聊天页「更多」共用 MobileModal（自持 a-modal），这里只传 app。
 function openMobile(a) {
   mob.app = a
@@ -767,6 +774,10 @@ function openUninstall(a) {
                        点击上，而它们本来各自带一次确认框，收在这里是对的。 -->
                   <div class="zc-app-menu-item zc-menu-share" @click.stop="openShare(a)">
                     <share-alt-outlined /> 共享管理
+                  </div>
+                  <div v-if="isImported(a)" class="zc-app-menu-item zc-menu-components"
+                       @click.stop="openComponents(a)">
+                    <api-outlined /> 外部组件
                   </div>
                   <div v-if="a.store" class="zc-app-menu-item zc-menu-unlink" @click.stop="openUnlink(a)">
                     <disconnect-outlined /> 解绑商店
@@ -1134,6 +1145,9 @@ function openUninstall(a) {
       </template>
       <MetricsModal v-if="mon.open && mon.app" :key="mon.app.id" :app="mon.app" />
     </a-modal>
+
+    <ExternalComponentsModal v-if="comps.open && comps.app" :key="comps.app.id"
+                             v-model:open="comps.open" :app="comps.app" />
 
     <MobileModal v-if="mob.open && mob.app" :key="mob.app.id" v-model:open="mob.open" :app="mob.app" />
 

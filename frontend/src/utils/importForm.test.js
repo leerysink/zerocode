@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cardStackTag, confirmCount, connectionPayload, connectionProblems, createPayload, draftRows,
+  cardStackTag, compDrafts, compPayload, compProblems, compReportLines, confirmCount,
+  connectionPayload, connectionProblems, createPayload, draftRows, emptyComp, emptyCompConn,
   emptyConn, formatBytes, isImported, preflightLines, sameTarget, skippedGroups, targetKey,
   validateDraft,
 } from './importForm.js'
@@ -314,5 +315,71 @@ describe('preflightLines', () => {
 
   it('没有报告时返回空数组（未预检不许渲染出一屏假绿）', () => {
     expect(preflightLines(null)).toEqual([])
+  })
+})
+
+describe('外部组件表单（票 005/006）', () => {
+  it('compDrafts 从读面恢复两侧连接，口令永远从空开始（只写不读）', () => {
+    const comps = {
+      mq: {
+        dev: { engine: 'rabbitmq', host: '10.0.0.5', port: 5672, user: 'app',
+          vhost: '/dev', container_host: 'mq-dev.internal' },
+        prod: { engine: 'rabbitmq', host: '10.0.1.5', port: 5672, user: 'app',
+          vhost: '/prod', container_host: 'mq-prod.internal' },
+      },
+    }
+    const drafts = compDrafts(comps, { mq: { dev: true, prod: false } })
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].name).toBe('mq')
+    expect(drafts[0].dev.host).toBe('10.0.0.5')
+    expect(drafts[0].dev.vhost).toBe('/dev')
+    expect(drafts[0].passwords).toEqual({ dev: '', prod: '' })
+    expect(drafts[0].hasPassword).toEqual({ dev: true, prod: false })
+  })
+
+  it('compPayload 口令不进 comps，只把非空口令放进 comp_passwords（留空=不改）', () => {
+    const d = emptyComp()
+    d.name = 'mq'
+    d.dev.host = ' 10.0.0.5 '
+    d.dev.vhost = '/dev'
+    d.prod.host = '10.0.1.5'
+    d.prod.vhost = '/prod'
+    d.passwords.dev = 'secret'
+    const { comps, comp_passwords } = compPayload([d])
+    expect(comps.mq.dev).toEqual({
+      host: '10.0.0.5', port: 5672, vhost: '/dev',
+      container_host: 'host.docker.internal', engine: 'rabbitmq',
+    })
+    expect(JSON.stringify(comps)).not.toContain('secret')
+    expect(comp_passwords).toEqual({ mq: { dev: 'secret' } })
+  })
+
+  it('compProblems 拦缺名 / 缺地址 / 端口非数字 / 重名', () => {
+    const bad = emptyComp()
+    expect(compProblems([bad])).toContain('每个外部组件都要有名字')
+    bad.name = 'mq'
+    bad.dev.host = ''
+    bad.dev.port = 'abc'
+    const ps = compProblems([bad])
+    expect(ps.some((p) => p.includes('dev 侧缺少地址'))).toBe(true)
+    expect(ps.some((p) => p.includes('端口要是数字'))).toBe(true)
+    const two = [emptyComp(), emptyComp()].map((d) => ({ ...d, name: 'dup', dev: { ...d.dev, host: '1.1.1.1' }, prod: { ...d.prod, host: '2.2.2.2' } }))
+    expect(compProblems(two).some((p) => p.includes('组件名重复'))).toBe(true)
+  })
+
+  it('隔离单位字段跟着引擎走（mongodb → database，kafka → 无）', () => {
+    expect(Object.keys(emptyCompConn('mongodb'))).toContain('database')
+    expect(Object.keys(emptyCompConn('kafka'))).not.toContain('vhost')
+    expect(Object.keys(emptyCompConn('rabbitmq'))).toContain('vhost')
+  })
+
+  it('compReportLines 把分侧预检行拼成可读文本', () => {
+    const rows = compReportLines({
+      ok: false, message: '组件 mq 的 dev 侧预检没通过', fix: '核对地址',
+      host: { dev: { ok: true, layer: 'tcp' } },
+      container: { dev: { ok: false, layer: 'tcp', reason: 'container_address', detail: 'refused' } },
+    })
+    expect(rows[0].text).toContain('mq')
+    expect(rows.some((r) => r.text.includes('dev · 应用容器'))).toBe(true)
   })
 })

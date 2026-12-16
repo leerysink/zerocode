@@ -11,7 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from app.deploy import components, externaldb, provision, scaffold, sqlrun
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
-from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2, load_manifest)   # 栈键与清单 schema 的单点定义
+from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2, load_manifest,
+                                 manifest_from_v2, validate)   # 栈键与清单 schema 的单点定义
 from app.deploy.nics import app_url
 from app.deploy.ports import allocate_pair
 from app.deploy import quota
@@ -98,6 +99,64 @@ def load_app_json(root: Path) -> dict:
         return json.loads(f.read_text(encoding="utf-8"))
     except Exception as e:
         raise DeployError(f"app.json 损坏: {e}")
+
+
+async def read_components(session_factory, app: dict, root: Path) -> dict:
+    """应用页「外部组件」区的读取面：组件描述 + 口令是否已登记（**永不回显口令**）+ 告警。"""
+    if app.get("stack") != IMPORTED_STACK:
+        return {"comps": {}, "credentials": {}, "warnings": []}
+    meta = load_app_json(root)
+    comps = meta.get("comps") if isinstance(meta.get("comps"), dict) else {}
+    registered: dict = {}
+    for name in comps:
+        registered[name] = {}
+        for env in externaldb.ENVS:
+            cred = await provision.read_cred(session_factory, app.get("slug"), env, kind=name)
+            registered[name][env] = bool(isinstance(cred, dict) and cred.get("password"))
+    return {"comps": comps, "credentials": registered,
+            "warnings": components.component_warnings(comps)}
+
+
+async def update_components(session_factory, app: dict, root: Path, comps,
+                            comp_passwords=None) -> dict:
+    """应用页写外部组件：改 `app.json` 的 `comps`，同步登记/回收组件凭据（票 005）。
+
+    判据先于副作用：原样判（口令形态键 / 隔离判据）→ 组装清单再全量 `validate` →
+    写清单 → 登记/轮换口令 → 回收被删组件。口令只写不读：缺省（None）不改既有口令。
+    `app.json` 在工作台 / AI / 文件 API 三处禁写——本函数是人改清单的正规通道。
+    """
+    if app.get("stack") != IMPORTED_STACK:
+        raise DeployError("只有导入应用可以声明外部组件", status=400)
+    comps = comps if isinstance(comps, dict) else {}
+    problems = components.component_problems(comps)
+    if problems:
+        raise DeployError("外部组件还有未解决的问题：" + "；".join(problems), status=400)
+    meta = load_app_json(root)
+    new_meta = {**meta, "comps": components.clean_comps(comps)}
+    problems = validate(manifest_from_v2(new_meta))
+    if problems:
+        raise DeployError("导入清单还有未解决的问题：" + "；".join(problems), status=400)
+    slug = app.get("slug") or ""
+    old_comps = meta.get("comps") if isinstance(meta.get("comps"), dict) else {}
+    old_names, new_names = set(old_comps), set(new_meta["comps"])
+    (root / "app.json").write_text(
+        json.dumps(new_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
+    for name in sorted(old_names - new_names):
+        for env in externaldb.ENVS:
+            await provision.forget_cred(session_factory, slug, env, kind=name)
+    provided = comp_passwords if isinstance(comp_passwords, dict) else {}
+    for name, sides in new_meta["comps"].items():
+        for env in externaldb.ENVS:
+            conn = (sides or {}).get(env) if isinstance(sides, dict) else None
+            if not isinstance(conn, dict):
+                continue
+            old_cred = await provision.read_cred(session_factory, slug, env, kind=name)
+            pw_in = (provided.get(name) or {}).get(env) if isinstance(provided.get(name), dict) \
+                else None
+            pw = str(pw_in) if pw_in is not None else str((old_cred or {}).get("password") or "")
+            await provision.register_cred(
+                session_factory, slug, env, components.cred_from_raw(conn, pw, env), kind=name)
+    return await read_components(session_factory, app, root)
 
 
 async def _insert_rows(session_factory, *, name, slug, scale, stack, root,

@@ -101,6 +101,11 @@ export const createImportedApp = (data) => http.post('/apps/import', data)
 // 外部库连通性预检（票 010-E / ADR-0084）：**宿主侧与容器侧各探一次**，返回分好类的失败原因。
 // 只读语义限于「不改应用与库的状态」——它会确保 docker 网络与探测镜像存在，故不叫 read-only。
 export const probeImportConnections = (data) => http.post('/apps/import/probe-connections', data)
+// 外部组件连通性预检（票 004）：每组件两侧各一次 TCP 级探测（一期不握手），按组件名返回报告。
+export const probeImportComponents = (data) => http.post('/apps/import/probe-components', data)
+// 应用页「外部组件」区（票 005）：读/写清单 comps；口令只写不读（响应永不回显口令）。
+export const getAppComponents = (id) => http.get(`/apps/${id}/components`)
+export const putAppComponents = (id, data) => http.put(`/apps/${id}/components`, data)
 // 侧栏分组行的两个入口：改名只动显示名（slug 是目录/库/镜像名的锚点，不可改）；
 // 删除只删平台记录，工程目录与应用数据库保留（M1 裁定），响应 kept 里带回保留位置。
 export const renameApp = (id, name) => http.patch(`/apps/${id}`, { name })

@@ -80,6 +80,10 @@ class ComponentConnectionsIn(BaseModel):
     comp_passwords: dict = {}
 
 
+class ComponentsIn(BaseModel):
+    """应用页「外部组件」区提交的载荷（口令只写不读：缺省/None = 不改，空串 = 置空）。"""
+    comps: dict = {}
+    comp_passwords: dict = {}
 
 
 class AppRenameIn(BaseModel):
@@ -424,6 +428,29 @@ async def detail(request: Request, app_id: int):
     except DeployError as e:
         raise _http(e)
 
+
+@router.get("/{app_id}/components")
+async def get_app_components(request: Request, app_id: int):
+    """应用页「外部组件」区的读取面：组件描述 + 口令是否已登记（**不回显口令**）+ 告警。"""
+    try:
+        app, _role = await _require_app(request, app_id)
+        sf = request.app.state.session_factory
+        root = await engine._app_root(sf, app)
+        return await app_service.read_components(sf, app, root)
+    except DeployError as e:
+        raise _http(e)
+
+
+@router.put("/{app_id}/components")
+async def put_app_components(request: Request, app_id: int, body: ComponentsIn):
+    """改写外部组件：人改清单的正规通道（工作台 / AI / 文件 API 三处都禁写 app.json）。"""
+    try:
+        app = await _require_app_owner(request, app_id)
+        sf = request.app.state.session_factory
+        root = await engine._app_root(sf, app)
+        return await app_service.update_components(sf, app, root, body.comps, body.comp_passwords)
+    except DeployError as e:
+        raise _http(e)
 
 
 @router.patch("/{app_id}")

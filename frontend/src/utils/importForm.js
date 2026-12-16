@@ -241,3 +241,125 @@ export function formatBytes(n) {
   // 整数量不带小数（"5 MB" 比 "5.0 MB" 好读），只有非整才保留一位
   return `${Number.isInteger(v) ? v : v.toFixed(1)} ${units[i]}`
 }
+
+// ==================== 外部组件（票 005 / 006）：连接草稿、载荷与校验 ====================
+// 与后端 app/deploy/components.py 同口径：四种引擎、各自的隔离单位字段。
+// 口令只写不读——读面只给「已登记 / 未登记」，保存时留空 = 不改既有口令。
+
+export const COMP_ENGINES = [
+  { value: 'rabbitmq', label: 'RabbitMQ', port: 5672, isoKey: 'vhost', isoLabel: 'vhost' },
+  { value: 'kafka', label: 'Kafka', port: 9092, isoKey: '', isoLabel: '' },
+  { value: 'elasticsearch', label: 'Elasticsearch', port: 9200, isoKey: 'index_prefix',
+    isoLabel: '索引前缀（仅告警）' },
+  { value: 'mongodb', label: 'MongoDB', port: 27017, isoKey: 'database', isoLabel: '数据库名' },
+]
+
+export function engineOf(value) {
+  return COMP_ENGINES.find((e) => e.value === value) || COMP_ENGINES[0]
+}
+
+export function emptyCompConn(engine) {
+  const e = engineOf(engine)
+  const c = {
+    host: '', port: String(e.port), user: '',
+    container_host: DEFAULT_CONTAINER_HOST, container_port: '',
+  }
+  if (e.isoKey) c[e.isoKey] = ''
+  return c
+}
+
+/** 一张空组件草稿：两侧连接各自一份 + 口令（只写不读）。 */
+export function emptyComp() {
+  return {
+    name: '', engine: 'rabbitmq',
+    dev: emptyCompConn('rabbitmq'), prod: emptyCompConn('rabbitmq'),
+    passwords: { dev: '', prod: '' },
+    hasPassword: { dev: false, prod: false },
+  }
+}
+
+/** 后端读面（GET /apps/{id}/components）→ 表单草稿。口令字段永远从空开始（只写不读）。 */
+export function compDrafts(comps = {}, credentials = {}) {
+  return Object.entries(comps || {}).map(([name, sides]) => {
+    const engine = sides?.dev?.engine || sides?.prod?.engine || 'rabbitmq'
+    const e = engineOf(engine)
+    const side = (src) => {
+      const c = {
+        host: src?.host || '',
+        port: src?.port != null ? String(src.port) : String(e.port),
+        user: src?.user || '',
+        container_host: src?.container_host || DEFAULT_CONTAINER_HOST,
+        container_port: src?.container_port != null ? String(src.container_port) : '',
+      }
+      if (e.isoKey) c[e.isoKey] = src?.[e.isoKey] || ''
+      return c
+    }
+    return {
+      name, engine,
+      dev: side(sides?.dev), prod: side(sides?.prod),
+      passwords: { dev: '', prod: '' },
+      hasPassword: { dev: !!credentials?.[name]?.dev, prod: !!credentials?.[name]?.prod },
+    }
+  })
+}
+
+/** 前端即时校验（空数组 = 可以提交）。深度判据（同实例同隔离单位、口令形态键）在后端。 */
+export function compProblems(drafts = []) {
+  const out = []
+  const seen = new Set()
+  for (const d of drafts) {
+    const name = String(d.name || '').trim()
+    if (!name) { out.push('每个外部组件都要有名字'); continue }
+    if (seen.has(name)) out.push(`组件名重复：${name}`)
+    seen.add(name)
+    for (const env of ['dev', 'prod']) {
+      const c = d[env] || {}
+      if (!String(c.host || '').trim()) out.push(`组件 ${name} 的 ${env} 侧缺少地址`)
+      if (String(c.port ?? '').trim() !== '' && !Number.isInteger(Number(c.port))) {
+        out.push(`组件 ${name} 的 ${env} 侧端口要是数字`)
+      }
+    }
+  }
+  return out
+}
+
+/** 组件草稿 → 后端载荷：comps 不含口令；口令只带非空项（缺省 = 后端不改既有口令）。 */
+export function compPayload(drafts = []) {
+  const comps = {}
+  const comp_passwords = {}
+  for (const d of drafts) {
+    const name = String(d.name || '').trim()
+    if (!name) continue
+    const per = {}
+    for (const env of ['dev', 'prod']) {
+      const src = d[env] || {}
+      const out = {}
+      for (const [k, v] of Object.entries(src)) {
+        if (k === 'engine') continue
+        if (v === undefined || v === null || String(v).trim() === '') continue
+        out[k] = (k === 'port' || k === 'container_port') ? Number(v) : String(v).trim()
+      }
+      out.engine = d.engine
+      per[env] = out
+    }
+    comps[name] = per
+    const pw = {}
+    for (const env of ['dev', 'prod']) {
+      const v = d.passwords?.[env]
+      if (v !== undefined && v !== null && String(v) !== '') pw[env] = String(v)
+    }
+    if (Object.keys(pw).length) comp_passwords[name] = pw
+  }
+  return { comps, comp_passwords }
+}
+
+/** 组件预检报告 → 可渲染的行（复用 preflightLines；按组件名取那一条）。 */
+export function compReportLines(report) {
+  if (!report) return []
+  return preflightLines(report).map((r) => ({
+    ok: !!r.ok,
+    text: r.kind === 'probe'
+      ? `${r.env} · ${r.label}：${r.text}`
+      : r.text,
+  }))
+}
