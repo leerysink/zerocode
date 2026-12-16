@@ -344,7 +344,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
         # 外部组件凭据登记（票 002）：与库同一条凭据库，kind = 组件名（ADR-0090）。
         # `comp_passwords` 形如 `{组件名: {dev: 口令, prod: 口令}}`；口令只进凭据库。
         comps_creds: dict = {}
-        for comp_name, sides in (manifest.get("comps") or {}).items():
+        # v1（非导入）创建没有 manifest 载荷：只有导入应用才有 comps。
+        for comp_name, sides in ((manifest or {}).get("comps") or {}).items():
             if not isinstance(sides, dict):
                 continue
             for env in externaldb.ENVS:
