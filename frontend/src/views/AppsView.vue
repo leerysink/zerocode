@@ -9,7 +9,7 @@ import {
   DatabaseOutlined, DeleteOutlined, DisconnectOutlined, EditOutlined,
   EyeOutlined, FolderOpenOutlined, HistoryOutlined, LogoutOutlined, MenuOutlined, MobileOutlined,
   PlayCircleOutlined, PoweroffOutlined, ProfileOutlined, RedoOutlined, ReloadOutlined,
-  RocketOutlined, ShareAltOutlined, ShopOutlined,
+  MessageOutlined, RocketOutlined, ShareAltOutlined, ShopOutlined,
 } from '@ant-design/icons-vue'
 import {
   addAppShare, appUrls, appMetricsSummary, approvePublishRequest, authMe, createApp,
@@ -24,6 +24,7 @@ import PublishHistory from '../components/PublishHistory.vue'
 import ImportWizard from '../components/ImportWizard.vue'
 import MetricsModal from '../components/MetricsModal.vue'
 import ExternalComponentsModal from '../components/ExternalComponentsModal.vue'
+import ImGroupsModal from '../components/ImGroupsModal.vue'
 import MobileModal from '../components/MobileModal.vue'
 import PublishModal from '../components/PublishModal.vue'
 import { LARGE_STACKS, SMALL_STACKS, slugFromName, validateForm } from '../utils/appForm'
@@ -57,6 +58,7 @@ const pub = reactive({ open: false, app: null, mode: 'publish', version: null, a
 const hist = reactive({ open: false, app: null })
 const mon = reactive({ open: false, app: null })
 const comps = reactive({ open: false, app: null })
+const imGroups = reactive({ open: false, app: null })
 const mob = reactive({ open: false, app: null })
 const rel = reactive({ open: false, app: null, title: '', summary: '', category: DEFAULT_STORE_CATEGORY, shots: [] })
 const urlsCache = reactive({})
@@ -569,6 +571,11 @@ function openComponents(a) {
   comps.app = a
   comps.open = true
 }
+// IM 群绑定弹框（规格 2026-12-16）：一个群绑一个应用；owner 才可改。
+function openImGroups(a) {
+  imGroups.app = a
+  imGroups.open = true
+}
 // 移动端弹框：卡面 ☰ 与聊天页「更多」共用 MobileModal（自持 a-modal），这里只传 app。
 function openMobile(a) {
   mob.app = a
@@ -778,6 +785,9 @@ function openUninstall(a) {
                   <div v-if="isImported(a)" class="zc-app-menu-item zc-menu-components"
                        @click.stop="openComponents(a)">
                     <api-outlined /> 外部组件
+                  </div>
+                  <div class="zc-app-menu-item zc-menu-im-groups" @click.stop="openImGroups(a)">
+                    <message-outlined /> IM 群绑定
                   </div>
                   <div v-if="a.store" class="zc-app-menu-item zc-menu-unlink" @click.stop="openUnlink(a)">
                     <disconnect-outlined /> 解绑商店
@@ -1148,6 +1158,8 @@ function openUninstall(a) {
 
     <ExternalComponentsModal v-if="comps.open && comps.app" :key="comps.app.id"
                              v-model:open="comps.open" :app="comps.app" />
+    <ImGroupsModal v-if="imGroups.open && imGroups.app" :key="imGroups.app.id"
+                   v-model:open="imGroups.open" :app="imGroups.app" />
 
     <MobileModal v-if="mob.open && mob.app" :key="mob.app.id" v-model:open="mob.open" :app="mob.app" />
 

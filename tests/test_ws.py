@@ -659,15 +659,15 @@ def test_ws_reconnect_replays_pending_ask(client):
 def test_ws_reconnect_replays_pending_confirm(client, monkeypatch):
     """写入确认卡同一类卡死：重连时补发，confirm future 才能被兑现。"""
     import time
-    import app.api.ws as ws_module
-    real_get_all = ws_module.config_service.get_all
+    import app.agent.session_run as session_run
+    real_get_all = session_run.config_service.get_all
 
     async def with_write_confirm(session, owner_user_id=None):
         cfg = await real_get_all(session, owner_user_id=owner_user_id)
         cfg["agent.write_confirm"] = True
         return cfg
 
-    monkeypatch.setattr(ws_module.config_service, "get_all", with_write_confirm)
+    monkeypatch.setattr(session_run.config_service, "get_all", with_write_confirm)
     client.app.state.llm_factory = lambda cfg: ScriptedLLM([
         done(None, [{"id": "c1", "function": {
             "name": "write_file",
@@ -1088,15 +1088,15 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
     「同一应用至多一个部署任务」的守卫看不见 REST 起的任务，双栈保护形同虚设，且无用例会红。
     所以这里钉的是身份（is），不是「非 None」。
     """
-    import app.api.ws as ws_module
+    import app.agent.session_run as session_run
     import app.agent.preview_tools as pt
     captured = {}
 
-    # 四个预览默认值必须由 ws.py 的 setdefault 补出来，不能让共享开发库 zerocode 里
+    # 四个预览默认值必须由 session_run 的 setdefault 补出来，不能让共享开发库 zerocode 里
     # 管理员在设置页写过的值替它们说话（`app_config` 不在 conftest 的 TRUNCATE 名单里，
     # 读库的断言会因环境而红）。桩包一层真实现、再 pop 掉这四个键：断言打的正是
     # 「库里没存这个键时 setdefault 补了什么」这条路径本身。
-    real_get_all = ws_module.config_service.get_all
+    real_get_all = session_run.config_service.get_all
 
     async def defaults_stripped(session, owner_user_id=None):
         cfg = await real_get_all(session, owner_user_id=owner_user_id)
@@ -1104,7 +1104,7 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
             cfg.pop(key, None)
         return cfg
 
-    monkeypatch.setattr(ws_module.config_service, "get_all", defaults_stripped)
+    monkeypatch.setattr(session_run.config_service, "get_all", defaults_stripped)
 
     # 模型能力位也必须按身份钉住：runner 里的 preview_page 看图诊断靠 ctx.model_cfg，
     # 漏接线时工具会静默降级成「没有视觉能力」，全绿但功能不存在。
@@ -1113,7 +1113,7 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
     async def fake_resolve_model(sf, session_id, cfg):
         return sentinel_model_cfg
 
-    monkeypatch.setattr(ws_module, "resolve_model", fake_resolve_model)
+    monkeypatch.setattr(session_run, "resolve_model", fake_resolve_model)
 
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
@@ -1129,7 +1129,7 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
             await self.send({"type": "status", "status": "idle"})   # 给本用例一个可读到的收尾帧
             return "idle"
 
-    monkeypatch.setattr(ws_module, "AgentRunner", Spy)
+    monkeypatch.setattr(session_run, "AgentRunner", Spy)
     client.app.state.llm_factory = lambda cfg: ScriptedLLM([])
     with client.websocket_connect(f"/ws/chat/{client.zc_sid}") as ws:
         ws.send_json({"type": "user_message", "content": "接线检查"})
@@ -1157,24 +1157,24 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
 def test_ws_confirm_switch_can_be_turned_off_from_config(client, monkeypatch):
     """库里的 false 必须能关掉重启确认：`is True` 的默认值断言抓不住 `cfg.get(key) or True`。
 
-    刻意不往共享开发库写平台级 agent.* 行（会漏给别的会话）——config_service 是 ws.py 的
+    刻意不往共享开发库写平台级 agent.* 行（会漏给别的会话）——config_service 是 session_run 的
     模块属性，打桩它的 get_all 就够了；包一层真实现，免得 llm.* 缺失让 resolve_model 先炸。
     """
-    import app.api.ws as ws_module
+    import app.agent.session_run as session_run
     import app.agent.preview_tools as pt
-    real_get_all = ws_module.config_service.get_all
+    real_get_all = session_run.config_service.get_all
     captured = {}
 
     async def fake_get_all(session, owner_user_id=None):
         cfg = await real_get_all(session, owner_user_id=owner_user_id)
         # 先把四个键从库里抹掉：这条用例要证的是「库里存 false → 以库为准」，
-        # 而其余三个默认值必须来自 ws.py 的 setdefault，不能来自共享开发库里管理员写过的值
+        # 而其余三个默认值必须来自 session_run 的 setdefault，不能来自共享开发库里管理员写过的值
         for key in _PREVIEW_CONFIG_KEYS:
             cfg.pop(key, None)
         cfg["agent.preview_confirm_running"] = False      # 等价于管理员在库里把开关拧到 off
         return cfg
 
-    monkeypatch.setattr(ws_module.config_service, "get_all", fake_get_all)
+    monkeypatch.setattr(session_run.config_service, "get_all", fake_get_all)
 
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
@@ -1189,7 +1189,7 @@ def test_ws_confirm_switch_can_be_turned_off_from_config(client, monkeypatch):
             await self.send({"type": "status", "status": "idle"})
             return "idle"
 
-    monkeypatch.setattr(ws_module, "AgentRunner", Spy)
+    monkeypatch.setattr(session_run, "AgentRunner", Spy)
     client.app.state.llm_factory = lambda cfg: ScriptedLLM([])
     with client.websocket_connect(f"/ws/chat/{client.zc_sid}") as ws:
         ws.send_json({"type": "user_message", "content": "关掉重启确认"})

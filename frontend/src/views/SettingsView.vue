@@ -15,6 +15,7 @@ import {
   DeleteOutlined, ExclamationCircleOutlined, MenuOutlined,
 } from '@ant-design/icons-vue'
 import { authLogout, deleteModel, createModel, listModels, pgStatus, testLLM, updateModel } from '../api'
+import { imBindings as imBindingsApi, imGenerateBindCode as imGenerateBindCodeApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useConfigStore } from '../stores/config'
 import { useThemeStore } from '../stores/theme'
@@ -32,6 +33,31 @@ const active = ref('models')
 const current = computed(() => SECTIONS.find((s) => s.key === active.value) || SECTIONS[0])
 // 只有吃 config store 的分区才需要保存条
 const hasForm = computed(() => !!current.value.groups?.length)
+
+// ---- IM 绑定（规格 2026-12-16）：绑定状态 + 一次性绑定码 ----
+const imBindings = ref([])
+const bindCode = ref('')
+const bindCodeLoading = ref(false)
+
+async function loadImBindings() {
+  try {
+    imBindings.value = (await imBindingsApi()).data.channels || []
+  } catch (e) {
+    imBindings.value = []
+  }
+}
+
+async function genBindCode() {
+  bindCodeLoading.value = true
+  try {
+    const data = (await imGenerateBindCodeApi()).data
+    bindCode.value = data.code || ''
+  } catch (e) {
+    message.error(e.response?.data?.detail || '生成绑定码失败')
+  } finally {
+    bindCodeLoading.value = false
+  }
+}
 
 // ---- 模型库管理 ----
 const models = ref([])
@@ -149,6 +175,7 @@ onMounted(async () => {
     pg.value = { ok: false, error: '无法获取状态' }
   }
   await loadModels()
+  await loadImBindings()
 })
 
 // 测试连接：用表单当前值发一条最小消息（后端构造 OpenAICompatLLM，10s 超时收集流式回复）
@@ -248,6 +275,29 @@ async function save() {
               </template>
             </template>
           </a-table>
+        </template>
+
+        <template v-else-if="active === 'im'">
+          <div data-test="im-bind-panel">
+            <p class="zc-set-note">
+              在平台生成一次性绑定码（10 分钟内有效），然后在 IM 里<b>私聊机器人</b>发送「绑定 &lt;码&gt;」。
+              只有绑定后的账号在已绑定群里的 @ 才会触发 Agent。
+            </p>
+            <div class="zc-im-binds">
+              <div v-for="b in imBindings" :key="b.channel" class="zc-im-bind-row"
+                   :data-test="`im-bind-${b.channel}`">
+                <span>{{ b.label }}</span>
+                <a-tag :color="b.bound ? 'blue' : 'default'" :data-test="`im-bind-state-${b.channel}`">
+                  {{ b.bound ? '已绑定' : '未绑定' }}
+                </a-tag>
+              </div>
+            </div>
+            <a-button type="primary" :loading="bindCodeLoading" data-test="im-bind-code-btn"
+                      @click="genBindCode">生成绑定码</a-button>
+            <p v-if="bindCode" class="zc-set-note" data-test="im-bind-code">
+              绑定码：<b>{{ bindCode }}</b>（10 分钟内有效，过期请重新生成）
+            </p>
+          </div>
         </template>
 
         <template v-else-if="active === 'appearance'">

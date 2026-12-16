@@ -238,7 +238,36 @@ async function saveDefaults () {
   }
 }
 
-onMounted(() => { load(); loadDefaults(); loadInvites() })
+onMounted(() => { load(); loadDefaults(); loadInvites(); loadImChannels() })
+
+// ---- IM 渠道（规格 2026-12-16）：渠道开关 + client_id + secret（只写不读）----
+const imChannels = ref([])
+const imSaving = ref({})
+
+async function loadImChannels () {
+  if (!isFounder.value) return
+  try {
+    const data = (await api.adminImChannels()).data
+    imChannels.value = (data.channels || []).map((c) => ({ ...c, secret: '' }))
+  } catch (e) {
+    message.error(e.response?.data?.detail || 'IM 渠道加载失败')
+  }
+}
+
+async function saveImChannel (ch) {
+  imSaving.value = { ...imSaving.value, [ch.channel]: true }
+  try {
+    const body = { enabled: !!ch.enabled, client_id: ch.client_id || '' }
+    if (ch.secret) body.secret = ch.secret
+    const data = (await api.adminPutImChannel(ch.channel, body)).data
+    Object.assign(ch, data, { secret: '' })
+    message.success(`${ch.label}渠道已保存`)
+  } catch (e) {
+    message.error(e.response?.data?.detail || 'IM 渠道保存失败')
+  } finally {
+    imSaving.value = { ...imSaving.value, [ch.channel]: false }
+  }
+}
 </script>
 
 <template>
@@ -295,6 +324,28 @@ onMounted(() => { load(); loadDefaults(); loadInvites() })
           <a-button type="primary" data-test="invite-copy" @click="copyInvite">复制</a-button>
         </a-input-group>
       </a-modal>
+
+      <div class="zc-panel" data-test="admin-im-channels">
+        <h3 class="zc-group-title">IM 渠道</h3>
+        <p class="zc-quota-note">
+          群内 @ 机器人指派问题 → ZeroCode Agent 在应用的专用会话里实现 → 只私聊指派人汇报。
+          渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
+        </p>
+        <div v-for="ch in imChannels" :key="ch.channel" class="zc-im-row" :data-test="`im-row-${ch.channel}`">
+          <a-switch v-model:checked="ch.enabled" :data-test="`im-enabled-${ch.channel}`" />
+          <span class="zc-im-label">{{ ch.label }}</span>
+          <a-input v-model:value="ch.client_id" placeholder="AppID / Client ID / BotID"
+                   :data-test="`im-client-${ch.channel}`" />
+          <a-input-password v-model:value="ch.secret"
+                            :placeholder="ch.secret_set ? '已设置，留空不改' : 'Secret（只写不读）'"
+                            :data-test="`im-secret-${ch.channel}`" />
+          <span class="zc-im-state" :data-test="`im-secret-state-${ch.channel}`">
+            {{ ch.secret_set ? '凭据已设置' : '凭据未设置' }}
+          </span>
+          <a-button type="primary" :loading="!!imSaving[ch.channel]"
+                    :data-test="`im-save-${ch.channel}`" @click="saveImChannel(ch)">保存</a-button>
+        </div>
+      </div>
 
       <div class="zc-panel" data-test="admin-defaults">
         <h3 class="zc-group-title">平台默认</h3>
@@ -444,4 +495,7 @@ onMounted(() => { load(); loadDefaults(); loadInvites() })
 }
 .zc-defaults-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .zc-defaults-grid .ant-input-number { width: 100%; }
+.zc-im-row { display: grid; grid-template-columns: 44px 72px 1fr 1fr 96px 72px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.zc-im-label { font-size: 13px; }
+.zc-im-state { font-size: 12px; color: var(--zc-text-sub); }
 </style>

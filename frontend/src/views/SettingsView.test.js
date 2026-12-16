@@ -41,6 +41,12 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   document.body.innerHTML = ''
+  api.imBindings.mockResolvedValue({ data: { channels: [
+    { channel: 'feishu', label: '飞书', bound: false },
+    { channel: 'dingtalk', label: '钉钉', bound: false },
+    { channel: 'wecom', label: '企业微信', bound: false },
+  ] } })
+  api.imGenerateBindCode.mockResolvedValue({ data: { code: 'ABCD1234', expires_in_seconds: 600 } })
 })
 
 describe('分区表与 config store 的一致性', () => {
@@ -114,7 +120,7 @@ describe('设置中心形态', () => {
   it('八个分区都在左侧导航里，且切换不碰路由', async () => {
     const w = mountView()
     await flushPromises()
-    expect(SETTINGS_SECTIONS).toHaveLength(8)
+    expect(SETTINGS_SECTIONS).toHaveLength(9)
     for (const s of SETTINGS_SECTIONS) {
       expect(w.find(`[data-test="set-nav-${s.key}"]`).text()).toBe(s.label)
     }
@@ -249,5 +255,23 @@ describe('设置页正文面卡（整页层级统一）', () => {
     expect(rule).not.toMatch(/background/)
     expect(rule).not.toMatch(/(^|[^-])border(-radius)?:/)
     expect(rule).not.toMatch(/box-shadow/)
+  })
+})
+
+describe('IM 绑定（规格 2026-12-16）', () => {
+  it('显示各渠道绑定状态；点生成绑定码出码并展示有效期说明', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.find('[data-test="set-nav-im"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="im-bind-panel"]').exists()).toBe(true)
+    for (const ch of ['feishu', 'dingtalk', 'wecom']) {
+      expect(w.find(`[data-test="im-bind-${ch}"]`).text()).toContain('未绑定')
+    }
+    await w.find('[data-test="im-bind-code-btn"]').trigger('click')
+    await flushPromises()
+    expect(api.imGenerateBindCode).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-test="im-bind-code"]').text()).toContain('ABCD1234')
+    expect(w.find('[data-test="im-bind-code"]').text()).toContain('10 分钟')
   })
 })

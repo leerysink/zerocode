@@ -24,17 +24,13 @@ runner 的 send 为单参签名，这里经 hub 会话槽晚绑定转发；LLM �
 模型来源按会话逐级回退：会话绑定 model_config → 默认模型 → 全局 llm.*
 （resolve_model，spec §4.4）。
 """
-import asyncio, json, time
+import asyncio, json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import text as _sql
-from app.agent.llm import OpenAICompatLLM
-from app.agent.loop import AgentRunner
-from app.agent.model_resolver import resolve_model
-from app.agent.preview_tools import (DEFAULT_CONFIRM_RUNNING, DEFAULT_LOG_LINES,
-                                     DEFAULT_MAX_RESTARTS, DEFAULT_WAIT_SECONDS)
+from app.agent.session_run import (config_getter_for, deliver_user_message,
+                                   llm_factory_for)
 from app.services import attachment_service
 from app.services import compaction_service
-from app.services import config_service
 
 router = APIRouter()
 
@@ -178,36 +174,6 @@ async def ws_chat(ws: WebSocket, session_id: int):
     # ask/confirm future 不会永久挂起（否则会话卡死，用户既答不了也停不掉）。
     await hub.replay_pending(session_id)
 
-    async def config_getter():
-        # 用户视图（Ticket 007）：会话经 workspace 取 owner，llm.* 读自己的/回落全局；
-        # agent.* 等平台级键所有人共享，owner 为 NULL 时等价纯全局视图
-        async with app.state.session_factory() as s:
-            uid = (await s.execute(_sql(
-                "SELECT w.owner_user_id FROM chat_session cs "
-                "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id=:i"),
-                {"i": session_id})).scalar()
-            cfg = await config_service.get_all(s, owner_user_id=uid)
-        # 预览工具的平台级默认值（规格 2026-10-29 §5.9）：与 agent.max_tool_rounds 同一读法——
-        # 库里存了就以库为准，没存才补代码默认值。默认值只有 `preview_tools` 的 DEFAULT_* 一份字面量：
-        # `build_preview_prompt` 会把 DEFAULT_WAIT_SECONDS 写进 system 文案，这里再抄一遍数字的话，
-        # 改常量时真正生效的仍是 ws 这份 setdefault，而模型读到的是旧数字（先被骗的是模型）
-        cfg.setdefault("agent.preview_wait_seconds", DEFAULT_WAIT_SECONDS)
-        cfg.setdefault("agent.preview_log_lines", DEFAULT_LOG_LINES)
-        cfg.setdefault("agent.preview_max_restarts", DEFAULT_MAX_RESTARTS)
-        # 用 setdefault 而不是 `cfg.get(key) or DEFAULT_CONFIRM_RUNNING`：后者会把库里 JSON 的
-        # false 当成「没有值」吃掉，等于这个「中断运行中的预览要先确认」的开关永远关不掉
-        cfg.setdefault("agent.preview_confirm_running", DEFAULT_CONFIRM_RUNNING)
-        return cfg
-
-    def llm_factory(cfg, model_cfg=None):
-        if hasattr(app.state, "llm_factory"):
-            return app.state.llm_factory(cfg)
-        mc = model_cfg or {}
-        return OpenAICompatLLM(
-            mc.get("base_url") or cfg.get("llm.base_url"),
-            mc.get("api_key") if mc.get("api_key") is not None else cfg.get("llm.api_key"),
-            mc.get("model") or cfg.get("llm.model"))
-
     try:
         while True:
             msg = json.loads(await ws.receive_text())
@@ -232,145 +198,13 @@ async def ws_chat(ws: WebSocket, session_id: int):
                                  f"和 {attachment_service.MAX_FILES_PER_MESSAGE} 个文件",
                                  cid, running=session_id in hub.running)
                     continue
-
-                if session_id in hub.running:
-                    if hub.is_cancelling(session_id):
-                        # 停止已请求、run 正在收口：插话会进一个不会再读队列的 run，
-                        # 留在 hub.pending 里被下一轮误当成新插话注入。等收口完成再发。
-                        await reject("正在停止上一轮，请稍候再发", cid, running=False)
-                        continue
-                    # 执行中再发一句 = **插话（steering）**：入队等下一个工具边界注入，
-                    # 不另起一轮 run、也不再当错误拒收（历史上回 error 造成过
-                    # 「发不出也停不掉」的死循环，见 a0cecb1）。
-                    if session_id in hub.compacting:
-                        # 压缩没有工具边界可注入，也没有模型会读它 —— 仍然拒收（非终态）
-                        await reject("上下文压缩中，请稍候", cid, running=True)
-                        continue
-                    if attachment_ids:
-                        # 先解析绑定资格（顺带拿到分档），再判视觉能力：文件附件不进
-                        # 多模态 part，非视觉模型也照样该收（ADR-0076 决策 6）
-                        try:
-                            bound = await attachment_service.load_bindable(
-                                app.state.session_factory, session_id, attachment_ids)
-                        except attachment_service.AttachmentError as e:
-                            await reject(str(e), cid, running=True)
-                            continue
-                        # 能力门按**本 run 实际模型**判定（不是当前默认模型）：
-                        # run 跑的是启动时解析的那个模型，中途换默认不该让插话混进读不懂图的上下文
-                        has_image = any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
-                        if has_image and hub.run_vision.get(session_id) is not True:
-                            await reject("当前模型不支持图片输入，请切换支持视觉的模型",
-                                         cid, running=True)
-                            continue
-                    cfg_now = await config_getter()
-                    cap = int(cfg_now.get("agent.steering_queue_max", 20) or 20)
-                    item = {"content": text_, "attachment_ids": attachment_ids,
-                            "client_msg_id": cid}
-                    if not hub.queue(session_id, item, cap):
-                        await reject(f"插话已排满（上限 {cap} 条），请等本轮跑完或点「停止」",
-                                     cid, running=True)
-                    continue
-
-                # 新起一轮：图片消息在**建任务前**完成预校验（绑定资格 + 视觉能力），
-                # 校验失败直接拒、不落库不置 running；解析结果顺带传给任务复用，避免重复查库
-                cfg_now = None
-                model_cfg = None
-                if attachment_ids:
-                    # 预校验含多个 await（load_bindable/config/resolve_model），期间若还不占
-                    # 运行位，第二条 user_message（另一连接）会看到「未在跑」再开一个 run
-                    # （双跑竞态）。故先预留运行位：任何拒绝/异常路径都要摘掉，成功路径不摘，
-                    # 由 run_task 首行（幂等 add）接管。
-                    hub.running.add(session_id)
-                    try:
-                        try:
-                            bound = await attachment_service.load_bindable(
-                                app.state.session_factory, session_id, attachment_ids)
-                        except attachment_service.AttachmentError as e:
-                            hub.running.discard(session_id)
-                            await reject(str(e), cid, running=False)
-                            continue
-                        cfg_now = await config_getter()
-                        model_cfg = await resolve_model(
-                            app.state.session_factory, session_id, cfg_now)
-                        # 视觉门只管图片附件：文件附件走数据引用，非视觉模型也该收
-                        if (any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
-                                and not model_cfg.get("supports_vision")):
-                            hub.running.discard(session_id)
-                            await reject("当前模型不支持图片输入，请切换支持视觉的模型",
-                                         cid, running=False)
-                            continue
-                    except Exception:
-                        # 意外异常（含上面 reject 自身失败）：摘掉预留位再抛，不留幽灵 running
-                        hub.running.discard(session_id)
-                        raise
-
-                async def send(event: dict):
-                    # AgentRunner.send 是单参签名；经 hub 会话槽晚绑定转发，
-                    # 同会话后连覆盖槽后事件自动切到新连接（见 busy 测试语义）
-                    await hub.emit_event(session_id, event)
-
-                async def run_task(user_text_: str, attachment_ids_: list[int],
-                                   cfg_now_, model_cfg_):
-                    # 裁定 R3：hub.running 必须在任何 await 之前置位。若等 cfg/模型解析
-                    # 完再加，解析期间到达的第二条 user_message 会看到「未在跑」而再开一个
-                    # run（双跑竞态）。status 落库仍紧随其后，保持 watchdog 语义。
-                    hub.running.add(session_id)
-                    # 新一轮开始即清掉上一条绿/红：旧结果不再代表现状，留着会让角标在
-                    # 新一轮运行结束后短暂显示过期结论（running 虽优先，但清理更直白）。
-                    hub.last_outcome.pop(session_id, None)
-                    if model_cfg_ is not None:  # 图片消息已预解析：先亮能力位再等首个 await
-                        hub.run_vision[session_id] = bool(model_cfg_.get("supports_vision"))
-                    cancel = asyncio.Event()
-                    hub.cancel_events[session_id] = cancel
-                    runner = None
-                    try:
-                        # 落库 'running' 激活 watchdog（spec §7 崩溃恢复）：此前全仓无代码写
-                        # 'running'（schema 默认 idle，runner 终态只写 idle/error），watchdog 的
-                        # WHERE 永远空匹配；若本任务后续步骤（config/llm 解析等）即崩溃，残留的
-                        # 'running' 会在 10 分钟后被 watchdog 回收为 error
-                        async with app.state.session_factory() as s:
-                            await s.execute(_sql(
-                                "UPDATE chat_session SET status='running', updated_at=now() WHERE id=:i"),
-                                {"i": session_id})
-                            await s.commit()
-                        if cfg_now_ is None:
-                            cfg_now_ = await config_getter()
-                        if model_cfg_ is None:
-                            model_cfg_ = await resolve_model(
-                                app.state.session_factory, session_id, cfg_now_)
-                        # 本 run 实际模型的能力位：执行中的图片插话按这个放行/拒绝，
-                        # 结束时清掉（下次 run 重新解析）
-                        hub.run_vision[session_id] = bool(model_cfg_.get("supports_vision"))
-                        # LLM 按 run 解析一次：runner 对 callable 每轮重建实例，
-                        # 而测试注入工厂每次返回新 ScriptedLLM（turns 从头重放）；
-                        # 生产路径 cfg 每 run 只取一次，重建 OpenAICompatLLM 语义等价
-                        llm = llm_factory(cfg_now_, model_cfg_)
-                        runner = AgentRunner(app.state.session_factory, llm,
-                                             config_getter, send, hub.ask, hub.confirm,
-                                             hub.pop_pending,
-                                             deploy_hub=app.state.deploy_hub,
-                                             dev_tasks=app.state.dev_tasks,
-                                             model_cfg=model_cfg_,
-                                             clarify_waived=hub.clarify_waived)
-                        await runner.run(session_id, user_text_, cancel,
-                                         attachment_ids=attachment_ids_)
-                    finally:
-                        # 最近结果只活在进程内存：DB status 完成/取消都落 idle，角标分不出绿红。
-                        # 收口放 finally：runner 正常收工、取消、报错三条出口都要留下结论；
-                        # runner 已建但 last_outcome 为空只可能是收口途中异常，按 error 记，
-                        # 宁可红也不留一个永远静止的转圈。runner 未建（解析/落库即失败）时
-                        # 这次 run 从未启动，不制造结果。
-                        if runner is not None:
-                            hub.last_outcome[session_id] = {
-                                "outcome": runner.last_outcome or "error",
-                                "finished_at": time.time(),
-                            }
-                        hub.run_vision.pop(session_id, None)
-                        hub.clear_subruns(session_id)  # 委派快照随 run 收口消失（Ticket 004）
-                        hub.running.discard(session_id)
-                        hub.cancel_events.pop(session_id, None)
-
-                asyncio.create_task(run_task(text_, attachment_ids, cfg_now, model_cfg))
+                # 投递 / 起 run / steering 的共享接缝（规格 2026-12-16 票 001）：WS 只把
+                # rejected 映射回自己的 busy 帧，文案原样带回
+                outcome = await deliver_user_message(
+                    app.state, hub, session_id, text_,
+                    attachment_ids=attachment_ids, client_msg_id=cid)
+                if outcome["status"] == "rejected":
+                    await reject(outcome["message"], cid, running=outcome["running"])
             elif t == "ask_submit":
                 # declined 是「不再提问，自行决定」的机器标记（ADR-0032）：门禁据此解除本会话的
                 # 强制澄清。旧客户端不带该字段，按 False 处理，提问链路本身不受影响。
@@ -403,8 +237,8 @@ async def ws_chat(ws: WebSocket, session_id: int):
                     try:
                         # compacting 起始帧由 compaction_service.compact 单点下发（skip 分支不发）：
                         # 这里再发一次，聊天流就会叠两条「压缩中」，而自动压缩路径本来没有这帧，两处发帧迟早对不上
-                        cfg = await config_getter()
-                        llm = llm_factory(cfg)
+                        cfg = await config_getter_for(app.state, session_id)
+                        llm = llm_factory_for(app.state, cfg)
                         keep = int(cfg.get("agent.compact_keep_recent", 8))
                         await compaction_service.compact(
                             app.state.session_factory, llm, session_id, send_local, keep)

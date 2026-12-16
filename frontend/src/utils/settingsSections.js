@@ -154,6 +154,7 @@ export const SETTINGS_SECTIONS = [
       },
     ],
   },
+  { key: 'im', label: 'IM 绑定', desc: '把 IM 账号绑定到当前平台账号：生成一次性绑定码，私聊机器人发送「绑定 <码>」。' },
   { key: 'appearance', label: '外观', desc: '控制台深浅色是全局偏好，与右上角账户栏的快捷开关同源。' },
   { key: 'account', label: '账号', desc: '当前登录身份。应用与配置的所有权都挂在这个账号上。' },
 ]

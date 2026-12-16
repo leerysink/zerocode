@@ -910,8 +910,10 @@ describe('AppsView 仪表卡', () => {
     expect(items.length).toBeGreaterThanOrEqual(8)
     for (const it of items) expect(it.find('[role="img"]').exists()).toBe(true)
     const menu = card.findAll('.zc-app-menu-item')
-    expect(menu).toHaveLength(3)
+    expect(menu).toHaveLength(4)
     expect(card.find('.zc-menu-share').exists()).toBe(true)
+    // IM 群绑定（规格 2026-12-16）：☰ 里的一个低频配置入口
+    expect(card.find('.zc-menu-im-groups').exists()).toBe(true)
     expect(card.find('.zc-menu-reset').exists()).toBe(true)
     expect(card.find('.zc-menu-del').exists()).toBe(true)
   })

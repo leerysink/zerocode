@@ -232,6 +232,13 @@ export const adminIssueInvite = () => http.post('/admin/invites', {}) // 响应�
 export const adminRevokeInvite = (id) => http.post(`/admin/invites/${id}/revoke`)
 export const adminConfig = () => http.get('/admin/config')
 export const adminPutConfig = (data) => http.put('/admin/config', data) // 恒写 owner NULL 平台行
+export const adminImChannels = () => http.get('/admin/im-channels') // IM 渠道配置（凭据只写不读）
+export const adminPutImChannel = (channel, data) => http.put(`/admin/im-channels/${channel}`, data) // {enabled, client_id, secret?}
+export const imBindings = () => http.get('/im/bindings') // 当前账号的各渠道绑定状态
+export const imGenerateBindCode = () => http.post('/im/bind-code') // 一次性绑定码（TTL 10 分钟）
+export const listImGroups = (appId) => http.get(`/apps/${appId}/im-groups`)
+export const addImGroup = (appId, data) => http.post(`/apps/${appId}/im-groups`, data) // {channel, chat_id}
+export const deleteImGroup = (appId, bindingId) => http.delete(`/apps/${appId}/im-groups/${bindingId}`)
 export const adminPutQuota = (id, data) => http.put(`/admin/accounts/${id}/quota`, data) // {max_apps, max_running_stacks}，null=不限
 
 // ---- 账户级技能库（Ticket 001~003 / ADR-0004）----

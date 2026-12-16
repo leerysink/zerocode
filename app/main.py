@@ -136,6 +136,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
         app.state.mp_builder = MiniprogramBuilder(app.state.session_factory)
         await app.state.mp_builder.start()
         watchdog = asyncio.create_task(_watchdog(engine, app.state.hub))
+        # IM 渠道（规格 2026-12-16）：渠道连接与桥接跑在后端进程内（lifespan 后台任务）；
+        # 渠道默认关闭 → 启动时零外部连接。
+        from app.im.manager import ChannelManager
+        app.state.im_manager = ChannelManager(app.state)
+        await app.state.im_manager.start()
         # 应用资源监控·磁盘低频采集循环（Ticket 001，规格 docs/specs/2026-09-28-app-metrics.md）。
         # 先睡后采（同 _watchdog），故启动与测试期内都不触发；单拍异常在循环内吞掉，带不崩平台。
         from app.deploy import metrics as deploy_metrics
@@ -161,6 +166,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
             await attachment_cleanup
         await app.state.apk_builder.close()
         await app.state.mp_builder.close()
+        await app.state.im_manager.close()
         # 优雅退出：停掉仍在跑的 dev 栈（prod 不受影响，FR3-04）；同样不得因 Docker 侧异常而卡住关闭
         try:
             from app.deploy import engine as deploy_engine
@@ -225,6 +231,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
     # 账号治理台（规格 2026-11-23 / ADR-0067~0070）：/api/admin 账号名册、封禁、配额、邀请码
     from app.api import admin as admin_api
     app.include_router(admin_api.router)
+    # IM 渠道配置（规格 2026-12-16）：/api/admin/im-channels 渠道开关与凭据（治理台，仅管理员）
+    from app.api import im as im_api
+    app.include_router(im_api.router)
+    app.include_router(im_api.user_router)
+    app.include_router(im_api.apps_router)
     # 账户级技能库（Ticket 001 / ADR-0004）：/api/skills 列表 + 直链安装
     from app.api import skills as skills_api
     app.include_router(skills_api.router)

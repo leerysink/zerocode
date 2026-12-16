@@ -49,6 +49,13 @@ beforeEach(() => {
   api.adminIssueInvite.mockResolvedValue({ data: { id: 3, code: 'plain-new-code' } })
   api.adminRevokeInvite.mockResolvedValue({ data: { id: 1, status: 'revoked' } })
   api.adminPutConfig.mockResolvedValue({ data: { ok: true } })
+  api.adminImChannels.mockResolvedValue({ data: { channels: [
+    { channel: 'feishu', label: '飞书', enabled: false, client_id: '', secret_set: false },
+    { channel: 'dingtalk', label: '钉钉', enabled: false, client_id: '', secret_set: false },
+    { channel: 'wecom', label: '企业微信', enabled: false, client_id: '', secret_set: false },
+  ] } })
+  api.adminPutImChannel.mockResolvedValue({ data: {
+    channel: 'feishu', label: '飞书', enabled: true, client_id: 'cli_1', secret_set: true } })
 })
 
 describe('AdminView', () => {
@@ -303,5 +310,25 @@ describe('AdminView 邀请码（ADR-0069）', () => {
     await flushPromises()
     expect(api.adminInvites).not.toHaveBeenCalled()
     expect(api.adminConfig).not.toHaveBeenCalled()
+    expect(api.adminImChannels).not.toHaveBeenCalled()
+  })
+
+  it('IM 渠道：三行渲染、secret 只写不读，保存只发改动（secret 留空不发）', async () => {
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-test="admin-im-channels"]').exists()).toBe(true)
+    expect(w.find('[data-test="im-row-feishu"]').exists()).toBe(true)
+    expect(w.find('[data-test="im-row-dingtalk"]').exists()).toBe(true)
+    expect(w.find('[data-test="im-row-wecom"]').exists()).toBe(true)
+    // secret 输入框初始为空（不回显已有凭据），只有状态文字说明
+    expect(w.find('[data-test="im-secret-feishu"]').element.value).toBe('')
+    expect(w.find('[data-test="im-secret-state-feishu"]').text()).toBe('凭据未设置')
+
+    await w.find('[data-test="im-client-feishu"]').setValue('cli_1')
+    await w.find('[data-test="im-enabled-feishu"]').trigger('click')
+    await w.find('[data-test="im-save-feishu"]').trigger('click')
+    await flushPromises()
+    expect(api.adminPutImChannel).toHaveBeenCalledWith('feishu', { enabled: true, client_id: 'cli_1' })
+    expect(w.find('[data-test="im-secret-state-feishu"]').text()).toBe('凭据已设置')
   })
 })
