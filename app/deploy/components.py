@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from app.deploy import externaldb
 
 # 一期认识的组件引擎（单点常量；Spring 标准键映射在 compose_imported）。
@@ -182,4 +184,34 @@ def clean_comps(comps) -> dict:
             engine = str(conn.get("engine") or "").strip().lower()
             per_env[env] = {k: v for k, v in conn.items() if k in allowed_keys(engine)}
         out[str(name)] = per_env
+    return out
+
+
+def comp_token(name: str) -> str:
+    """组件名 → 占位符 / 环境变量里的 token（大写、非字母数字折成 _）。"""
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(name)).upper()
+
+
+def comp_env_key(name: str, env: str) -> str:
+    """已声明组件在 `.env` 里的口令键（每组件每环境一行）。"""
+    return f"ZC_COMP_{comp_token(name)}_{env.upper()}_PASSWORD"
+
+
+async def with_comp_creds(sf, slug: str, meta, creds: dict | None) -> dict:
+    """给 `ensure_deploy_files` 的 creds 挂上 `comps`：已声明组件的两侧凭据登记。
+
+    未声明 `comps` 的应用原样返回（不查库）——存量调用点零感知。
+    """
+    from app.deploy.manifest import as_manifest      # 延迟导入：manifest 顶层 import 本模块
+
+    m = as_manifest(meta)
+    out = dict(creds or {})
+    if not (m.comps or {}):
+        return out
+    out["comps"] = {}
+    for name in m.comps:
+        out["comps"][name] = {}
+        for env in externaldb.ENVS:
+            from app.deploy import provision
+            out["comps"][name][env] = await provision.read_cred(sf, slug, env, kind=name)
     return out

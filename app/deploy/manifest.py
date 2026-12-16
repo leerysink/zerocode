@@ -241,11 +241,21 @@ def validate(m: Manifest, *, require_ports: bool = True) -> list[str]:
             problems.append(f"基础设施容器 {i.name} 缺镜像")
     # 外部组件（票 002 / ADR-0090）：组件名与既有节点同族规则、不得与服务/基础设施撞名，
     # 连接描述与隔离判据的纯函数住在 components。
+    comp_tokens: dict[str, str] = {}
     for name in (m.comps or {}):
         if not _SERVICE_NAME_RE.fullmatch(str(name)):
             problems.append(f"外部组件名非法（需 ^[a-z][a-z0-9_-]{{0,39}}$）：{name!r}")
         if name in known:
             problems.append(f"外部组件 {name} 与既有服务/基础设施容器重名，请改名")
+        token = components.comp_token(name)
+        if token == "DB":
+            # 组件名 db 会与 ${ZC_DB_*} 数据库占位符族撞车（渲染时表会互相覆盖）
+            problems.append(f"外部组件名 {name!r} 会占用数据库占位符（ZC_DB_*），请改名")
+        elif token in comp_tokens:
+            problems.append(f"外部组件 {name!r} 与 {comp_tokens[token]!r} 的占位符同名"
+                            f"（ZC_{token}_*），请改名")
+        else:
+            comp_tokens[token] = name
     problems.extend(components.component_problems(m.comps))
     # 外部直连（ADR-0083/0084）：库不归平台建，dev 与 prod 登记的是使用者已有的两个库。
     # **dev ≠ prod 是硬校验不是提示**——同库时预览期写入直达生产数据且不会报错，

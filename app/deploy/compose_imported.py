@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from app.deploy import externaldb
+from app.deploy import components, externaldb
 from app.deploy.errors import DeployError
 from app.deploy.manifest import Manifest
 
@@ -60,6 +60,61 @@ def _external_db_view(m: Manifest, side: str) -> tuple[str, str, str]:
     return conn["container_host"], str(port or ""), scheme
 
 
+def _comp_conn(m: Manifest, name: str, side: str) -> dict:
+    """已声明组件的某一侧连接描述；缺侧当场报错（不回落另一侧、不渲染空串）。"""
+    sides = (m.comps or {}).get(name) or {}
+    conn = sides.get(side) if isinstance(sides, dict) else None
+    if not isinstance(conn, dict) or not conn:
+        raise DeployError(
+            f"外部组件 {name} 的 {side} 侧连接描述缺失——请在清单/应用页把两侧地址补全")
+    return conn
+
+
+def _ph(token: str, suffix: str) -> str:
+    return "${ZC_" + token + "_" + suffix + "}"
+
+
+def _comp_placeholders(m: Manifest, side: str) -> dict:
+    """每个已声明组件一族占位符 → 该侧的容器视角值。
+
+    HOST / PORT 取**容器视角**（与库同理：同一个地址串在宿主与容器两侧含义相反）；
+    PASSWORD 指向 `.env` 的组件口令键（真值只落 deploy/.env，不进清单也不进 compose）。
+    URL 按组件方言拼；kafka 没有 URL 语义，`_URL` 给 bootstrap 列表。
+    """
+    table: dict[str, str] = {}
+    for name in (m.comps or {}):
+        conn = _comp_conn(m, name, side)
+        token = components.comp_token(name)
+        engine = str(conn.get("engine") or "").strip().lower()
+        host = (str(conn.get("container_host") or "").strip()
+                or str(conn.get("host") or "").strip())
+        port = str(externaldb._as_port(conn.get("container_port"), None)
+                   or externaldb._as_port(conn.get("port"), components.DEFAULT_PORTS.get(engine))
+                   or "")
+        user = str(conn.get("user") or "").strip()
+        pw = "${" + components.comp_env_key(name, side) + "}"
+        cred = f"{user}:{pw}@" if user else ""
+        if engine == "rabbitmq":
+            vhost = str(conn.get("vhost") or "").strip()
+            path = "" if vhost in ("", "/") else "/" + vhost.lstrip("/")
+            url = f"amqp://{cred}{host}:{port}{path}"
+        elif engine == "kafka":
+            url = f"{host}:{port}"
+        elif engine == "mongodb":
+            database = str(conn.get("database") or "").strip()
+            url = f"mongodb://{cred}{host}:{port}" + (f"/{database}" if database else "")
+        elif engine == "elasticsearch":
+            url = f"http://{host}:{port}"
+        else:
+            url = ""
+        table[_ph(token, "HOST")] = host
+        table[_ph(token, "PORT")] = port
+        table[_ph(token, "USER")] = user
+        table[_ph(token, "PASSWORD")] = pw
+        table[_ph(token, "URL")] = url
+    return table
+
+
 def _zc_map(m: Manifest, side: str, port) -> dict:
     """平台占位符 → 渲染值。多数解析成 compose 的 `${}` 插值引用，真值留在 deploy/.env。"""
     up = side.upper()
@@ -67,7 +122,7 @@ def _zc_map(m: Manifest, side: str, port) -> dict:
         host, db_port, scheme = _external_db_view(m, side)
     else:
         host, db_port, scheme = DB_HOST, DB_PORT, "postgresql"
-    return {
+    table = {
         "${ZC_ENV}": side,
         "${ZC_DB_HOST}": host,
         "${ZC_DB_PORT}": db_port,
@@ -78,6 +133,8 @@ def _zc_map(m: Manifest, side: str, port) -> dict:
                          f"@{host}:{db_port}/${{{up}_DB}}"),
         "${ZC_PORT}": str(port),
     }
+    table.update(_comp_placeholders(m, side))
+    return table
 
 
 def _resolve(m: Manifest, value, side: str, port, svc: str) -> str | None:
@@ -110,32 +167,76 @@ def _env_key(name: str) -> str:
 
 
 def auto_db_env(m: Manifest, svc) -> dict:
-    """外部直连 + JVM 服务：按 Spring 约定注入连接串（清单里声明过的键优先）。
+    """JVM 服务的自动连接键：外部库（SPRING_DATASOURCE_*）、appredis 与外部组件。
 
     这是「工程包一行不改」的落点之一：项目自己的 application.yml 写死 localhost 或只认
     `MYSQL_PASSWORD` 一类变量，平台用 Spring Boot 的标准覆盖键（SPRING_DATASOURCE_*）
     指到登记的外部库。engine 取自清单登记的连接；不认识的引擎不注入——宁可不猜。
+    外部组件的标准键见 `auto_comp_env`；清单里声明过的同名键优先（`_Render.service` 的合并）。
     """
-    if not externaldb.is_external(m) or (svc.runtime or "") != "jvm":
+    if (svc.runtime or "") != "jvm":
         return {}
-    conn = ((m.dbs or {}).get("dev") or (m.dbs or {}).get("prod") or {})
-    engine = str(conn.get("engine") or "").strip().lower()
-    if engine == "mysql":
-        # MySQL 8 账号默认 caching_sha2_password，服务端认证缓存冷时（外部库重启后第一次连）必须走完整认证：
-        # 要么 TLS，要么显式允许取 RSA 公钥。原先的 useSSL=false 把两条路都堵死 → "Public Key Retrieval is not allowed"。
-        url = ("jdbc:mysql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
-               "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
-               "&sslMode=PREFERRED&allowPublicKeyRetrieval=true")
-    elif engine == "postgres":
-        url = "jdbc:postgresql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
-    else:
-        return {}
-    env = {"SPRING_DATASOURCE_URL": url,
-           "SPRING_DATASOURCE_USERNAME": "${ZC_DB_USER}",
-           "SPRING_DATASOURCE_PASSWORD": "${ZC_DB_PASSWORD}"}
-    if any(getattr(i, "name", "") == "appredis" for i in (m.infra or ())):
-        env["SPRING_DATA_REDIS_HOST"] = "appredis"
-        env["SPRING_DATA_REDIS_PORT"] = "6379"
+    env: dict = {}
+    if externaldb.is_external(m):
+        conn = ((m.dbs or {}).get("dev") or (m.dbs or {}).get("prod") or {})
+        engine = str(conn.get("engine") or "").strip().lower()
+        if engine == "mysql":
+            # MySQL 8 账号默认 caching_sha2_password，服务端认证缓存冷时（外部库重启后第一次连）必须走完整认证：
+            # 要么 TLS，要么显式允许取 RSA 公钥。原先的 useSSL=false 把两条路都堵死 → "Public Key Retrieval is not allowed"。
+            url = ("jdbc:mysql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
+                   "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
+                   "&sslMode=PREFERRED&allowPublicKeyRetrieval=true")
+        elif engine == "postgres":
+            url = "jdbc:postgresql://${ZC_DB_HOST}:${ZC_DB_PORT}/${ZC_DB_NAME}"
+        else:
+            url = None      # 不认识的引擎不猜
+        if url:
+            env = {"SPRING_DATASOURCE_URL": url,
+                   "SPRING_DATASOURCE_USERNAME": "${ZC_DB_USER}",
+                   "SPRING_DATASOURCE_PASSWORD": "${ZC_DB_PASSWORD}"}
+            if any(getattr(i, "name", "") == "appredis" for i in (m.infra or ())):
+                env["SPRING_DATA_REDIS_HOST"] = "appredis"
+                env["SPRING_DATA_REDIS_PORT"] = "6379"
+    env.update(auto_comp_env(m))
+    return env
+
+
+def auto_comp_env(m: Manifest) -> dict:
+    """外部组件 → Spring Boot 标准键（只给 JVM 服务；清单里声明的同名键优先）。
+
+    键名按 Spring Boot 文档写死，不从项目配置文件提取。user 为空的组件（免认证的
+    ES / Mongo）不注 USERNAME / PASSWORD——注空串会把框架默认值覆盖掉。
+    ES 的 Boot 3 与 Boot 2.x 两套键都注：Spring 忽略不认识的属性，省掉版本探测。
+    """
+    env: dict = {}
+    for name in (m.comps or {}):
+        sides = (m.comps or {}).get(name) or {}
+        if not isinstance(sides, dict):
+            continue
+        conns = [c for c in (sides.get("dev"), sides.get("prod")) if isinstance(c, dict)]
+        if not conns:
+            continue
+        engine = str(conns[0].get("engine") or "").strip().lower()
+        has_user = any(str(c.get("user") or "").strip() for c in conns)
+        token = components.comp_token(name)
+        if engine == "rabbitmq":
+            env["SPRING_RABBITMQ_HOST"] = _ph(token, "HOST")
+            env["SPRING_RABBITMQ_PORT"] = _ph(token, "PORT")
+            if has_user:
+                env["SPRING_RABBITMQ_USERNAME"] = _ph(token, "USER")
+                env["SPRING_RABBITMQ_PASSWORD"] = _ph(token, "PASSWORD")
+        elif engine == "kafka":
+            env["SPRING_KAFKA_BOOTSTRAPSERVERS"] = _ph(token, "URL")
+        elif engine == "elasticsearch":
+            env["SPRING_ELASTICSEARCH_URIS"] = _ph(token, "URL")
+            env["SPRING_ELASTICSEARCH_REST_URIS"] = _ph(token, "URL")
+            if has_user:
+                env["SPRING_ELASTICSEARCH_USERNAME"] = _ph(token, "USER")
+                env["SPRING_ELASTICSEARCH_PASSWORD"] = _ph(token, "PASSWORD")
+                env["SPRING_ELASTICSEARCH_REST_USERNAME"] = _ph(token, "USER")
+                env["SPRING_ELASTICSEARCH_REST_PASSWORD"] = _ph(token, "PASSWORD")
+        elif engine == "mongodb":
+            env["SPRING_DATA_MONGODB_URI"] = _ph(token, "URL")
     return env
 
 
@@ -310,7 +411,10 @@ class _Render:
         self.root = Path(root) if root is not None else None
         self.volumes: dict[str, dict] = {}
         self.env_lines: list[str] = []
-        self.defined: set[str] = set(RESERVED_ENV)
+        # 已声明组件在 .env 里的口令键（ZC_COMP_<NAME>_<ENV>_PASSWORD）由 render_env 落盘；
+        # 这里先登记名字，doc() 的「未定义变量」核对才知道它们是平台提供的。
+        self.defined: set[str] = set(RESERVED_ENV) | {
+            components.comp_env_key(name, side) for name in (m.comps or {})}
         self.bridge = None      # 并入入口网络命名空间的内部服务名（dev only）
 
     def env_of(self, svc: str, env: dict, port, *, namespaced: bool) -> dict:
@@ -484,3 +588,28 @@ def env_lines(m: Manifest) -> list[str]:
         r.env_of(svc.name, {**auto_db_env(m, svc), **(svc.env or {})},
                  svc.dev_port or svc.container_port, namespaced=True)
     return r.env_lines
+
+
+def comp_env_lines(m: Manifest, comps_creds: dict) -> list[str]:
+    """已声明组件在 .env 里的口令行（每组件每环境一行，真值只落 deploy/.env）。
+
+    缺口令 fail-closed：不渲染成空串、也不回落另一侧的口令；报出组件与侧别，文案不带值。
+    免认证组件（user 为空）允许空口令行（仍写出键名，免得 compose 报变量未定义）。
+    """
+    lines: list[str] = []
+    for name in (m.comps or {}):
+        sides = (m.comps or {}).get(name) or {}
+        for env in ("dev", "prod"):
+            conn = sides.get(env) if isinstance(sides, dict) else None
+            cred = ((comps_creds or {}).get(name) or {}).get(env)
+            if not isinstance(cred, dict):
+                raise DeployError(
+                    f"外部组件 {name} 的 {env} 侧凭据还没登记——请在应用页「外部组件」区补填口令")
+            pw = str(cred.get("password") or "")
+            user = str((conn or {}).get("user") or "").strip()
+            if not pw and user:
+                raise DeployError(
+                    f"外部组件 {name} 的 {env} 侧口令还没登记（账号 {user} 已填、口令为空）——"
+                    f"请在应用页「外部组件」区补填")
+            lines.append(f"{components.comp_env_key(name, env)}={pw}")
+    return lines

@@ -638,6 +638,9 @@ def render_env(meta, creds: dict) -> str:
         # 导入应用的环境变量住在清单里：字面量值落 .env，compose 只引用键名。
         # 凭据因此不会随 compose 文件被看到（deploy/.env 与 apps/ 都在 .gitignore 里）。
         e += "".join(f"{line}\n" for line in compose_imported.env_lines(m))
+        # 外部组件的口令（票 003）：真值只落 .env；缺口令 fail-closed（见 comp_env_lines）。
+        e += "".join(f"{line}\n" for line in compose_imported.comp_env_lines(
+            m, (creds or {}).get("comps") or {}))
     return e
 
 def _env_get(text_: str, key: str) -> str | None:

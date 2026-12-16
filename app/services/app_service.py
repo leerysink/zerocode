@@ -261,6 +261,7 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                               else "数据库供给结果不完整", status=500)
         # 外部组件凭据登记（票 002）：与库同一条凭据库，kind = 组件名（ADR-0090）。
         # `comp_passwords` 形如 `{组件名: {dev: 口令, prod: 口令}}`；口令只进凭据库。
+        comps_creds: dict = {}
         for comp_name, sides in (manifest.get("comps") or {}).items():
             if not isinstance(sides, dict):
                 continue
@@ -269,12 +270,16 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                 if not conn:
                     continue
                 pw = ((comp_passwords or {}).get(comp_name) or {}).get(env) or ""
+                cred_dict = components.cred_from_raw(conn, pw, env)
                 await provision.register_cred(
-                    session_factory, slug, env,
-                    components.cred_from_raw(conn, pw, env), kind=comp_name)
+                    session_factory, slug, env, cred_dict, kind=comp_name)
+                comps_creds.setdefault(comp_name, {})[env] = cred_dict
                 comp_registered.append((comp_name, env))
         from app.deploy.compose import ensure_deploy_files   # 延迟导入避免环
-        ensure_deploy_files(root_path, meta, creds if external else {"dev": cred})
+        base_creds = creds if external else {"dev": cred}
+        if comps_creds:
+            base_creds = {**base_creds, "comps": comps_creds}
+        ensure_deploy_files(root_path, meta, base_creds)
         return app
     except DeployError:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,

@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 from sqlalchemy import text
 from app.deploy import compose as compose_mod
-from app.deploy import externaldb
+from app.deploy import components, externaldb
 from app.deploy.errors import DeployError
 from app.deploy.manifest import IMPORTED_STACK, load_manifest, validate
 # provision_env 按模块级名字引入（同 D-1）：惰性供给在单测里可被 monkeypatch 接管，
@@ -382,7 +382,9 @@ async def start_dev(sf, app: dict, notify=None) -> dict:
         cred = await read_cred(sf, app["slug"], "dev")
         if not cred:
             cred = await _ensure_dev_cred(sf, app_id, app, root, notify, t0)
-        compose_mod.ensure_deploy_files(root, render_meta(app, root), {"dev": cred})
+        meta = render_meta(app, root)
+        compose_mod.ensure_deploy_files(
+            root, meta, await components.with_comp_creds(sf, app["slug"], meta, {"dev": cred}))
         port = _dev_port(app)
         await _step(app_id, notify, f"✓ 已渲染 deploy/（dev-compose.yml + .env），dev 端口 {port}",
                     since=t0)
@@ -557,7 +559,9 @@ async def stop_dev(sf, app: dict, notify=None) -> dict:
     await _notify(notify, app_id, {"type": "dev_status", "status": "stopping"})
     cred = await read_cred(sf, app["slug"], "dev") or {}
     try:
-        compose_mod.ensure_deploy_files(root, render_meta(_compose_meta(app), root), {"dev": cred})
+        meta = render_meta(_compose_meta(app), root)
+        compose_mod.ensure_deploy_files(
+            root, meta, await components.with_comp_creds(sf, app["slug"], meta, {"dev": cred}))
     except Exception as e:
         # 补位是新加的抛点（只读目录、未支持的栈……），它不许把「点得动的停止」变成点不动：
         # 停栈是栈卡死时唯一的自救通道（restart 也走它），补不上位就拿现有文件照 down。

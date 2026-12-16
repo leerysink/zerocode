@@ -154,3 +154,12 @@ def test_dev_and_prod_engine_must_match():
     prod = {"engine": "kafka", "host": "10.0.1.7", "port": 9092}
     ps = _problems(_manifest({"mq": {"dev": dev, "prod": prod}}))
     assert any("引擎不一致" in p for p in ps), ps
+
+
+def test_component_placeholder_tokens_must_be_unique_and_not_steal_db():
+    db_named = _manifest({"db": {"dev": dict(RABBIT_DEV), "prod": dict(RABBIT_PROD)}})
+    assert any("ZC_DB" in p for p in _problems(db_named)), _problems(db_named)
+
+    dup = _manifest({"my-mq": {"dev": dict(RABBIT_DEV), "prod": dict(RABBIT_PROD)},
+                     "my_mq": {"dev": dict(RABBIT_DEV), "prod": dict(RABBIT_PROD)}})
+    assert any("同名" in p for p in _problems(dup)), _problems(dup)
