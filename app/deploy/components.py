@@ -215,3 +215,106 @@ async def with_comp_creds(sf, slug: str, meta, creds: dict | None) -> dict:
             from app.deploy import provision
             out["comps"][name][env] = await provision.read_cred(sf, slug, env, kind=name)
     return out
+
+
+# ============================ 连通性预检（票 004）============================
+# 与外部库的 probe_all 同形（两侧 × 两环境），但组件一期只到 **TCP 级**：
+# 分不出口令错与来源/白名单，文案不许承诺它们（见 _explain / _REASON_LABELS）。
+
+_COMP_REASON_LABELS = {
+    "container_address": "应用容器到不了组件登记的那个地址",
+    "dns": "域名解析不出来",
+    "port": "地址或端口不通",
+    "unknown": "那边报了一句我们没认出的错",
+}
+
+_COMP_FIX = {
+    "container_address": ("核对「容器视角地址」那一栏：应用容器住在容器命名空间，"
+                          "宿主机上能连通的地址在容器里不一定通（Docker Desktop 用 "
+                          "host.docker.internal；Linux 侧需容器真能到达的地址）"),
+    "port": "核对那一栏的地址与端口（部署机到那个地址是否可达）",
+    "dns": "核对地址拼写（域名解析不出来）",
+}
+
+
+def _probe_port(conn, key: str) -> int:
+    engine = str((conn or {}).get("engine") or "").strip().lower()
+    return (externaldb._as_port((conn or {}).get(key))
+            or externaldb._as_port((conn or {}).get("port"))
+            or DEFAULT_PORTS.get(engine, 0))
+
+
+async def probe_host_side(env: str, conn: dict, *, timeout=None) -> dict:
+    """宿主命名空间：平台进程侧 TCP 探。"""
+    timeout = externaldb.PROBE_TIMEOUT if timeout is None else timeout
+    host = str((conn or {}).get("host") or "").strip()
+    port = _probe_port(conn, "port")
+    ok, detail = await externaldb._with_deadline(
+        externaldb._tcp_reachable(host, port, timeout), timeout + 1)
+    return {"side": "host", "env": env, "layer": "tcp", "ok": ok,
+            "reason": None if ok else externaldb.classify_failure(detail), "detail": detail}
+
+
+async def probe_container_side(env: str, conn: dict, *, timeout=None) -> dict:
+    """容器命名空间：一次性容器里 `nc -z` 探端口（不握手）。"""
+    timeout = externaldb.PROBE_TIMEOUT if timeout is None else timeout
+    from app.deploy import sqlrun
+    await externaldb._prepare_probe_image()
+    host = (str((conn or {}).get("container_host") or "").strip()
+            or externaldb.DEFAULT_CONTAINER_HOST)
+    port = _probe_port(conn, "container_port")
+    args = ("run", "--rm", "--network", "zcnet", "--entrypoint", "sh", sqlrun.IMAGE,
+            "-c", f"nc -z -w {int(timeout) or 5} {host} {port}")
+    code, out = await externaldb._with_deadline(externaldb._docker(*args), timeout + 12)
+    if code is True or code is False:          # 超时那一路给的是 (bool, text)
+        code, out = 124, out
+    ok = code == 0
+    detail = "" if ok else str(out or "")[-800:]
+    return {"side": "container", "env": env, "layer": "tcp", "ok": ok,
+            "reason": None if ok else externaldb.classify_failure(detail), "detail": detail}
+
+
+def _explain(name: str, host: dict, container: dict, engine: str) -> dict:
+    """合成一份报告：判据来自两侧的差；哪一侧失败说清；只说 TCP 级能说的。"""
+    failing = []
+    for env in externaldb.ENVS:
+        for side, results in (("host", host or {}), ("container", container or {})):
+            obj = results.get(env)
+            if not obj or obj.get("ok"):
+                continue
+            reason = obj.get("reason") or externaldb.classify_failure(obj.get("detail"))
+            if side == "container" and reason in ("port", "dns"):
+                reason = "container_address"
+            failing.append((env, side, reason, obj))
+    if failing:
+        envs = sorted({e for e, _, _, _ in failing})
+        env, side, reason, obj = failing[0]
+        detail = str(obj.get("detail") or "").strip()
+        who = "平台进程" if side == "host" else "应用容器"
+        message = (f"组件 {name} 的 {envs[0] if len(envs) == 1 else '、'.join(envs)} 侧预检没通过"
+                   f"（{_COMP_REASON_LABELS.get(reason, reason)}，{who}这一侧）")
+        if detail:
+            message += f"：{detail[-300:]}"
+        return {"ok": False, "reason": reason, "layer": "tcp", "engine": engine,
+                "message": message, "failed_envs": envs, "failed_side": side,
+                "fix": _COMP_FIX.get(reason, "把上面那句原文贴给运维")}
+    return {"ok": True, "reason": None, "layer": "tcp", "engine": engine,
+            "message": f"组件 {name} 两侧端口都可达（仅端口级判据：口令与权限未验证）",
+            "failed_envs": [], "failed_side": None, "fix": None}
+
+
+async def probe_all_components(comps, *, timeout=None) -> dict:
+    """逐个组件做两侧 × 两环境 TCP 预检，返回 `{组件名: 报告}`。"""
+    out: dict = {}
+    for name, sides in (comps or {}).items():
+        host: dict = {}
+        container: dict = {}
+        engine = "rabbitmq"
+        for env in externaldb.ENVS:
+            conn = (sides or {}).get(env) or {}
+            engine = str((conn or {}).get("engine") or engine).strip().lower()
+            host[env] = await probe_host_side(env, conn, timeout=timeout)
+            container[env] = await probe_container_side(env, conn, timeout=timeout)
+        out[name] = {**_explain(name, host, container, engine),
+                     "host": host, "container": container}
+    return out

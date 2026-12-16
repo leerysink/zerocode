@@ -22,7 +22,7 @@ from app.deploy import provision
 from app.deploy import quota
 from app.deploy import tasks as deploy_tasks
 from app.deploy.errors import DeployError
-from app.deploy import externaldb
+from app.deploy import components, externaldb
 from app.deploy.manifest import IMPORTED_STACK
 from app.deploy.provision import read_cred
 from app.deploy.slugs import suggest_slug, validate_slug
@@ -69,6 +69,17 @@ class ExternalConnectionsIn(BaseModel):
     """外部库连通性预检的请求体：登记但未创建的连接也能探（向导在提交之前就要看到结果）。"""
     dbs: dict = {}
     db_passwords: dict = {}
+
+
+class ComponentConnectionsIn(BaseModel):
+    """外部组件连通性预检的请求体（与外部库预检同形：向导提交之前就要看到结果）。
+
+    `comp_passwords` 形如 `{组件名: {dev: 口令, prod: 口令}}`；一期只做 TCP 级判据，不握手。
+    """
+    comps: dict = {}
+    comp_passwords: dict = {}
+
+
 
 
 class AppRenameIn(BaseModel):
@@ -189,6 +200,22 @@ async def import_probe_connections(request: Request, body: ExternalConnectionsIn
     passwords = {k: str(v or "") for k, v in (body.db_passwords or {}).items()}
     try:
         return await externaldb.probe_all(body.dbs, passwords)
+    except DeployError as e:
+        raise _http(e)
+
+
+@router.post("/import/probe-components")
+async def import_probe_components(request: Request, body: ComponentConnectionsIn):
+    """外部组件连通性预检：每个组件两侧各探一次（一期只到 TCP 级，不握手）。
+
+    判据不成立（口令形态键、同实例同隔离单位等）时**一次探测都不发**；结果按组件名分键返回。
+    必须声明在 `/{app_id}` 之前，否则会被路径参数路由吃掉。
+    """
+    problems = components.component_problems(body.comps)
+    if problems:
+        raise HTTPException(400, "；".join(problems))
+    try:
+        return await components.probe_all_components(body.comps)
     except DeployError as e:
         raise _http(e)
 
@@ -396,6 +423,7 @@ async def detail(request: Request, app_id: int):
         return app
     except DeployError as e:
         raise _http(e)
+
 
 
 @router.patch("/{app_id}")
