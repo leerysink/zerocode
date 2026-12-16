@@ -51,5 +51,6 @@ async def test_config_get_all_hides_dbcred():
     from app.services import config_service
     async with sf() as s:  # get_all 接收 AsyncSession（同 /api/config 与 agent 配置流）
         cfg = await config_service.get_all(s)
+    assert f"dbcred.{SLUG}.dev" not in cfg
     assert not [k for k in cfg if k.startswith("dbcred.")]
     assert await provision.read_cred(sf, SLUG, "dev") is not None  # 专用通道仍可读

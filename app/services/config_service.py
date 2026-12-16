@@ -37,16 +37,20 @@ def _writable_by_caller(k: str, actor_is_admin: bool) -> bool:
 
 
 async def get_all(session: AsyncSession, owner_user_id: int | None = None) -> dict:
-    """配置读取（dbcred.* 永不外显）。
+    """配置读取（凭据键永不外显，判据单点在 app/deploy/creds.py）。
 
     传 owner_user_id 时给出「用户视图」：平台级行（owner NULL）打底，
     用户自己的 USER_PREFIXES 行覆盖——用户行存在用之，否则回落全局（工单 007 优先级）。
     不传保持平台级视图（只有 owner NULL 行）。"""
+    from app.deploy import creds
+
     rows = (await session.execute(text(
         "SELECT key, value, owner_user_id FROM app_config "
-        "WHERE key NOT LIKE 'dbcred.%' AND "
-        "(owner_user_id IS NULL OR owner_user_id = :u)"),
+        "WHERE (owner_user_id IS NULL OR owner_user_id = :u)"),
         {"u": owner_user_id})).fetchall()
+    # 凭据（db 与其它 kind）不走 SQL LIKE 字面量：`creds.is_cred_key` 是唯一判据，
+    # 新增一类凭据时这里不会再漏一个前缀。
+    rows = [r for r in rows if not creds.is_cred_key(r[0])]
     # asyncpg 对 JSONB 默认已自动解码为 Python 对象，无需再 json.loads
     glob = {k: v for k, v, o in rows if o is None}
     mine = {k: v for k, v, o in rows if o is not None}

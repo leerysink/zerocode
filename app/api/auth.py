@@ -79,7 +79,7 @@ async def register(request: Request, response: Response, body: CredIn):
                         f"UPDATE {table} SET owner_user_id = :i WHERE owner_user_id IS NULL"),
                         {"i": founder_id})
                 # 全局 llm.* 配置划归（UPDATE 非复制）：后来用户看不到创始人密钥；
-                # agent.*/deploy.*/store.*/dbcred.% 留 NULL = 平台级
+                # agent.*/deploy.*/store.* 与凭据键（`*cred.*`，见 app/deploy/creds.py）留 NULL = 平台级
                 await s.execute(text(
                     "UPDATE app_config SET owner_user_id = :i "
                     "WHERE owner_user_id IS NULL AND key LIKE 'llm.%'"),

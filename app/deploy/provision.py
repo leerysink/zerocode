@@ -1,12 +1,14 @@
 # app/deploy/provision.py
 """应用分库供给（规格 06）：复用 zerocode-pg16 同实例，一应用两库两角色，最小权限。
-凭据仅存 app_config 的 dbcred.<slug>.<env> 与 deploy/.env；通用配置读取必须排除 dbcred.*。
+凭据仅存 app_config 的凭据键（`app/deploy/creds.py`，db 类即 dbcred.<slug>.<env>）与 deploy/.env；
+通用配置读取必须排除全部凭据键（判据单点在 creds.is_cred_key）。
 """
 import asyncio, json, secrets
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from app import config as app_config
+from app.deploy import creds
 from app.deploy.errors import DeployError
 
 ENVS = ("dev", "prod")
@@ -24,29 +26,30 @@ async def _app_config_set(session_factory, key: str, value: dict) -> None:
             {"k": key, "v": json.dumps(value, ensure_ascii=False)})
         await s.commit()
 
-async def read_cred(session_factory, slug: str, env: str) -> dict | None:
+async def read_cred(session_factory, slug: str, env: str, kind: str = "db") -> dict | None:
     async with session_factory() as s:
         row = (await s.execute(text(
             "SELECT value FROM app_config WHERE key = :k"),
-            {"k": f"dbcred.{slug}.{env}"})).first()
+            {"k": creds.cred_key(slug, env, kind)})).first()
     return dict(row[0]) if row else None
 
 
-async def register_cred(session_factory, slug: str, env: str, cred: dict) -> None:
+async def register_cred(session_factory, slug: str, env: str, cred: dict, kind: str = "db") -> None:
     """登记**使用者给的**库凭据（外部直连，ADR-0084 决策 5）。
 
     与 `provision_env` 的区别不是少写几行，而是这里没有建库建角色那一步：平台拿到的
     就是目标库账号，因此也从来没有删库的能力——never-drop 由权限事实保证，不靠 `if`。
     多带的 `host` / `port` 是给运行时读取侧的（`db_query`、操作台、迁移记账）。
+    `kind` 默认 "db"（存量键 `dbcred.<slug>.<env>` 不改名）；外部组件口令等走 `<kind>cred.*`。
     """
-    await _app_config_set(session_factory, f"dbcred.{slug}.{env}", cred)
+    await _app_config_set(session_factory, creds.cred_key(slug, env, kind), cred)
 
 
-async def forget_cred(session_factory, slug: str, env: str) -> None:
+async def forget_cred(session_factory, slug: str, env: str, kind: str = "db") -> None:
     """只删登记，不碰库。外部直连的回滚唯一允许的清理动作。"""
     async with session_factory() as s:
         await s.execute(text("DELETE FROM app_config WHERE key = :k"),
-                        {"k": f"dbcred.{slug}.{env}"})
+                        {"k": creds.cred_key(slug, env, kind)})
         await s.commit()
 
 async def provision_env(session_factory, slug: str, env: str) -> dict:
@@ -80,7 +83,7 @@ async def provision_env(session_factory, slug: str, env: str) -> dict:
     finally:
         await engine.dispose()
     cred = {"db": name, "user": user, "password": password}
-    await _app_config_set(session_factory, f"dbcred.{slug}.{env}", cred)
+    await _app_config_set(session_factory, creds.cred_key(slug, env), cred)
     return cred
 
 async def drop_env(session_factory, slug: str, env: str) -> None:
@@ -107,7 +110,7 @@ async def drop_env(session_factory, slug: str, env: str) -> None:
         await engine.dispose()
     async with session_factory() as s:
         await s.execute(text("DELETE FROM app_config WHERE key = :k"),
-                        {"k": f"dbcred.{slug}.{env}"})
+                        {"k": creds.cred_key(slug, env)})
         await s.commit()
 
 async def create_db_with_role(sf, name: str) -> dict:

@@ -84,6 +84,13 @@ async def test_admin_config_read_is_admin_only_and_masked(two_auth_clients):
     admin, member = two_auth_clients
     await admin.put("/api/admin/config", json={
         "llm.base_url": "https://platform.example/v1", "llm.api_key": "sk-platform-secret"})
+    # 正对照：先把两类凭据真写进库（db 与组件），否则「不外显」是在一张没有凭据的表上真空通过
+    from app.deploy import provision
+    sf = admin.app.state.session_factory
+    await provision.register_cred(sf, "credprobe", "dev", {"password": "db-secret"})
+    await provision.register_cred(sf, "credprobe", "dev", {"password": "mq-secret"}, kind="mq")
+    assert await provision.read_cred(sf, "credprobe", "dev") is not None
+    assert await provision.read_cred(sf, "credprobe", "dev", "mq") is not None
 
     r = await member.get("/api/admin/config")
     assert r.status_code == 403, r.text
@@ -91,8 +98,9 @@ async def test_admin_config_read_is_admin_only_and_masked(two_auth_clients):
     body = (await admin.get("/api/admin/config")).json()
     assert body["llm.base_url"] == "https://platform.example/v1"
     assert body["llm.api_key"] != "sk-platform-secret", "平台默认密钥明文出库"
-    # 别人的账号级覆盖行不得从平台视图里漏出来
-    assert all(not k.startswith("dbcred.") for k in body), body.keys()
+    # 凭据键（任何 kind）不得从治理台配置视图里漏出来
+    leaked = [k for k in ("dbcred.credprobe.dev", "mqcred.credprobe.dev") if k in body]
+    assert not leaked, leaked
 
 
 async def test_newcomer_inherits_platform_llm_defaults_without_configuring(two_auth_clients):
