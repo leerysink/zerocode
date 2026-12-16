@@ -122,6 +122,31 @@ def _db_facts(db) -> str:
             "库名与用户仅供理解，代码与 SQL 不得引用库名/用户名）：\n"
             + "\n".join(lines) + "\n")
 
+def _comp_facts(comps) -> str:
+    """meta["comps"] → 已声明外部组件与可用占位符各一行；缺失 / 形态异常降级为空（不抛）。
+
+    与 `_db_facts` 同级：口令不进清单，地址与口令由平台注入环境变量，代码不得硬编码。
+    """
+    if not isinstance(comps, dict) or not comps:
+        return ""
+    from app.deploy import components
+    lines = []
+    for name, sides in comps.items():
+        if not isinstance(sides, dict):
+            continue
+        conn = sides.get("dev") if isinstance(sides.get("dev"), dict) else sides.get("prod")
+        engine = str((conn or {}).get("engine") or "").strip().lower() or "?"
+        token = components.comp_token(name)
+        ph = " / ".join(f"${{ZC_{token}_{suffix}}}"
+                        for suffix in ("HOST", "PORT", "USER", "PASSWORD", "URL"))
+        lines.append(f"- {name}（{engine}）：可用占位符 {ph}")
+    if not lines:
+        return ""
+    return ("已登记的外部中间件（app.json 的 comps，不含口令；连接与口令由平台注入环境变量，"
+            "代码不得硬编码；JVM 服务由平台按 Spring 标准键自动注入，其它服务用下列占位符声明）：\n"
+            + "\n".join(lines) + "\n")
+
+
 def _build_imported_contract(meta: dict) -> str:
     """导入应用（`zc-app/2`）的契约（票 008 / ADR-0078）。
 
@@ -168,9 +193,11 @@ def _build_imported_contract(meta: dict) -> str:
         "**一律以项目现状为准**。不要引入平台的页面规范、后台基座、菜单/权限表或目录约定；"
         "要加功能就跟着项目已有的写法走。\n"
         "2) 服务清单住在 `app.json`（`schema=zc-app/2`），由平台生成并维护，**禁止读写**。"
-        "要加服务、改端口、改健康路径、改变量，请让用户在应用页的导入清单里改——"
-        "你改不动它（写保护），硬试只会浪费一轮。\n"
+        "外部组件的连接可以让用户在应用页的「外部组件」区增删改；"
+        "要加服务、改端口、改健康路径或改变量，需用户直接编辑应用目录下的 `app.json`"
+        "（平台暂无这些项的编辑界面）——你改不动它（写保护），硬试只会浪费一轮。\n"
         + _db_facts(meta.get("database")) +
+        _comp_facts(meta.get("comps")) +
         "3) 连接一律从环境变量读，代码与 SQL 里**不得硬编码**主机、端口、库名、用户或口令。\n"
         "4) **表结构以库的实际结构为准**：本项目没有 `schema/schema.sql` 那种结构真相文件。"
         "写后端查询前先用 `db_schema`（表与列）或 `db_query`（只读，dev/prod 都可看），"

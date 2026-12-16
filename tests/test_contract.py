@@ -289,7 +289,36 @@ def test_imported_contract_declares_the_manifest_read_only(tmp_path):
     got = _imported(tmp_path)
     assert "服务清单住在 `app.json`" in got
     assert "禁止读写" in got
-    assert "应用页的导入清单" in got
+    # 票 007 / US-22：原来指的「应用页的导入清单」是个不存在的界面；改成真路径
+    assert "应用页的「外部组件」区" in got
+    assert "应用目录下的 `app.json`" in got
+    assert "应用页的导入清单" not in got
+
+
+def test_imported_contract_lists_declared_components_and_placeholders(tmp_path):
+    meta = {**IMPORTED, "comps": {
+        "mq": {"dev": {"engine": "rabbitmq", "host": "10.0.0.5", "port": 5672,
+                       "user": "app", "vhost": "/dev"},
+               "prod": {"engine": "rabbitmq", "host": "10.0.1.5", "port": 5672,
+                        "user": "app", "vhost": "/prod"}}}}
+    got = _imported(tmp_path, meta)
+    assert "外部中间件" in got
+    assert "mq" in got and "rabbitmq" in got
+    for ph in ("${ZC_MQ_HOST}", "${ZC_MQ_PORT}", "${ZC_MQ_USER}",
+               "${ZC_MQ_PASSWORD}", "${ZC_MQ_URL}"):
+        assert ph in got, ph
+    assert "不得硬编码" in got
+
+
+def test_imported_contract_without_components_says_nothing_about_them(tmp_path):
+    got = _imported(tmp_path)
+    assert "外部中间件" not in got
+    assert "ZC_" not in got
+
+
+def test_imported_contract_survives_malformed_comps(tmp_path):
+    got = _imported(tmp_path, {**IMPORTED, "comps": "oops"})
+    assert got and "外部中间件" not in got
 
 
 def test_imported_contract_keeps_the_data_track_rules(tmp_path):
