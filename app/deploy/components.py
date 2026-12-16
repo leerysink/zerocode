@@ -1,0 +1,185 @@
+# app/deploy/components.py
+"""外部组件（导入应用连的使用者已有中间件）登记判据（票 002 / ADR-0090）。
+
+与「外部实例」（externaldb，专指数据库）同形不同权：外部组件只带连接与凭据——
+平台不建容器、不跑迁移、不取结构、不删它的任何资源。判据都是纯函数：
+清单校验与创建前校验共用同一份，不连库。
+
+口令键**拒绝**（不是告警），判据与 `externaldb.conn_key_problems` 共用一份。
+"""
+from __future__ import annotations
+
+from app.deploy import externaldb
+
+# 一期认识的组件引擎（单点常量；Spring 标准键映射在 compose_imported）。
+COMP_ENGINES = ("rabbitmq", "kafka", "elasticsearch", "mongodb")
+
+# 各引擎默认端口：端口缺省不等于端口不同（与库的 normalize_target 同口径）。
+DEFAULT_PORTS = {"rabbitmq": 5672, "kafka": 9092, "elasticsearch": 9200, "mongodb": 27017}
+
+# 隔离单位字段。dev 与 prod 指向同一实例且同一隔离单位 → 捏在同一份数据上，硬校验拦。
+# elasticsearch 的 index 前缀不是连接属性——拦不住也不假称拦得住，只告警（见 component_warnings）。
+ISOLATION_FIELDS = {"rabbitmq": "vhost", "mongodb": "database",
+                    "elasticsearch": "index_prefix", "kafka": None}
+
+# 连接描述白名单基础键（比库少了 database——只有 mongodb 用它，经隔离单位字段引入）
+BASE_KEYS = ("host", "port", "user", "engine", "container_host", "container_port")
+
+
+def allowed_keys(engine: str) -> tuple[str, ...]:
+    """该引擎的连接描述允许哪些键（基础键 + 它自己的隔离单位字段）。"""
+    iso = ISOLATION_FIELDS.get(str(engine or "").strip().lower())
+    return BASE_KEYS + ((iso,) if iso else ())
+
+
+def _norm_instance(conn: dict, engine: str) -> tuple[str, int] | None:
+    """归一化的实例标识 (host, port)：host 小写去尾点，端口缺省按引擎补默认。"""
+    host = str(conn.get("host") or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    port = externaldb._as_port(conn.get("port"), DEFAULT_PORTS.get(engine)) or 0
+    return host, port
+
+
+def _isolation_value(engine: str, conn: dict) -> str:
+    field = ISOLATION_FIELDS.get(engine)
+    if not field:
+        return ""
+    val = str(conn.get(field) or "").strip()
+    if field == "vhost" and not val:
+        return "/"       # RabbitMQ 的默认 vhost 就是 "/"
+    return val
+
+
+def _isolation_problem(name: str, engine: str, dev: dict, prod: dict) -> str | None:
+    """dev 与 prod 同实例同隔离单位 → 问题文案；不同则 None（ES 不在这里判）。"""
+    if engine not in COMP_ENGINES or engine == "elasticsearch":
+        return None
+    a, b = _norm_instance(dev, engine), _norm_instance(prod, engine)
+    if not a or not b or a != b:
+        return None
+    if engine == "kafka":
+        # Kafka 没有可隔离的命名单位：同 broker 就是同一套 topic。预览期发出的消息
+        # 会被生产消费者取走，不报错也不可回放。
+        return (f"组件 {name} 的 dev 与 prod 指向了同一套 kafka"
+                f"（{a[0]}:{a[1]}）——kafka 没有可隔离的命名单位，预览期的消息会被生产"
+                f"消费者取走，而且不会报错。请填两套不同的 broker")
+    field = ISOLATION_FIELDS[engine]
+    va, vb = _isolation_value(engine, dev), _isolation_value(engine, prod)
+    if va != vb:
+        return None
+    shown = va or "（空）"
+    return (f"组件 {name} 的 dev 与 prod 指向了同一实例的同一个 {field}（{shown}）——"
+            f"预览期的读写会直接打到生产数据上，而且不会报错。请用不同的 {field}")
+
+
+def component_problems(comps) -> list[str]:
+    """外部组件的连接登记判据（空 = 可用）。纯函数，不连库；文案不回显值。"""
+    problems: list[str] = []
+    if not comps:
+        return problems
+    if not isinstance(comps, dict):
+        return [f"外部组件描述形态非法（需 {{组件名: {{dev / prod}}}}）：{type(comps).__name__}"]
+    for name, sides in comps.items():
+        if not isinstance(sides, dict):
+            problems.append(f"外部组件 {name} 需要 dev / prod 两侧的连接描述")
+            continue
+        engines: dict[str, str] = {}
+        for env in externaldb.ENVS:
+            conn = sides.get(env)
+            if not isinstance(conn, dict) or not conn:
+                problems.append(f"外部组件 {name} 需要登记 {env} 侧的连接（host / port / user 等）")
+                continue
+            engine = str(conn.get("engine") or "").strip().lower()
+            if engine not in COMP_ENGINES:
+                known = " / ".join(COMP_ENGINES)
+                problems.append(f"外部组件 {name} 的 {env} 侧引擎不认识：{conn.get('engine')!r}"
+                                f"（可用：{known}）")
+            else:
+                engines[env] = engine
+            if not str(conn.get("host") or "").strip():
+                problems.append(f"外部组件 {name} 的 {env} 侧缺 host")
+            if conn.get("port") not in (None, "") and externaldb._as_port(conn.get("port")) is None:
+                problems.append(f"外部组件 {name} 的 {env} 侧端口非法：需在 1-65535")
+            if conn.get("container_port") not in (None, "") \
+                    and externaldb._as_port(conn.get("container_port")) is None:
+                problems.append(f"外部组件 {name} 的 {env} 侧容器视角端口非法：需在 1-65535")
+            problems.extend(externaldb.conn_key_problems(
+                conn, allowed_keys(engine), f"外部组件 {name} 的 {env} 侧连接描述"))
+        if len(engines) == 2:
+            if engines["dev"] != engines["prod"]:
+                problems.append(f"外部组件 {name} 的 dev 与 prod 引擎不一致："
+                                f"{engines['dev']} / {engines['prod']}")
+            else:
+                p = _isolation_problem(name, engines["dev"], sides["dev"], sides["prod"])
+                if p:
+                    problems.append(p)
+    return problems
+
+
+def component_warnings(comps) -> list[str]:
+    """只告警不拦的项：ES 两侧指向同一实例时，平台判不了索引前缀是否隔离。"""
+    warns: list[str] = []
+    if not isinstance(comps, dict):
+        return warns
+    for name, sides in comps.items():
+        if not isinstance(sides, dict):
+            continue
+        dev, prod = sides.get("dev"), sides.get("prod")
+        if not (isinstance(dev, dict) and isinstance(prod, dict)):
+            continue
+        if str(dev.get("engine") or "").strip().lower() != "elasticsearch" \
+                or str(prod.get("engine") or "").strip().lower() != "elasticsearch":
+            continue
+        a, b = _norm_instance(dev, "elasticsearch"), _norm_instance(prod, "elasticsearch")
+        if a and a == b:
+            warns.append(f"外部组件 {name} 的 dev 与 prod 指向同一台 Elasticsearch"
+                         f"（{a[0]}:{a[1]}）——索引前缀不是连接属性，平台判断不了是否隔离；"
+                         f"请自行确认预览写入不会进生产索引")
+    return warns
+
+
+def conn_from_raw(raw: dict, env: str = "") -> dict:
+    """表单 / 清单里的原始连接描述 → 登记形态（补默认值、端口取整，丢掉不在白名单的键）。"""
+    raw = dict(raw or {})
+    engine = str(raw.get("engine") or "").strip().lower()
+    port = externaldb._as_port(raw.get("port"), DEFAULT_PORTS.get(engine))
+    out = {
+        "engine": engine,
+        "host": str(raw.get("host") or "").strip(),
+        "port": port,
+        "user": str(raw.get("user") or "").strip(),
+        "container_host": str(raw.get("container_host") or "").strip()
+                          or externaldb.DEFAULT_CONTAINER_HOST,
+        "container_port": externaldb._as_port(raw.get("container_port"), port),
+    }
+    iso = ISOLATION_FIELDS.get(engine)
+    if iso and str(raw.get(iso) or "").strip():
+        out[iso] = str(raw.get(iso)).strip()
+    if env:
+        out["env"] = env
+    return out
+
+
+def cred_from_raw(conn: dict, password: str, env: str = "") -> dict:
+    """连接描述 + 口令 → 登记进 `<kind>cred.<slug>.<env>` 的那份 dict。"""
+    out = conn_from_raw(conn, env)
+    out["password"] = password or ""
+    return out
+
+
+def clean_comps(comps) -> dict:
+    """清单里 `comps` 的落盘归一：每侧只留该引擎允许的键（绕过校验直接构造的路径也兜住）。"""
+    out: dict = {}
+    for name, sides in (comps or {}).items():
+        if not isinstance(sides, dict):
+            continue
+        per_env: dict = {}
+        for env in externaldb.ENVS:
+            conn = sides.get(env)
+            if not isinstance(conn, dict):
+                continue
+            engine = str(conn.get("engine") or "").strip().lower()
+            per_env[env] = {k: v for k, v in conn.items() if k in allowed_keys(engine)}
+        out[str(name)] = per_env
+    return out

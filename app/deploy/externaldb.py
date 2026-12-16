@@ -301,6 +301,24 @@ def cred_engine_url(base_url, cred: dict) -> str:
     return out.render_as_string(hide_password=False)
 
 
+def conn_key_problems(conn: dict, allowed, side: str) -> list[str]:
+    """连接描述的白名单 / 口令形态键检查（库与外部组件共用一份判据）。
+
+    只拦字面 `password` 等于没拦：换个键名（`PASSWORD`）或塞一条带凭据的连接串
+    （`amqp_url`）一样会跟着清单落进 AI 读得到的目录。文案里**不回显值**。
+    """
+    out: list[str] = []
+    for key in conn:
+        low = str(key).lower()
+        if low in allowed:
+            continue
+        if any(h in low for h in _SECRET_HINTS):
+            out.append(f"{side}不许带 {key}——口令只进平台凭据库，连接串由平台注入环境变量")
+        else:
+            out.append(f"{side}有平台不认识的键：{key}（可用：{' / '.join(allowed)}）")
+    return out
+
+
 def connection_problems(dbs) -> list[str]:
     """external 模式下的连接登记判据（空 = 可用）。纯函数，不连库。
 
@@ -327,18 +345,7 @@ def connection_problems(dbs) -> list[str]:
             problems.append(f"{env} 侧的库端口非法：需在 1-65535")
         if conn.get("container_port") not in (None, "") and _as_port(conn.get("container_port")) is None:
             problems.append(f"{env} 侧的容器视角库端口非法：需在 1-65535")
-        for key in conn:
-            low = str(key).lower()
-            if low in CONN_KEYS:
-                continue
-            if any(h in low for h in _SECRET_HINTS):
-                # 只拦字面 `password` 等于没拦：换个键名、或塞一条带密码的连接串，
-                # 一样会跟着清单落进 AI 读得到的目录。文案里**不回显值**。
-                problems.append(f"{env} 侧的连接描述不许带 {key}——口令只进平台凭据库，"
-                                f"连接串由平台注入环境变量")
-            else:
-                problems.append(f"{env} 侧的连接描述有平台不认识的键：{key}"
-                                f"（可用：{' / '.join(CONN_KEYS)}）")
+        problems.extend(conn_key_problems(conn, CONN_KEYS, f"{env} 侧的连接描述"))
 
     dev, prod = dbs.get("dev"), dbs.get("prod")
     if isinstance(dev, dict) and isinstance(prod, dict) and dev and prod:

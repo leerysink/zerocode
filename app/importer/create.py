@@ -18,7 +18,7 @@ import logging
 import shutil
 from pathlib import Path
 
-from app.deploy import externaldb
+from app.deploy import components, externaldb
 from app.deploy.errors import DeployError
 from app.deploy.manifest import IMPORTED_STACK, SCHEMA_V2, manifest_from_v2, validate
 from app.importer import probe
@@ -44,19 +44,23 @@ def _materializer(src_tree: Path):
     return materialize
 
 
-def build_manifest(*, name: str, slug: str, db_mode, services, infra, dbs=None) -> dict:
+def build_manifest(*, name: str, slug: str, db_mode, services, infra, dbs=None,
+                   comps=None) -> dict:
     # 连接描述按白名单归一后再落盘：这份 dict 会原样进 `app.json`，而工作区里的文件 AI 读得到。
-    # 校验（`connection_problems`）负责把越界的键报出来，这里兜住的是绕过校验直接构造清单的路径。
+    # 校验（`connection_problems` / `component_problems`）负责把越界的键报出来，这里兜住的是
+    # 绕过校验直接构造清单的路径。
     clean = {env: {k: v for k, v in conn.items() if k in externaldb.CONN_KEYS}
              for env, conn in (dbs or {}).items() if isinstance(conn, dict)}
     return {"schema": SCHEMA_V2, "name": name, "slug": slug, "stack": IMPORTED_STACK,
             "db_mode": db_mode or None, "services": list(services or []),
-            "infra": list(infra or []), "dbs": clean}
+            "infra": list(infra or []), "dbs": clean,
+            "comps": components.clean_comps(comps)}
 
 
 async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: str,
                             db_mode=None, services=None, infra=None, dbs=None,
-                            db_passwords=None, owner_user_id: int | None = None) -> dict:
+                            db_passwords=None, comps=None, comp_passwords=None,
+                            owner_user_id: int | None = None) -> dict:
     """返回新建应用的 dict（与 `POST /api/apps` 同形状）。抛 DeployError 时零副作用。"""
     if (db_mode or "") not in SUPPORTED_DB_MODES:
         raise DeployError(f"该技术栈的库模式尚未开放：{db_mode}", status=400)
@@ -75,11 +79,16 @@ async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: 
         if raw_problems:
             raise DeployError("导入清单还有未解决的问题：" + "；".join(raw_problems), status=400)
 
+    # 外部组件同一口径：先按**原样**判一遍（口令形态的键、隔离判据），再做白名单归一。
+    comp_problems = components.component_problems(comps)
+    if comp_problems:
+        raise DeployError("导入清单还有未解决的问题：" + "；".join(comp_problems), status=400)
+
     # 判不过就一个副作用都不产生，所以端口此时还不存在——`require_ports=False` 只跳过
     # 「平台稍后分配的那个封套字段」，服务/入口/上下文/变量照判。外部库的两条硬判据
     # （连接描述齐备、dev ≠ prod 的三元组）也在同一次 `validate` 里，见 externaldb。
     manifest = build_manifest(name=name, slug=slug, db_mode=db_mode,
-                              services=services, infra=infra, dbs=dbs)
+                              services=services, infra=infra, dbs=dbs, comps=comps)
     problems = validate(manifest_from_v2(manifest), require_ports=False)
     if problems:
         raise DeployError("导入清单还有未解决的问题：" + "；".join(problems), status=400)
@@ -90,6 +99,7 @@ async def create_from_probe(session_factory, *, probe_id: str, name: str, slug: 
         session_factory, name=name, slug=slug, scale=IMPORTED_STACK, stack=IMPORTED_STACK,
         origin="import:zip",
         materialize=_materializer(tree_root),
-        manifest=manifest, db_passwords=db_passwords, owner_user_id=owner_user_id)
+        manifest=manifest, db_passwords=db_passwords,
+        comp_passwords=comp_passwords, owner_user_id=owner_user_id)
     probe.drop(probe_id)          # 创建成功即收尾，暂存树不再需要
     return app

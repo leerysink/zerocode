@@ -8,7 +8,7 @@ import datetime, json, re, shutil
 from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from app.deploy import externaldb, provision, scaffold, sqlrun
+from app.deploy import components, externaldb, provision, scaffold, sqlrun
 from app.deploy import gateway_routes
 from app.deploy.errors import DeployError
 from app.deploy.manifest import (IMPORTED_STACK, SCHEMA_V1, SCHEMA_V2, load_manifest)   # 栈键与清单 schema 的单点定义
@@ -149,7 +149,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
                              origin: str | None = None, materialize=None,
                              owner_user_id: int | None = None,
                              manifest: dict | None = None,
-                             db_passwords: dict | None = None) -> dict:
+                             db_passwords: dict | None = None,
+                             comp_passwords: dict | None = None) -> dict:
     """原子创建一个应用工程：任一步失败即回滚（平台记录 + 供给 + 目录），抛 DeployError。
 
     `materialize(root_path, mapping)`：铺源钩子。默认走栈模板渲染；商店安装传自己的闭包
@@ -190,6 +191,8 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
     provisioned_ok = False   # 本流是否真的供给过 dev 库：回滚只允许删本流自己建的东西（I-1）
     # 外部直连时本流登记过的环境：回滚删的是**凭据登记**，绝不是客户的库（ADR-0083）。
     registered_envs: list[str] = []
+    # 本流登记过的外部组件凭据（组件名, 环境）：回滚同样只删登记（票 002）。
+    comp_registered: list[tuple[str, str]] = []
     # 判据来自清单本身而不是调用方给的一个开关——否则它可以被绕过。
     external = imported and externaldb.is_external(manifest)
     try:
@@ -256,22 +259,39 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
         if not (cred or {}).get("db") or not (cred or {}).get("password"):
             raise DeployError("外部库登记的凭据不完整（库名 / 账号 / 口令缺一不可）" if external
                               else "数据库供给结果不完整", status=500)
+        # 外部组件凭据登记（票 002）：与库同一条凭据库，kind = 组件名（ADR-0090）。
+        # `comp_passwords` 形如 `{组件名: {dev: 口令, prod: 口令}}`；口令只进凭据库。
+        for comp_name, sides in (manifest.get("comps") or {}).items():
+            if not isinstance(sides, dict):
+                continue
+            for env in externaldb.ENVS:
+                conn = sides.get(env) if isinstance(sides.get(env), dict) else None
+                if not conn:
+                    continue
+                pw = ((comp_passwords or {}).get(comp_name) or {}).get(env) or ""
+                await provision.register_cred(
+                    session_factory, slug, env,
+                    components.cred_from_raw(conn, pw, env), kind=comp_name)
+                comp_registered.append((comp_name, env))
         from app.deploy.compose import ensure_deploy_files   # 延迟导入避免环
         ensure_deploy_files(root_path, meta, creds if external else {"dev": cred})
         return app
     except DeployError:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,
-                        provisioned=provisioned_ok, registered=registered_envs)
+                        provisioned=provisioned_ok, registered=registered_envs,
+                        registered_comps=comp_registered)
         raise
     except Exception as e:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,
-                        provisioned=provisioned_ok, registered=registered_envs)
+                        provisioned=provisioned_ok, registered=registered_envs,
+                        registered_comps=comp_registered)
         raise DeployError(f"创建应用失败: {e}") from e
 
 
 async def _rollback(session_factory, root_path: Path, slug: str, app_id: int | None,
                     workspace_id: int | None, provisioned: bool,
-                    registered: list[str] | None = None) -> None:
+                    registered: list[str] | None = None,
+                    registered_comps: list[tuple[str, str]] | None = None) -> None:
     """失败回滚：各步互不阻断。删除范围严格限定本流自己的产物——
     app_project 按 id、workspace 按本流登记的 workspace_id（不按 root_path，避免删掉
     并发窗口内他人插入的同路径行）、库/角色/凭据仅在本流真的供给过时才 drop_env。
@@ -294,6 +314,11 @@ async def _rollback(session_factory, root_path: Path, slug: str, app_id: int | N
     for env in registered or []:
         try:
             await provision.forget_cred(session_factory, slug, env)
+        except Exception:
+            pass
+    for comp_name, env in registered_comps or []:
+        try:
+            await provision.forget_cred(session_factory, slug, env, kind=comp_name)
         except Exception:
             pass
     if provisioned:
@@ -623,6 +648,14 @@ async def delete_app(session_factory, app_id: int) -> dict:
                 await provision.forget_cred(session_factory, snap["slug"], env)
             except Exception:
                 pass       # 口令回收失败不许把「删得掉的应用」变成删不掉
+    # 外部组件凭据（票 002）：应用没了以后没有读者会再需要它，按组件 kind 一并回收。
+    # 只删平台凭据登记，绝不碰外部组件本身（US-15）。
+    for comp_name in ((getattr(m, "comps", None) or {}) if m is not None else {}):
+        for env in externaldb.ENVS:
+            try:
+                await provision.forget_cred(session_factory, snap["slug"], env, kind=comp_name)
+            except Exception:
+                pass
     return snap
 
 

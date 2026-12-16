@@ -50,7 +50,9 @@ class ImportIn(BaseModel):
     """导入创建的请求体：services/infra 是**用户确认后的清单**，不是探测原样回传——
     向导里改过的值以此为准，探针只负责给出暂存树与草稿。
     `dbs` 是外部直连的连接描述（**不含口令**，它会原样进 `app.json`）；
-    `db_passwords` 按环境给口令，只进平台凭据库，永不落进工作区。"""
+    `db_passwords` 按环境给口令，只进平台凭据库，永不落进工作区。
+    `comps` 是外部组件（RabbitMQ / Kafka / ES / MongoDB）的连接描述，同样不含口令；
+    `comp_passwords` 形如 `{组件名: {dev: 口令, prod: 口令}}`，只进平台凭据库。"""
     probe_id: str
     name: str
     slug: str
@@ -59,6 +61,8 @@ class ImportIn(BaseModel):
     infra: list[dict] = []
     dbs: dict = {}
     db_passwords: dict = {}
+    comps: dict = {}
+    comp_passwords: dict = {}
 
 
 class ExternalConnectionsIn(BaseModel):
@@ -202,6 +206,7 @@ async def create_imported_app(request: Request, body: ImportIn):
             request.app.state.session_factory, probe_id=body.probe_id, name=body.name,
             slug=body.slug, db_mode=body.db_mode, services=body.services, infra=body.infra,
             dbs=body.dbs, db_passwords=body.db_passwords,
+            comps=body.comps, comp_passwords=body.comp_passwords,
             owner_user_id=request.state.actor["id"])
     except DeployError as e:
         raise _http(e)
