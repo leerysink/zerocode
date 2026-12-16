@@ -101,7 +101,7 @@ export function validateDraft(draft, form = {}) {
  * 外部直连时带上 `dbs`（连接描述，**不含口令**）与 `db_passwords`（口令单独走一个键，
  * 后端只把它写进平台凭据库，绝不落进 app.json——那份文件在工作区里，AI 读得到）。
  */
-export function createPayload({ probeId, name, slug, dbMode, draft, conns, passwords }) {
+export function createPayload({ probeId, name, slug, dbMode, draft, conns, passwords, comps = [] }) {
   const payload = {
     probe_id: probeId,
     name: (name || '').trim(),
@@ -114,6 +114,12 @@ export function createPayload({ probeId, name, slug, dbMode, draft, conns, passw
     const { dbs, db_passwords: pw } = connectionPayload(conns, passwords)
     payload.dbs = dbs
     payload.db_passwords = pw
+  }
+  // 外部组件（票 006）：不填时载荷与今天逐字段相同；填了才带 comps / comp_passwords。
+  const comp = compPayload(comps)
+  if (Object.keys(comp.comps).length) {
+    payload.comps = comp.comps
+    payload.comp_passwords = comp.comp_passwords
   }
   return payload
 }

@@ -5,10 +5,11 @@
 // 只是为了把按钮按住、把话说给人看。创建动作在票 003 接入，这里 emit `confirmed` 交回父级。
 import { computed, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
-import { probeImport, probeImportConnections } from '../api'
+import { probeImport, probeImportConnections, probeImportComponents } from '../api'
 import {
-  DB_MODES, confirmCount, connectionPayload, connectionProblems, createPayload, draftRows,
-  emptyConn, formatBytes, preflightLines, skippedGroups, validateDraft,
+  COMP_ENGINES, DB_MODES, compPayload, compProblems, compReportLines, confirmCount,
+  connectionPayload, connectionProblems, createPayload, draftRows, emptyComp, emptyCompConn,
+  emptyConn, engineOf, formatBytes, preflightLines, skippedGroups, validateDraft,
 } from '../utils/importForm'
 
 const props = defineProps({ open: { type: Boolean, default: false } })
@@ -24,6 +25,46 @@ const conns = reactive({ dev: emptyConn(), prod: emptyConn() })
 const passwords = reactive({ dev: '', prod: '' })
 const checking = ref(false)
 const report = ref(null)
+// 外部组件（票 006，可选）：口令与连接描述分开存，口令永不进清单载荷。
+const compItems = ref([])
+const compReport = ref({})
+const compChecking = ref(false)
+const compBad = computed(() => compProblems(compItems.value))
+
+function compLinesOf(item) {
+  return compReportLines(compReport.value?.[String(item?.name || '').trim()])
+}
+
+function addComp() {
+  compItems.value = [...compItems.value, emptyComp()]
+}
+
+function removeComp(idx) {
+  compItems.value = compItems.value.filter((_, i) => i !== idx)
+}
+
+function changeCompEngine(item, engine) {
+  item.engine = engine
+  item.dev = emptyCompConn(engine)
+  item.prod = emptyCompConn(engine)
+}
+
+async function checkComponents() {
+  if (compBad.value.length) {
+    message.error(compBad.value[0])
+    return
+  }
+  compChecking.value = true
+  try {
+    const { data } = await probeImportComponents(compPayload(compItems.value))
+    compReport.value = data || {}
+  } catch (e) {
+    compReport.value = {}
+    message.error(e?.response?.data?.detail || '外部组件预检失败')
+  } finally {
+    compChecking.value = false
+  }
+}
 
 const rows = computed(() => draftRows(draft.value))
 const skipped = computed(() => skippedGroups(draft.value?.skipped || []))
@@ -33,6 +74,7 @@ const connProblems = computed(() => (isExternal.value
 const problems = computed(() => [
   ...(draft.value ? validateDraft(draft.value, form.value) : []),
   ...(step.value === 1 ? connProblems.value : []),
+  ...(step.value === 1 ? compBad.value : []),
 ])
 const pending = computed(() => confirmCount(draft.value))
 const skippedTotal = computed(() => skipped.value.artifact.length + skipped.value.secret.length
@@ -67,6 +109,8 @@ function reset() {
   Object.assign(conns, { dev: emptyConn(), prod: emptyConn() })
   Object.assign(passwords, { dev: '', prod: '' })
   report.value = null
+  compItems.value = []
+  compReport.value = {}
 }
 
 function close() {
@@ -101,13 +145,15 @@ function submit() {
   if (problems.value.length) return
   emit('confirmed', createPayload({
     probeId: probeId.value, name: form.value.name, slug: form.value.slug, draft: draft.value,
-    dbMode: form.value.dbMode, conns, passwords,
+    dbMode: form.value.dbMode, conns, passwords, comps: compItems.value,
   }))
 }
 
 defineExpose({
   step, draft, probeId, form, problems, pending, upload, onPick, submit, reset, close,
   conns, passwords, report, checking, preflight, isExternal, connProblems, checkConnections,
+  compItems, compReport, compBad, compChecking, addComp, removeComp, changeCompEngine,
+  checkComponents, compLinesOf,
 })
 </script>
 
@@ -229,6 +275,52 @@ defineExpose({
         </ul>
         <p v-if="connProblems.length" class="zc-import-conn-bad">
           {{ connProblems.join('；') }}
+        </p>
+      </div>
+
+      <div class="zc-import-comps">
+        <h4>外部组件（可选）</h4>
+        <p class="zc-tip">
+          项目连着已有的 RabbitMQ / Kafka / Elasticsearch / MongoDB？在这里填连接；口令只写不读，
+          保存在平台凭据库，不进清单。平台不起这些容器。
+        </p>
+        <div v-for="(item, idx) in compItems" :key="idx" class="zc-import-comp" data-test="wiz-comp">
+          <div class="zc-import-comp-head">
+            <input :value="item.name" data-test="wiz-comp-name" placeholder="组件名（如 mq）"
+                   @input="item.name = $event.target.value">
+            <select :value="item.engine" data-test="wiz-comp-engine"
+                    @change="changeCompEngine(item, $event.target.value)">
+              <option v-for="e in COMP_ENGINES" :key="e.value" :value="e.value">{{ e.label }}</option>
+            </select>
+            <button type="button" data-test="wiz-comp-remove" @click="removeComp(idx)">删除</button>
+          </div>
+          <div v-for="env in ['dev', 'prod']" :key="env" class="zc-import-conn">
+            <span class="zc-import-conn-env">{{ env }}</span>
+            <label>地址<input :value="item[env].host" :data-test="`wiz-host-${env}`" placeholder="10.0.0.5"
+                             @input="item[env].host = $event.target.value"></label>
+            <label>端口<input :value="item[env].port" size="6"
+                             @input="item[env].port = $event.target.value"></label>
+            <label>账号<input :value="item[env].user"
+                             @input="item[env].user = $event.target.value"></label>
+            <label v-if="engineOf(item.engine).isoKey">{{ engineOf(item.engine).isoLabel }}
+              <input :value="item[env][engineOf(item.engine).isoKey]" :data-test="`wiz-iso-${env}`"
+                     @input="item[env][engineOf(item.engine).isoKey] = $event.target.value"></label>
+            <label class="wide">容器视角地址
+              <input :value="item[env].container_host"
+                     @input="item[env].container_host = $event.target.value"></label>
+            <label>口令
+              <input type="password" :value="item.passwords[env]" :data-test="`wiz-pw-${env}`"
+                     placeholder="只写不读" @input="item.passwords[env] = $event.target.value"></label>
+          </div>
+          <ul v-if="compLinesOf(item).length" class="zc-import-preflight">
+            <li v-for="(l, i) in compLinesOf(item)" :key="i" :class="l.ok ? 'ok' : 'bad'">{{ l.text }}</li>
+          </ul>
+        </div>
+        <button type="button" data-test="wiz-comp-add" @click="addComp">＋ 添加组件</button>
+        <button type="button" data-test="wiz-comp-probe" :disabled="compChecking"
+                @click="checkComponents">{{ compChecking ? '预检中…' : '测试外部组件连通性' }}</button>
+        <p v-if="compBad.length" class="zc-import-conn-bad" data-test="wiz-comp-bad">
+          {{ compBad.join('；') }}
         </p>
       </div>
 

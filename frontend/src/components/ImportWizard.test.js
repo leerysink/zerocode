@@ -7,7 +7,7 @@ import { h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const mocks = vi.hoisted(() => ({
-  api: { probeImport: vi.fn(), probeImportConnections: vi.fn() },
+  api: { probeImport: vi.fn(), probeImportConnections: vi.fn(), probeImportComponents: vi.fn() },
   antd: { message: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } },
 }))
 vi.mock('../api', () => mocks.api)
@@ -317,5 +317,79 @@ describe('外部直连：连接表单与两侧预检（票 010-E）', () => {
     expect(w.vm.conns.dev.host).toBe('')
     expect(w.vm.report).toBeNull()
     expect(w.vm.form.dbMode).toBe('')
+  })
+})
+
+describe('外部组件（可选，票 006）', () => {
+  async function ready() {
+    mocks.api.probeImport.mockResolvedValue({ data: DRAFT })
+    const w = mountWizard()
+    await w.vm.upload({ name: 'x.zip' })
+    await flushPromises()
+    w.vm.form.name = '订单中心'
+    w.vm.form.slug = 'order'
+    await flushPromises()
+    return w
+  }
+
+  it('不填组件时提交载荷与今天逐字段相同（不带 comps / comp_passwords）', async () => {
+    const w = await ready()
+    await w.findAll('.stub-btn').at(-1).trigger('click')
+    const [payload] = w.emitted('confirmed')[0]
+    expect(payload).not.toHaveProperty('comps')
+    expect(payload).not.toHaveProperty('comp_passwords')
+  })
+
+  it('加一个组件并提交：comps/comp_passwords 进载荷，口令不进 comps', async () => {
+    const w = await ready()
+    await w.find('[data-test="wiz-comp-add"]').trigger('click')
+    await w.find('[data-test="wiz-comp-name"]').setValue('mq')
+    await w.find('[data-test="wiz-host-dev"]').setValue('10.0.0.5')
+    await w.find('[data-test="wiz-iso-dev"]').setValue('/dev')
+    await w.find('[data-test="wiz-host-prod"]').setValue('10.0.1.5')
+    await w.find('[data-test="wiz-iso-prod"]').setValue('/prod')
+    await w.find('[data-test="wiz-pw-dev"]').setValue('secret')
+    await flushPromises()
+    await w.findAll('.stub-btn').at(-1).trigger('click')
+    const [payload] = w.emitted('confirmed')[0]
+    expect(payload.comps.mq.dev).toEqual({
+      host: '10.0.0.5', port: 5672, vhost: '/dev',
+      container_host: 'host.docker.internal', engine: 'rabbitmq',
+    })
+    expect(payload.comps.mq.prod.vhost).toBe('/prod')
+    expect(JSON.stringify(payload.comps)).not.toContain('secret')
+    expect(payload.comp_passwords).toEqual({ mq: { dev: 'secret' } })
+  })
+
+  it('预检调用 probeImportComponents 并把结果画出来', async () => {
+    mocks.api.probeImportComponents.mockResolvedValue({
+      data: {
+        mq: {
+          ok: false, message: '组件 mq 的 prod 侧预检没通过',
+          host: { dev: { ok: true, layer: 'tcp' } },
+          container: { dev: { ok: true, layer: 'tcp' } },
+        },
+      },
+    })
+    const w = await ready()
+    await w.find('[data-test="wiz-comp-add"]').trigger('click')
+    await w.find('[data-test="wiz-comp-name"]').setValue('mq')
+    await w.find('[data-test="wiz-host-dev"]').setValue('10.0.0.5')
+    await w.find('[data-test="wiz-host-prod"]').setValue('10.0.1.5')
+    await w.find('[data-test="wiz-comp-probe"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.probeImportComponents).toHaveBeenCalledTimes(1)
+    const report = w.find('.zc-import-comps .zc-import-preflight').text()
+    expect(report).toContain('mq')
+  })
+
+  it('组件不合法时「确认清单」按住并显示原因', async () => {
+    const w = await ready()
+    await w.find('[data-test="wiz-comp-add"]').trigger('click')
+    await w.find('[data-test="wiz-comp-name"]').setValue('mq')
+    await flushPromises()
+    const btn = w.findAll('.stub-btn').at(-1)
+    expect(btn.attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="wiz-comp-bad"]').text()).toContain('dev 侧缺少地址')
   })
 })
