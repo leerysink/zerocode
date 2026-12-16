@@ -593,23 +593,18 @@ def env_lines(m: Manifest) -> list[str]:
 def comp_env_lines(m: Manifest, comps_creds: dict) -> list[str]:
     """已声明组件在 .env 里的口令行（每组件每环境一行，真值只落 deploy/.env）。
 
-    缺口令 fail-closed：不渲染成空串、也不回落另一侧的口令；报出组件与侧别，文案不带值。
-    免认证组件（user 为空）允许空口令行（仍写出键名，免得 compose 报变量未定义）。
+    缺口令 fail-closed（US-16）：不渲染成空串、也不回落另一侧的口令；报出组件与侧别，文案不带值。
     """
     lines: list[str] = []
     for name in (m.comps or {}):
-        sides = (m.comps or {}).get(name) or {}
         for env in ("dev", "prod"):
-            conn = sides.get(env) if isinstance(sides, dict) else None
             cred = ((comps_creds or {}).get(name) or {}).get(env)
             if not isinstance(cred, dict):
                 raise DeployError(
                     f"外部组件 {name} 的 {env} 侧凭据还没登记——请在应用页「外部组件」区补填口令")
             pw = str(cred.get("password") or "")
-            user = str((conn or {}).get("user") or "").strip()
-            if not pw and user:
+            if not pw:
                 raise DeployError(
-                    f"外部组件 {name} 的 {env} 侧口令还没登记（账号 {user} 已填、口令为空）——"
-                    f"请在应用页「外部组件」区补填")
+                    f"外部组件 {name} 的 {env} 侧口令还没登记——请在应用页「外部组件」区补填口令")
             lines.append(f"{components.comp_env_key(name, env)}={pw}")
     return lines

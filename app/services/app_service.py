@@ -122,7 +122,9 @@ async def update_components(session_factory, app: dict, root: Path, comps,
     """应用页写外部组件：改 `app.json` 的 `comps`，同步登记/回收组件凭据（票 005）。
 
     判据先于副作用：原样判（口令形态键 / 隔离判据）→ 组装清单再全量 `validate` →
-    写清单 → 登记/轮换口令 → 回收被删组件。口令只写不读：缺省（None）不改既有口令。
+    改凭据 → 写清单 → 回收被删组件。口径：口令只写不读（缺省 None = 不改既有口令）。
+    落盘不是事务（凭据在 app_config、清单在文件），失败按开工前快照补偿回去——
+    宁可报错回到原状，也不交付「清单已换、凭据半套」的中间态。
     `app.json` 在工作台 / AI / 文件 API 三处禁写——本函数是人改清单的正规通道。
     """
     if app.get("stack") != IMPORTED_STACK:
@@ -131,6 +133,8 @@ async def update_components(session_factory, app: dict, root: Path, comps,
     problems = components.component_problems(comps)
     if problems:
         raise DeployError("外部组件还有未解决的问题：" + "；".join(problems), status=400)
+    app_json = root / "app.json"
+    old_text = app_json.read_text(encoding="utf-8")
     meta = load_app_json(root)
     new_meta = {**meta, "comps": components.clean_comps(comps)}
     problems = validate(manifest_from_v2(new_meta))
@@ -139,23 +143,42 @@ async def update_components(session_factory, app: dict, root: Path, comps,
     slug = app.get("slug") or ""
     old_comps = meta.get("comps") if isinstance(meta.get("comps"), dict) else {}
     old_names, new_names = set(old_comps), set(new_meta["comps"])
-    (root / "app.json").write_text(
-        json.dumps(new_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
-    for name in sorted(old_names - new_names):
-        for env in externaldb.ENVS:
-            await provision.forget_cred(session_factory, slug, env, kind=name)
+    touched = sorted(old_names | new_names)
+    snapshot = {(name, env): await provision.read_cred(session_factory, slug, env, kind=name)
+                for name in touched for env in externaldb.ENVS}
     provided = comp_passwords if isinstance(comp_passwords, dict) else {}
-    for name, sides in new_meta["comps"].items():
-        for env in externaldb.ENVS:
-            conn = (sides or {}).get(env) if isinstance(sides, dict) else None
-            if not isinstance(conn, dict):
-                continue
-            old_cred = await provision.read_cred(session_factory, slug, env, kind=name)
-            pw_in = (provided.get(name) or {}).get(env) if isinstance(provided.get(name), dict) \
-                else None
-            pw = str(pw_in) if pw_in is not None else str((old_cred or {}).get("password") or "")
-            await provision.register_cred(
-                session_factory, slug, env, components.cred_from_raw(conn, pw, env), kind=name)
+    try:
+        for name, sides in new_meta["comps"].items():
+            for env in externaldb.ENVS:
+                conn = (sides or {}).get(env) if isinstance(sides, dict) else None
+                if not isinstance(conn, dict):
+                    continue
+                pw_in = ((provided.get(name) or {}).get(env)
+                         if isinstance(provided.get(name), dict) else None)
+                pw = (str(pw_in) if pw_in is not None
+                      else str((snapshot.get((name, env)) or {}).get("password") or ""))
+                await provision.register_cred(
+                    session_factory, slug, env,
+                    components.cred_from_raw(conn, pw, env), kind=name)
+        app_json.write_text(json.dumps(new_meta, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8", newline="")
+        for name in sorted(old_names - new_names):
+            for env in externaldb.ENVS:
+                await provision.forget_cred(session_factory, slug, env, kind=name)
+    except Exception:
+        try:
+            app_json.write_text(old_text, encoding="utf-8", newline="")
+        except Exception:
+            pass
+        for (name, env), old in snapshot.items():
+            try:
+                if old is None:
+                    await provision.forget_cred(session_factory, slug, env, kind=name)
+                else:
+                    await provision.register_cred(session_factory, slug, env, old, kind=name)
+            except Exception:
+                pass
+        raise
     return await read_components(session_factory, app, root)
 
 

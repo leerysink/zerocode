@@ -62,6 +62,20 @@ async def test_container_side_probe_runs_nc_inside_the_network(monkeypatch):
     assert "mq-dev.internal" in joined and "5672" in joined
 
 
+async def test_container_probe_quotes_the_host_against_shell_injection(monkeypatch):
+    import shlex
+    seen = {}
+
+    async def rec(*args, **kw):
+        seen["args"] = args
+        return 0, ""
+    monkeypatch.setattr(externaldb, "_docker", rec)
+    bad = {**MQ["dev"], "container_host": "x; touch /tmp/pwn; echo y"}
+    await components.probe_container_side("dev", bad)
+    joined = " ".join(seen["args"])
+    assert shlex.quote("x; touch /tmp/pwn; echo y") in joined, joined
+
+
 async def test_container_side_probe_reports_nonzero_as_failure(monkeypatch):
     async def rec(*args, **kw):
         return 1, "nc: bad address 'mq-dev.internal'"

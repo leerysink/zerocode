@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import re
 
-# kind 只接受小写标识符段：kind 里带点会把 `{kind}cred.{slug}.{env}` 的三段形态打穿。
-_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,38}$")
+# kind 与组件名同族规则（manifest._SERVICE_NAME_RE）：ADR-0090 的口径是「kind = 组件名」，
+# 两处规则不一致会让合法组件名（带连字符 / 40 位）在登记凭据时炸成 ValueError。
+_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 
 
 def cred_key(slug: str, env: str, kind: str = "db") -> str:

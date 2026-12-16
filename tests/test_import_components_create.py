@@ -115,6 +115,23 @@ async def test_import_with_component_stores_clean_comps_and_registers_credential
         await client.delete(f"/api/apps/{app['id']}")
 
 
+async def test_component_name_with_hyphen_creates_and_registers_credential(client, apps_root):
+    comps = {"my-mq": {"dev": dict(COMP_DEV), "prod": dict(COMP_PROD)}}
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=comp_body(
+        pid, comps=comps, comp_passwords={"my-mq": {"dev": "a-pw", "prod": "b-pw"}}, slug="exthyp"))
+    assert r.status_code == 201, r.text
+    app = r.json()
+    try:
+        cred = await provision.read_cred(
+            client.app.state.session_factory, "exthyp", "dev", "my-mq")
+        assert cred["password"] == "a-pw"
+        r2 = await client.get(f"/api/apps/{app['id']}/components")
+        assert r2.status_code == 200 and r2.json()["credentials"]["my-mq"]["dev"] is True
+    finally:
+        await client.delete(f"/api/apps/{app['id']}")
+
+
 # ---- 反向：判据不成立在副作用之前被拒 ----
 
 async def test_password_like_key_in_component_is_refused_without_side_effects(client, apps_root):

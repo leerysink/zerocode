@@ -22,6 +22,14 @@ def test_kind_must_be_a_single_token():
             creds.cred_key("acme", "dev", bad)
 
 
+def test_kind_accepts_the_component_name_charset():
+    """kind = 组件名（ADR-0090）：组件名允许连字符与 40 位，凭据 key 规则必须同族。"""
+    assert creds.cred_key("acme", "dev", "my-mq") == "my-mqcred.acme.dev"
+    assert creds.is_cred_key("my-mqcred.acme.dev")
+    long40 = "a" + "b" * 39
+    assert creds.cred_key("acme", "dev", long40) == f"{long40}cred.acme.dev"
+
+
 def test_is_cred_key_recognizes_every_kind_and_nothing_else():
     for kind in ("db", "mq", "rabbitmq"):
         assert creds.is_cred_key(creds.cred_key("acme", "dev", kind)), kind

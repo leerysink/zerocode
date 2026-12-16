@@ -257,12 +257,13 @@ async def probe_host_side(env: str, conn: dict, *, timeout=None) -> dict:
 
 async def probe_container_side(env: str, conn: dict, *, timeout=None) -> dict:
     """容器命名空间：一次性容器里 `nc -z` 探端口（不握手）。"""
+    import shlex
     timeout = externaldb.PROBE_TIMEOUT if timeout is None else timeout
     from app.deploy import sqlrun
     await externaldb._prepare_probe_image()
-    host = (str((conn or {}).get("container_host") or "").strip()
-            or externaldb.DEFAULT_CONTAINER_HOST)
-    port = _probe_port(conn, "container_port")
+    host = shlex.quote(
+        str((conn or {}).get("container_host") or "").strip() or externaldb.DEFAULT_CONTAINER_HOST)
+    port = int(_probe_port(conn, "container_port") or 0)
     args = ("run", "--rm", "--network", "zcnet", "--entrypoint", "sh", sqlrun.IMAGE,
             "-c", f"nc -z -w {int(timeout) or 5} {host} {port}")
     code, out = await externaldb._with_deadline(externaldb._docker(*args), timeout + 12)

@@ -186,3 +186,15 @@ def test_empty_password_does_not_fall_back_to_the_other_side():
     msg = str(ei.value)
     assert "mq" in msg and "dev" in msg, msg
     assert "prodpw" not in msg, "报错文本不回显口令"
+
+
+def test_rendered_compose_references_only_variables_the_env_provides():
+    """US-08：compose 里每个 `${VAR}` 都要有出处（.env 或平台固定键）——漏写就是静默展空。"""
+    import re
+    m = manifest()
+    env_text = compose.render_env(m, _creds())
+    provided = {line.split("=", 1)[0] for line in env_text.splitlines() if "=" in line}
+    provided |= {"PROD_VERSION"}
+    for text in (compose.render_dev_compose(m), compose.render_prod_compose(m)):
+        refs = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text))
+        assert refs <= provided, refs - provided

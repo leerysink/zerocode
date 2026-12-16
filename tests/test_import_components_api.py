@@ -184,3 +184,35 @@ async def test_components_endpoints_are_owner_only(client, apps_root):
             assert r.status_code == 404, r.text
     finally:
         await client.delete(f"/api/apps/{app['id']}")
+
+
+async def test_put_components_rolls_back_on_midway_failure(client, apps_root, monkeypatch):
+    """落盘不是事务：第二笔凭据写挂时必须回到原状（清单原文 + 旧口令），不留半套状态。"""
+    app = await make_app(client, slug="compfail")
+    try:
+        before = (apps_root / "compfail" / "app.json").read_text(encoding="utf-8")
+        real = provision.register_cred
+        calls = {"n": 0}
+
+        async def flaky(*a, **kw):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("db 抖了")
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(provision, "register_cred", flaky)
+        new_dev = {**COMP_DEV, "host": "10.0.0.55"}
+        with pytest.raises(Exception):
+            await client.put(f"/api/apps/{app['id']}/components", json={
+                "comps": {"mq": {"dev": new_dev, "prod": dict(COMP_PROD)}},
+                "comp_passwords": {"mq": {"dev": "new-pw"}},
+            })
+        monkeypatch.setattr(provision, "register_cred", real)
+        assert (apps_root / "compfail" / "app.json").read_text(encoding="utf-8") == before
+        sf = client.app.state.session_factory
+        dev_cred = await provision.read_cred(sf, "compfail", "dev", "mq")
+        prod_cred = await provision.read_cred(sf, "compfail", "prod", "mq")
+        assert dev_cred["password"] == "mq-dev-pw" and dev_cred["host"] == "10.0.0.5"
+        assert prod_cred["password"] == "mq-prod-pw"
+    finally:
+        await client.delete(f"/api/apps/{app['id']}")
