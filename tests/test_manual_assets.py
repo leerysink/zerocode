@@ -11,6 +11,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 MANUAL = REPO / "docs" / "user-manual.md"
 README = REPO / "README.md"
+README_TECH = REPO / "README-tech.md"
+DOCS_WITH_IMAGES = (MANUAL, README, README_TECH)
 
 # 刻意不配图的章节：1 上手前三件事（纯概念）、19 常见问题、20 端口与目录约定
 FIGURELESS_CHAPTERS = {"1", "19", "20"}
@@ -49,7 +51,7 @@ def _chapters_without_figure() -> set[str]:
 def test_every_manual_and_readme_image_exists():
     broken = [
         f"{doc.name}:{line} -> {target}"
-        for doc in (MANUAL, README)
+        for doc in DOCS_WITH_IMAGES
         for line, target, _ in _refs(doc)
         if not (doc.parent / target).resolve().exists()
     ]
@@ -64,7 +66,7 @@ def test_only_deliberately_textual_chapters_lack_figures():
 def test_no_unreferenced_image_lurks_in_docs_images():
     referenced = {
         (doc.parent / target).resolve()
-        for doc in (MANUAL, README)
+        for doc in DOCS_WITH_IMAGES
         for _, target, _ in _refs(doc)
     }
     orphans = [
