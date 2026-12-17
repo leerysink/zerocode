@@ -8,8 +8,9 @@ from app.im import service as im_service
 from app.im.protocol import InboundMessage
 
 
-def done(content):
-    return [{"type": "done", "message": {"role": "assistant", "content": content, "tool_calls": None}}]
+def done(content, tool_calls=None):
+    return [{"type": "done", "message": {"role": "assistant", "content": content,
+                                         "tool_calls": tool_calls}}]
 
 
 class FakeAdapter:
@@ -167,3 +168,39 @@ async def test_dm_while_running_queues_steering_and_deleted_session_hint(client,
                        sender_id="ou_owner", text="还在吗"))
     assert len(_dm_texts(adapter)) == n_before + 1
     assert "群里" in _dm_texts(adapter)[-1]
+
+
+async def test_dm_triggered_run_ask_stays_in_dm(client, tmp_path):
+    import json as _json
+
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path)
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第一次完成")])
+    await im_service.handle_inbound(
+        app.state, app.state.hub, mgr,
+        InboundMessage(channel="feishu", chat_id="oc_group", chat_type="group",
+                       sender_id="ou_owner", text="请修复导出", msg_id="om_1"))
+    assert await _wait_for(lambda: any("任务完成" in t for t in _dm_texts(adapter)))
+
+    # 私聊续聊触发的 run：ask_user 发到私聊（不再发群），私聊回复兑现
+    app.state.llm_factory = lambda cfg: ScriptedLLM([
+        done(None, [{"id": "c1", "function": {
+            "name": "ask_user",
+            "arguments": _json.dumps({"question": "用哪种方案？", "options": [
+                {"label": "方案A"}, {"label": "方案B"}]})}}]),
+        done("按方案A改完"),
+    ])
+    await im_service.handle_inbound(
+        app.state, app.state.hub, mgr,
+        InboundMessage(channel="feishu", chat_id="oc_dm", chat_type="single",
+                       sender_id="ou_owner", text="再帮我改一下 XX", msg_id="om_dm1"))
+    assert await _wait_for(lambda: any("需要你回答" in t for t in _dm_texts(adapter)))
+    hub = app.state.hub
+    assert await _wait_for(lambda: bool(hub.pending_asks))
+    await im_service.handle_inbound(
+        app.state, hub, mgr,
+        InboundMessage(channel="feishu", chat_id="oc_dm", chat_type="single",
+                       sender_id="ou_owner", text="1", msg_id="om_dm2"))
+    assert await _wait_for(lambda: any("按方案A改完" in t for t in _dm_texts(adapter)))
+    assert not any("需要你回答" in s[1] for s in adapter.sent if s[2] == "group")
+    assert not any("按方案A改完" in s[1] for s in adapter.sent if s[2] == "group")

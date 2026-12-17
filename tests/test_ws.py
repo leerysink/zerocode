@@ -1117,7 +1117,8 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
 
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
-                     deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None):
+                     deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None,
+                     read_only=False):
             self.get_cfg = config_provider
             self.send = send
             captured.update(hub=deploy_hub, tasks=dev_tasks, model_cfg=model_cfg)
@@ -1178,7 +1179,8 @@ def test_ws_confirm_switch_can_be_turned_off_from_config(client, monkeypatch):
 
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
-                     deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None):
+                     deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None,
+                     read_only=False):
             self.get_cfg = config_provider
             self.send = send
 

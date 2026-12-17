@@ -19,7 +19,7 @@ from app.agent.browser_session_tools import (build_browser_session_prompt, close
 from app.agent.web_tools import build_web_prompt, build_web_session_prompt
 from app.agent.python_tools import build_python_prompt, cleanup_run_scratch
 from app.agent.db_tools import db_confirm_summary
-from app.agent.prompts import build_app_prompt_blocks, build_clarify_prompt, build_system_prompt
+from app.agent.prompts import build_app_prompt_blocks, build_clarify_prompt, build_qa_prompt, build_system_prompt
 from app.agent import clarify as _cl
 from app.agent import registry as _registry
 from app.agent.tools import ToolContext, ToolError, execute_tool
@@ -147,7 +147,7 @@ def _normalize_questions(args: dict) -> list[dict]:
 
 class AgentRunner:
     def __init__(self, session_factory, llm, config_provider, send, ask, confirm, pop_pending=None,
-                 deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None):
+                 deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None, read_only=False):
         self.sf = session_factory
         self.llm = llm
         self.get_config = config_provider
@@ -169,6 +169,9 @@ class AgentRunner:
         # 用户点过「自行决定」的会话不再强制澄清，跨 run 生效。缺省 None = 不接线
         # （既有调用方与单测的原签名可用，此时解除只在本轮内有效）。
         self.clarify_waived = clarify_waived
+        # IM 群内只读问答（规格 docs/specs/2026-12-17-im-group-qa.md US-07/08）：True 时工具面走
+        # 子 run 只读白名单、澄清门禁关闭、提示不注入写工具/沙箱块并追加问答指引；默认 False 零变化。
+        self.read_only = read_only
         # 本轮历史已内联的图片原始字节合计（_history 构建时写入）：插话带图与历史共用
         # 同一份 MAX_INLINE_BYTES 预算，否则一次运行的内联总量可以越过上限
         self._inline_used = 0
@@ -443,7 +446,9 @@ class AgentRunner:
         system_text = build_system_prompt(str(root), datetime.date.today().isoformat(),
                                           app_contract=build_app_contract(root), skills=skills,
                                           preview=preview,
-                                          clarify=build_clarify_prompt() if _cl.enabled(cfg) else None)
+                                          clarify=(build_clarify_prompt()
+                                                   if (_cl.enabled(cfg) and not self.read_only)
+                                                   else None))
         if summary:
             system_text += f"\n\n<context_summary>\n{summary}\n</context_summary>"
         # 当前任务清单回灌：todo_write 调用会被历史窗口截掉，模型跨运行就"看不见"清单，
@@ -553,27 +558,36 @@ class AgentRunner:
         # 非应用工作区一个 preview_* 都不给模型看——不给它一个「调了才发现不能用」的假工具。
         app, preview_note = await self._resolve_app(session_id)
         preview_prompt = preview_note or (build_preview_prompt(app["stack"]) if app else None)
-        if app:
-            # 数据库指引与工具同生同灭（多应用 fail closed 时两者都不注入）。块顺序固定：
-            # <app_diagnostics> → <app_checks> → <database> → <preview> → <browser> → <browser_session>；
-            # 前四块由 prompts.build_app_prompt_blocks 产出（子 run 复用同一份），
-            # 浏览器两块只属主 run。
-            preview_prompt = (build_app_prompt_blocks(preview_prompt)
-                              + build_browser_prompt() + build_browser_session_prompt())
-        # 联网指引**恒**注入（ADR-0053）：web_fetch / web_* 是基础工具（SCOPE_ALWAYS），
-        # 非应用工作区也挂载，指引随之。Python 沙箱同为基础工具（ADR-0056），指引恒注入。
-        # 块顺序在全量视图下是
-        # <app_…> → <preview> → <browser> → <browser_session> → <python_sandbox> → <web> → <web_session>，
-        # system 尾部恒锚定 </web_session>（见 test_agent_loop 的提示词顺序断言）。
-        preview_prompt = ((preview_prompt or "") + build_python_prompt()
-                          + build_web_prompt() + build_web_session_prompt())
-        # 交互工具的挂载条件与 preview_page 完全一致（规格 §5.1）：只在解析出唯一应用时挂载，
-        # 非应用工作区连「调了才发现不能用」的假工具都不给。
-        # 挂载由注册表按范围拼装（基础恒在 / 应用 / 澄清），不再在这里手拼几个名单：
-        # 非应用工作区连「调了才发现不能用」的假工具都不给；clarify_done 与澄清门禁同生同灭
-        # （关掉开关的账户既不该看见它，也不该被一道看不见的闸拦下写入）。
-        clarify_on = _cl.enabled(cfg)
-        tools = _registry.build_tools(app=bool(app), clarify=clarify_on)
+        if self.read_only:
+            # 只读问答模式（规格 2026-12-17-im-group-qa US-08）：工具面走子 run 只读白名单，
+            # 提示只注入与白名单一致的应用块 + 问答指引，不注入写工具/沙箱/交互类指引；澄清门禁关闭。
+            if app:
+                preview_prompt = build_app_prompt_blocks(preview_prompt)
+            preview_prompt = (preview_prompt or "") + build_qa_prompt()
+            clarify_on = False
+            tools = _registry.build_subrun_tools(app=bool(app))
+        else:
+            if app:
+                # 数据库指引与工具同生同灭（多应用 fail closed 时两者都不注入）。块顺序固定：
+                # <app_diagnostics> → <app_checks> → <database> → <preview> → <browser> → <browser_session>；
+                # 前四块由 prompts.build_app_prompt_blocks 产出（子 run 复用同一份），
+                # 浏览器两块只属主 run。
+                preview_prompt = (build_app_prompt_blocks(preview_prompt)
+                                  + build_browser_prompt() + build_browser_session_prompt())
+            # 联网指引**恒**注入（ADR-0053）：web_fetch / web_* 是基础工具（SCOPE_ALWAYS），
+            # 非应用工作区也挂载，指引随之。Python 沙箱同为基础工具（ADR-0056），指引恒注入。
+            # 块顺序在全量视图下是
+            # <app_…> → <preview> → <browser> → <browser_session> → <python_sandbox> → <web> → <web_session>，
+            # system 尾部恒锚定 </web_session>（见 test_agent_loop 的提示词顺序断言）。
+            preview_prompt = ((preview_prompt or "") + build_python_prompt()
+                              + build_web_prompt() + build_web_session_prompt())
+            # 交互工具的挂载条件与 preview_page 完全一致（规格 §5.1）：只在解析出唯一应用时挂载，
+            # 非应用工作区连「调了才发现不能用」的假工具都不给。
+            # 挂载由注册表按范围拼装（基础恒在 / 应用 / 澄清），不再在这里手拼几个名单：
+            # 非应用工作区连「调了才发现不能用」的假工具都不给；clarify_done 与澄清门禁同生同灭
+            # （关掉开关的账户既不该看见它，也不该被一道看不见的闸拦下写入）。
+            clarify_on = _cl.enabled(cfg)
+            tools = _registry.build_tools(app=bool(app), clarify=clarify_on)
         run_state = {}
         if (clarify_on and self.clarify_waived is not None
                 and self.clarify_waived.get(session_id)):
@@ -833,6 +847,14 @@ class AgentRunner:
         return {"ok": False, "error": message, "confirm": "denied"}
 
     async def _dispatch(self, ctx, cfg, session_id, name, args, cancel, call_id=None):
+        if self.read_only:
+            # 只读问答模式的硬围栏（规格 2026-12-17-im-group-qa US-07）：不只靠模型看不见 schema，
+            # 被注入的 tool_call 点名白名单之外的工具（含写工具/ask_user/clarify_done/delegate）
+            # 一律在分派入口拒掉，绝不执行、绝不进确认挂起。
+            spec = _registry.spec_of(name)
+            if (spec is None or name not in _registry.SUBRUN_TOOL_NAMES
+                    or (spec.scope == _registry.SCOPE_APP and not ctx.app)):
+                return {"ok": False, "error": f"只读问答模式不可调用工具: {name}"}
         if name == "ask_user":
             timeout = cfg.get("agent.ask_timeout_seconds", 0)
             try:

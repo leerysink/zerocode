@@ -71,6 +71,12 @@ async def _group_msg(text_, sender="ou_owner", chat_id="oc_group", msg_id="om_as
                           quoted_text=quoted_text, mention_bot=mention_bot)
 
 
+def _dm_msg(text_, sender="ou_owner", chat_id="oc_dm", msg_id="om_dm"):
+    return InboundMessage(channel="feishu", chat_id=chat_id, chat_type="single",
+                          sender_id=sender, text=text_, msg_id=msg_id,
+                          quoted_text="", mention_bot=False)
+
+
 async def _wait_for(predicate, timeout=8.0):
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
@@ -187,7 +193,7 @@ async def test_dispatch_happy_path(client, tmp_path, monkeypatch):
     assert not hub.watchers.get(sess["id"])
 
 
-async def test_confirm_forwarded_to_group_and_reply_resolves(client, tmp_path, monkeypatch):
+async def test_confirm_sent_to_dm_and_dm_reply_resolves(client, tmp_path, monkeypatch):
     app = client.app
     # 打开写入确认（测试库种子是 false）
     import app.agent.session_run as session_run
@@ -209,35 +215,46 @@ async def test_confirm_forwarded_to_group_and_reply_resolves(client, tmp_path, m
     ])
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("请修复导出"))
-    assert await _wait_for(lambda: any("需要确认" in s[1] for s in _group_sends(adapter)))
-    confirm_sends = [s for s in _group_sends(adapter) if "需要确认" in s[1]]
-    c_text = confirm_sends[-1][1]
+    assert await _wait_for(lambda: any("需要确认" in s[1] for s in _dm_sends(adapter)))
+    confirm_sends = [s for s in _dm_sends(adapter) if "需要确认" in s[1]]
+    c_chat, c_text, c_type, _ = confirm_sends[-1]
+    assert c_chat == "oc_dm" and c_type == "single"
     assert "write_file" in c_text and "src/fix.py" in c_text
-    assert secret_body not in c_text  # 客户在群内可见：不贴文件内容
-    assert confirm_sends[-1][3] == "om_assign"  # 引用原指派消息
+    assert secret_body not in c_text
+    assert all("需要确认" not in s[1] for s in _group_sends(adapter))
+    assert "群里" not in c_text
 
-    # 非 owner / 未绑定用户回「同意」不生效（挂起仍在）
+    # 非 owner 群消息不消费挂起（挂起仍在；非 @ 群消息不触发，零并发干扰）
     hub = app.state.hub
     assert await _wait_for(lambda: bool(hub.pending_confirms))
     sid = next(iter(hub.pending_confirms))
     await im_service.handle_inbound(app.state, hub, mgr,
-                                    await _group_msg("同意", sender="ou_customer", msg_id="om_x"))
+                                    await _group_msg("同意", sender="ou_customer", msg_id="om_x",
+                                                     mention_bot=False))
     assert sid in hub.pending_confirms
 
-    # owner 无法识别的词 → 私聊提示，不兑现
+    # owner 在群内回「同意」也不再兑现挂起确认（交互只在私聊闭环）→ 运行中拒绝并私聊提示
+    dm_before = len(_dm_sends(adapter))
     await im_service.handle_inbound(app.state, hub, mgr,
-                                    await _group_msg("随便说说", msg_id="om_y"))
+                                    await _group_msg("同意", msg_id="om_y"))
+    assert sid in hub.pending_confirms
+    assert any("当前任务仍在执行" in s[1] for s in _dm_sends(adapter)[dm_before:])
+
+    # owner 私聊无法识别的词 → 私聊提示，不兑现
+    await im_service.handle_inbound(app.state, hub, mgr,
+                                    _dm_msg("随便说说", msg_id="om_dm_y"))
     assert sid in hub.pending_confirms
     assert any("请回复「同意」或「拒绝」" in s[1] for s in _dm_sends(adapter))
 
-    # owner 回「同意」→ 兑现 → run 继续 → 私聊汇报
+    # owner 私聊回「同意」→ 兑现 → run 继续 → 最终回答回群 + 私聊汇报
     await im_service.handle_inbound(app.state, hub, mgr,
-                                    await _group_msg("同意", msg_id="om_z"))
+                                    _dm_msg("同意", msg_id="om_dm_z"))
     assert await _wait_for(lambda: any("任务完成" in s[1] for s in _dm_sends(adapter)))
     assert "写好了" in [s[1] for s in _dm_sends(adapter) if "任务完成" in s[1]][-1]
+    assert any(s[1] == "写好了" and s[2] == "group" for s in adapter.sent)
 
 
-async def test_ask_user_forwarded_and_option_reply(client, tmp_path, monkeypatch):
+async def test_ask_user_sent_to_dm_and_dm_reply_resolves(client, tmp_path, monkeypatch):
     app = client.app
     app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
 
@@ -253,16 +270,26 @@ async def test_ask_user_forwarded_and_option_reply(client, tmp_path, monkeypatch
     app.state.llm_factory = factory
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("请修复导出"))
-    assert await _wait_for(lambda: any("需要你回答" in s[1] for s in _group_sends(adapter)))
-    q_text = [s for s in _group_sends(adapter) if "需要你回答" in s[1]][-1][1]
+    assert await _wait_for(lambda: any("需要你回答" in s[1] for s in _dm_sends(adapter)))
+    q_chat, q_text, q_type, _ = [s for s in _dm_sends(adapter) if "需要你回答" in s[1]][-1]
+    assert q_chat == "oc_dm" and q_type == "single"
     assert "用哪种方案？" in q_text and "方案A" in q_text and "方案B" in q_text
+    assert "群里" not in q_text
+    assert all("需要你回答" not in s[1] for s in _group_sends(adapter))
 
     hub = app.state.hub
     assert await _wait_for(lambda: bool(hub.pending_asks))
+    sid = next(iter(hub.pending_asks))
+    # 群内 @（即使写成选项文字）不消费挂起提问 → 运行中拒绝
     await im_service.handle_inbound(app.state, hub, mgr,
-                                    await _group_msg("方案B", msg_id="om_reply"))
+                                    await _group_msg("方案A", msg_id="om_reply"))
+    assert sid in hub.pending_asks
+    # 私聊回复选项 → 兑现 → 最终回答回群 + 私聊汇报
+    await im_service.handle_inbound(app.state, hub, mgr,
+                                    _dm_msg("方案B", msg_id="om_dm_reply"))
     assert await _wait_for(lambda: any("任务完成" in s[1] for s in _dm_sends(adapter)))
     assert "按方案B做完了" in [s[1] for s in _dm_sends(adapter) if "任务完成" in s[1]][-1]
+    assert any(s[1] == "按方案B做完了" and s[2] == "group" for s in adapter.sent)
 
 
 def test_answers_from_text_shapes():
@@ -297,37 +324,49 @@ async def test_permission_negatives(two_auth_clients, tmp_path, monkeypatch, cap
     assert r.status_code == 200
 
     called = []
-    app.state.llm_factory = lambda cfg: called.append(1) or ScriptedLLM([done("不该跑到这")])
+    app.state.llm_factory = lambda cfg: called.append(1) or ScriptedLLM([done("这是只读问答的回答")])
     adapter = FakeAdapter()
     mgr = FakeManager(adapter)
 
-    # 1) 客户（未绑定）@ 绑定群 → 静默，零发送零会话
+    # 1) 客户（未绑定）@ 绑定群 → 只读问答通路：回答引用原 @ 回群、零私聊、独立问答会话（US-01）
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
-                                    await _group_msg("帮我改一下", sender="ou_customer",
-                                                     chat_id="oc_grp"))
+                                    await _group_msg("这个功能怎么用？", sender="ou_customer",
+                                                     chat_id="oc_grp", msg_id="om_q1"))
+    assert await _wait_for(lambda: any("只读问答" in s[1] for s in _group_sends(adapter)))
+    assert any(s[1] == "这是只读问答的回答" and s[3] == "om_q1" for s in _group_sends(adapter))
+    assert _dm_sends(adapter) == []
+    assert called == [1]
+
     # 2) 未绑定群 owner @ → 群内静默；后端日志记下 chat_id 供管理员复制去绑定
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("改一下", sender="ou_alice",
                                                      chat_id="oc_other"))
-    assert adapter.sent == [] and called == []
     assert any("chat_id=oc_other" in r.message for r in caplog.records)
+    assert called == [1]
 
-    # 3) bob（绑定但不是 owner）@ 绑定群 → 群内静默、私聊无权限；零会话零 run
+    # 3) bob（绑定但不是 owner）@ 绑定群 → 同样走只读问答（不再回「无权限」私聊）
+    adapter.sent.clear()
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
-                                    await _group_msg("帮改一下", sender="ou_bob",
-                                                     chat_id="oc_grp"))
-    assert _group_sends(adapter) == []
-    assert any("无权限" in s[1] for s in _dm_sends(adapter))
-    assert called == []
-    async with sf() as s:
-        assert (await s.execute(text("SELECT count(*) FROM chat_session WHERE workspace_id=:w"),
-                                {"w": wid})).scalar() == 0
+                                    await _group_msg("这个报错为什么出现？", sender="ou_bob",
+                                                     chat_id="oc_grp", msg_id="om_q2"))
+    assert await _wait_for(lambda: any(s[1] == "这是只读问答的回答" for s in _group_sends(adapter)))
+    assert _dm_sends(adapter) == []
+    assert all("无权限" not in s[1] for s in adapter.sent)
+    assert called == [1, 1]
 
     # 4) 非 @ 的群消息（即使来自 owner）不触发
+    sent_before = list(adapter.sent)
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("闲聊", sender="ou_alice",
                                                      chat_id="oc_grp", mention_bot=False))
-    assert called == []
+    assert adapter.sent == sent_before and called == [1, 1]
+
+    # 问答会话独立：任务 session_id 保持 NULL，qa_session_id 已回写
+    async with sf() as s:
+        row = (await s.execute(text(
+            "SELECT session_id, qa_session_id FROM im_group_binding WHERE app_id=:a"),
+            {"a": app_id})).mappings().first()
+    assert row["session_id"] is None and row["qa_session_id"] is not None
 
 
 async def test_session_recreated_after_delete_and_limited_context(client, tmp_path, monkeypatch):

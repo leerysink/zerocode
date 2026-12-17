@@ -54,7 +54,8 @@ def _reject(message: str, running: bool) -> dict:
 
 
 async def deliver_user_message(app_state, hub, session_id: int, text,
-                               *, attachment_ids=None, client_msg_id=None) -> dict:
+                               *, attachment_ids=None, client_msg_id=None,
+                               read_only: bool = False) -> dict:
     """投递一条用户消息（文本；可选附件）。
 
     返回 `{"status": "started"|"queued"|"rejected"|"ignored", ...}`：
@@ -62,6 +63,9 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
     - rejected：带 `message` 与 `running`（与 WS 既有 busy 帧同语义）；
     - queued：运行中已作为插话入队（steering）；
     - ignored：空消息（无字无图）。
+
+    `read_only=True`（IM 群内问答，规格 2026-12-17-im-group-qa）：运行中一律 rejected、不入队 steering，
+    并透传给 run_session_task 走只读工具面。
     """
     text_ = (text or "").strip()
     attachment_ids = list(attachment_ids or [])
@@ -69,6 +73,8 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
         return {"status": "ignored"}
 
     if session_id in hub.running:
+        if read_only:
+            return _reject("该会话仍在处理上一条消息，请稍后再试", True)
         if hub.is_cancelling(session_id):
             return _reject("正在停止上一轮，请稍候再发", False)
         if session_id in hub.compacting:
@@ -115,13 +121,13 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
 
     task = asyncio.create_task(run_session_task(
         app_state, hub, session_id, text_, attachment_ids,
-        cfg_now=cfg_now, model_cfg=model_cfg))
+        cfg_now=cfg_now, model_cfg=model_cfg, read_only=read_only))
     return {"status": "started", "task": task}
 
 
 async def run_session_task(app_state, hub, session_id: int, user_text: str,
                            attachment_ids: list[int], *,
-                           cfg_now=None, model_cfg=None):
+                           cfg_now=None, model_cfg=None, read_only: bool = False):
     """一轮 Agent run 的完整生命周期（与抽取前 ws.run_task 逐字等价）。"""
     hub.running.add(session_id)
     hub.last_outcome.pop(session_id, None)
@@ -153,7 +159,8 @@ async def run_session_task(app_state, hub, session_id: int, user_text: str,
                              deploy_hub=app_state.deploy_hub,
                              dev_tasks=app_state.dev_tasks,
                              model_cfg=model_cfg,
-                             clarify_waived=hub.clarify_waived)
+                             clarify_waived=hub.clarify_waived,
+                             read_only=read_only)
         await runner.run(session_id, user_text, cancel, attachment_ids=attachment_ids)
     finally:
         if runner is not None:
