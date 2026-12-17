@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 336" width="980" height="336" role="img" aria-label="ZeroCode 既有工程导入与外部组件纳管架构">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f9fbff" />
+      <stop offset="100%" stop-color="#eef2f8" />
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3.5" flood-color="#1e325a" flood-opacity="0.07" />
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="978" height="334" rx="14" fill="url(#bgGrad)" stroke="#dbe2ee" stroke-width="1.2" />
+
+  <!-- Header -->
+  <text x="26" y="36" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="18" font-weight="700" fill="#1b2436">
+    <tspan fill="#6a4bd8">既有工程导入纳管</tspan> · 多服务清单与外部库 / 中间件安全直连
+  </text>
+  <text x="26" y="57" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" fill="#66738e">
+    不改导入包源码 · 服务清单 zc-app/2 对 AI 只读 · 真实口令仅落平台凭据库与 deploy/.env，享受同等预览、AI 演进与七步发布
+  </text>
+
+  <!-- Card 1: 上传探测与清单定界 -->
+  <g filter="url(#cardShadow)">
+    <rect x="24" y="76" width="284" height="236" rx="11" fill="#ffffff" stroke="#dee4ef" stroke-width="1" />
+    <rect x="24.5" y="76.5" width="283" height="4" rx="2" fill="#6a4bd8" />
+  </g>
+  <circle cx="44" cy="102" r="11" fill="#6a4bd8" />
+  <text x="44" y="106.5" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="700" fill="#ffffff">1</text>
+  <text x="63" y="107" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="14.5" font-weight="700" fill="#1b2436">上传探测与清单定界</text>
+
+  <rect x="38" y="122" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="48" y="139" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">ZIP 安全守卫与结构探测</text>
+  <text x="48" y="156" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">拦截路径穿越与密钥文件，自动生成清单草稿</text>
+
+  <rect x="38" y="172" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="48" y="189" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">多服务清单模型（zc-app/2）</text>
+  <text x="48" y="206" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">兼容单体、前后端分离与 Spring Cloud 微服务</text>
+
+  <rect x="38" y="222" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="48" y="239" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">N 业务服务 + M 基础设施容器</text>
+  <text x="48" y="256" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">仅唯一入口服务占宿主端口对并接入网关</text>
+
+  <rect x="38" y="276" width="256" height="24" rx="6" fill="#f3f0ff" stroke="#ddd6fe" />
+  <text x="166" y="292" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" font-weight="600" fill="#5b3cc4">app.json 对 AI 只读 · 架构边界由人把控</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="314" y1="194" x2="338" y2="194" stroke="#94a3b8" stroke-width="1.8" />
+  <polygon points="336,189 344,194 336,199" fill="#94a3b8" />
+
+  <!-- Card 2: 占位符注入与凭据隔离 -->
+  <g filter="url(#cardShadow)">
+    <rect x="348" y="76" width="284" height="236" rx="11" fill="#ffffff" stroke="#dee4ef" stroke-width="1" />
+    <rect x="348.5" y="76.5" width="283" height="4" rx="2" fill="#0284c7" />
+  </g>
+  <circle cx="368" cy="102" r="11" fill="#0284c7" />
+  <text x="368" y="106.5" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="700" fill="#ffffff">2</text>
+  <text x="387" y="107" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="14.5" font-weight="700" fill="#1b2436">占位符注入与凭据隔离</text>
+
+  <rect x="362" y="122" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="372" y="139" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">平台占位符按环境展开</text>
+  <text x="372" y="156" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#0369a1">${ZC_DB_*} · ${ZC_&lt;COMP&gt;_HOST/URL}</text>
+
+  <rect x="362" y="172" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="372" y="189" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">JVM 服务标准键自动映射</text>
+  <text x="372" y="206" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">Spring Boot 数据源与中间件环境变量零改码</text>
+
+  <rect x="362" y="222" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="372" y="239" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">dev / prod 双栈零侵入切换</text>
+  <text x="372" y="256" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">同一份业务代码自动挂载对应环境连接真值</text>
+
+  <rect x="362" y="276" width="256" height="24" rx="6" fill="#eff6ff" stroke="#bfdbfe" />
+  <text x="490" y="292" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" font-weight="600" fill="#1d4ed8">口令不进工作区 · AI 工具面与导出包零明文</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="638" y1="194" x2="662" y2="194" stroke="#94a3b8" stroke-width="1.8" />
+  <polygon points="660,189 668,194 660,199" fill="#94a3b8" />
+
+  <!-- Card 3: 外部库与中间件安全直连 -->
+  <g filter="url(#cardShadow)">
+    <rect x="672" y="76" width="284" height="236" rx="11" fill="#ffffff" stroke="#dee4ef" stroke-width="1" />
+    <rect x="672.5" y="76.5" width="283" height="4" rx="2" fill="#059669" />
+  </g>
+  <circle cx="692" cy="102" r="11" fill="#059669" />
+  <text x="692" y="106.5" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" font-weight="700" fill="#ffffff">3</text>
+  <text x="711" y="107" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="14.5" font-weight="700" fill="#1b2436">外部库与中间件安全直连</text>
+
+  <rect x="686" y="122" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="696" y="139" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">外部数据库实例（最小权限）</text>
+  <text x="696" y="156" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">不代建删库表，平台宿主与容器双侧连通预检</text>
+
+  <rect x="686" y="172" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="696" y="189" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">外部中间件组件一等登记</text>
+  <text x="696" y="206" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#047857">RabbitMQ · Kafka · ES · MongoDB</text>
+
+  <rect x="686" y="222" width="256" height="42" rx="7" fill="#f8f9fc" stroke="#e5eaf3" />
+  <text x="696" y="239" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="12.5" font-weight="600" fill="#2c3750">环境串流硬闸拦截</text>
+  <text x="696" y="256" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" fill="#66738e">严禁 dev / prod 共用同一库、vhost 或集群域</text>
+
+  <rect x="686" y="276" width="256" height="24" rx="6" fill="#ecfdf5" stroke="#a7f3d0" />
+  <text x="814" y="292" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif" font-size="11.5" font-weight="600" fill="#047857">防预览误消生产消息 · 自动回退与回滚全复用</text>
+</svg>

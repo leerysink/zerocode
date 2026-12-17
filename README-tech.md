@@ -15,12 +15,12 @@
 
 | 层次 | 它负责什么 |
 | --- | --- |
-| **使用者入口** | 平台控制台（Vue 3 单页：聊天 / 应用 / 商店 / 设置）＋ 中央 OpenResty 网关（通配域名 HTTPS，按 `routes.json` 动态路由） |
-| **平台服务层** | FastAPI 的 API 路由与 WS 通道、部署套件 `deploy`、应用商店 `store`——这一段正是成熟 Agent 不管的活 |
-| **AI 引擎层** | Agent 循环与**写盘确认**、工具集与上下文（`ask_user` 选择题、`@` 引用、粘图）、多套模型凭据按会话切换 |
-| **生成产物层** | 每个应用独立成套：代码工作区 `apps/{slug}` + `dev` 预览栈 + `prod` 正式栈，端口与数据库各自一份 |
-| **运行时与基础设施** | PostgreSQL 16 + pgvector（平台库与每应用分库）、Docker / Compose / `zcnet` 内部网、大型栈私有的 Redis 7 |
-| **外部依赖** | 大模型服务、apt / PyPI / npm 镜像源、域名与证书——全部可替换、可私有化 |
+| **使用者入口** | 平台控制台（Vue 3 单页：聊天 / 应用 / 工作台 / 商店 / 技能 / 治理 / 设置）＋ 中央 OpenResty 网关（通配域名 HTTPS，按 `routes.json` 动态路由）＋ IM 渠道机器人（飞书 / 企微 / 钉钉长连接） |
+| **平台服务层** | FastAPI 的 API 路由与 WS 通道、部署套件 `deploy`、工程导入 `importer`、IM 桥接 `im`、应用商店 `store` 与账号配额治理 |
+| **AI 引擎层** | Agent 循环与**写盘确认**、子 run 委派、工具集与上下文（`ask_user` 选择题、`@` 引用、粘图、浏览器 Sidecar 真机巡检、隔离 Python 沙箱）、账户级 `SKILL.md` 技能库与 pgvector 工作区记忆 |
+| **生成与纳管产物层** | 每个应用独立成套：代码工作区 `apps/{slug}`（自建五档模板栈或 `zc-app/2` 导入多服务清单）+ `dev` 预览栈 + `prod` 正式栈，端口与数据库各自隔离 |
+| **运行时与基础设施** | PostgreSQL 16 + pgvector（平台库与自建应用分库）、Docker / Compose / `zcnet` 内部网、大型栈私有 Redis 7、Browser Sidecar 与一次性沙箱容器 |
+| **外部依赖** | 大模型服务、导入应用直连的外部数据库与中间件（RabbitMQ / Kafka / ES / MongoDB）、apt / PyPI / npm 镜像源、域名与证书——全部可替换、可私有化 |
 
 **唯一出机器的动作**，是把上下文交给模型 API；生成的代码与数据都留在本地。产物是标准工程，随时能用熟悉的编辑器打开、纳入你自己的版本管理。
 
@@ -54,11 +54,12 @@
 | --- | --- |
 | 生成的应用 · 小型 | 三档任选：Vue 3 + FastAPI + PostgreSQL（主推）、Vue 3 + Express 5 + TypeScript + pg-promise、纯前端静态页（Vue 3，无后端无库） |
 | 生成的应用 · 大型 | Vue 3 + Spring Boot 3（含 RBAC 权限体系、JWT 认证、Redis 登录态） |
-| 生成的应用 · 移动端 | 在同一套大型底座上多生成一份 uni-app 工程，出 H5；平台另打一个加载正式 H5 的安卓壳 APK |
-| 平台后端 | Python 3.11+、FastAPI、SQLAlchemy、asyncpg、Pydantic 2 |
-| 平台前端 | Vue 3.5、Ant Design Vue、Pinia、Vue Router、Vite |
-| 运行与交付 | Docker Compose（应用 dev/prod 容器）+ 中央 OpenResty 网关（通配域名 HTTPS） |
-| AI 接入 | OpenAI 兼容多模型凭据，按会话切换 |
+| 生成的应用 · 移动端 | 在同一套大型底座上多生成一份 uni-app 工程，出 H5；平台另打一个加载正式 H5 的安卓壳 APK，并支持微信小程序开发版编译上传与预览码 |
+| 导入的应用 · 多服务 | `imported`（`zc-app/2` 服务清单：N 服务 + M 基础设施容器；直连外部数据库实例及 RabbitMQ / Kafka / Elasticsearch / MongoDB 外部组件） |
+| 平台后端 | Python 3.11+、FastAPI、SQLAlchemy、asyncpg、Pydantic 2（内建飞书 / 企微 / 钉钉 IM 长连接桥接） |
+| 平台前端 | Vue 3.5、Ant Design Vue、Pinia、Vue Router、Vite、Monaco Editor（工作台）、CodeMirror 6（DB 控制台） |
+| 运行、巡检与交付 | Docker Compose（应用 dev/prod 容器）+ 中央 OpenResty 网关 + Browser Sidecar（真机巡检）+ 一次性隔离 Python 沙箱（含 `.docx`/`.xlsx`/`.pptx`） |
+| AI 接入 | OpenAI 兼容多模型凭据（按会话切换）+ Anthropic `SKILL.md` 技能标准 + pgvector 语义记忆 |
 
 > 生成的是**标准工程代码**，不是黑盒——可以直接用熟悉的编辑器打开、纳入你自己的版本管理。
 
@@ -164,11 +165,13 @@ Windows 目标机：双击包根的 `deploy.bat`，或在 PowerShell 里 `powers
 ## 项目结构一览
 
 ```
-app/         平台后端（FastAPI：agent 循环 / api 路由 / deploy 部署套件 / store 应用商店）
-frontend/    平台前端（Vue 3 单页：聊天 / 应用 / 商店 / 设置）
+app/         平台后端（FastAPI：agent 引擎 / api 路由 / deploy 部署套件 / importer 工程导入 / im 渠道协同 / skills 技能库 / store 应用商店）
+frontend/    平台前端（Vue 3 单页：聊天 / 应用 / 工作台 / DB 控制台 / 商店 / 技能 / 治理 / 设置）
 gateway/     中央 OpenResty 网关（通配域名 HTTPS + 动态路由）
-docs/        用户手册、开发者指南、架构图可编辑源与配图
-apps/        AI 生成的应用工作区（本机生成，不入库）
+browser/     浏览器真机巡检 Sidecar 容器镜像与服务
+sandbox/     Agent 隔离 Python / 命令执行与办公文档沙箱镜像
+docs/        用户手册、开发者指南、设计规格、架构图可编辑源与配图
+apps/        生成或导入的应用工作区（本机运行期目录，不入库）
 changelog/   平台自身数据库迁移脚本（启动时自动执行）
 tests/       后端测试，与 app/ 分层对应
 ```
