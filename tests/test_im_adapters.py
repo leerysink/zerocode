@@ -119,13 +119,40 @@ async def test_wecom_send_text_over_long_connection():
             sent.append(json.loads(raw))
 
     adapter = WecomAdapter("bot_id", "bot_secret")
-    adapter._ws = FakeWS()  # 注入已建立的长连接
+    adapter._ws = FakeWS()
+    # 1) 无回调用例：aibot_send_msg 主动推送（群 chat_type=2 / 单聊 chat_type=1、chatid=userid、markdown）
     await adapter.send_text("wc_group_1", "你好企微")
     assert sent[-1]["cmd"] == "aibot_send_msg"
     assert sent[-1]["body"]["chatid"] == "wc_group_1"
-    assert sent[-1]["body"]["text"]["content"] == "你好企微"
+    assert sent[-1]["body"]["chat_type"] == 2 and sent[-1]["body"]["msgtype"] == "markdown"
+    assert sent[-1]["body"]["markdown"]["content"] == "你好企微"
+    await adapter.send_text("p2p:u_owner", "私聊推送", chat_type="single")
+    assert sent[-1]["body"]["chatid"] == "u_owner" and sent[-1]["body"]["chat_type"] == 1
     assert await adapter.fetch_recent_messages("wc_group_1", 5) == []
-    # 未连接时不抛（记警告跳过）
+
+    # 2) 收到回调后：用回调 req_id 走 aibot_respond_msg（流式帧 finish=true 一次成型）
+    seen = []
+
+    async def on_message(m):
+        seen.append(m)
+
+    await adapter._handle_frame(on_message, json.dumps(WC_FRAME))
+    assert len(seen) == 1 and seen[0].chat_id == "wc_group_1"
+    req_id = WC_FRAME["headers"]["req_id"]
+    await adapter.send_text("wc_group_1", "回你", chat_type="group")
+    assert sent[-1]["cmd"] == "aibot_respond_msg" and sent[-1]["headers"]["req_id"] == req_id
+    st = sent[-1]["body"]["stream"]
+    assert st["content"] == "回你" and st["finish"] is True and st["id"]
+
+    # 单聊回调（无 chatid → p2p:<userid>）的 req_id 按 userid 记
+    single = {"cmd": "aibot_msg_callback", "headers": {"req_id": "rs1"},
+              "body": {"msgid": "m3", "chattype": "single", "from": {"userid": "u_x"},
+                       "msgtype": "text", "text": {"content": "在吗"}}}
+    await adapter._handle_frame(on_message, json.dumps(single))
+    await adapter.send_text("p2p:u_x", "单聊回复", chat_type="single")
+    assert sent[-1]["cmd"] == "aibot_respond_msg" and sent[-1]["headers"]["req_id"] == "rs1"
+
+    # 3) 未连接时不抛（记警告跳过）
     adapter2 = WecomAdapter("bot_id", "bot_secret")
     await adapter2.send_text("wc_group_1", "没人收")
 

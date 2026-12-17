@@ -1,6 +1,7 @@
 """票 004：群绑定 + 指派主链路（触发校验 / 上下文拼装 / 专用会话 / 确认提问转发 / 私聊汇报）。"""
 import asyncio
 import json
+import logging
 
 from sqlalchemy import text
 
@@ -143,8 +144,13 @@ async def test_dispatch_happy_path(client, tmp_path, monkeypatch):
     await im_service.handle_inbound(app.state, app.state.hub, mgr, msg)
     assert await _wait_for(lambda: any("任务完成" in s[1] for s in _dm_sends(adapter)))
 
-    # 群里全程无汇报回帖；私聊有短回执 + 完成汇报
-    assert _group_sends(adapter) == []
+    # 群内回帖只放最终回答（引用原 @ 消息，不带自评尾巴）；私聊有短回执 + 完整完成汇报
+    group_sends = _group_sends(adapter)
+    assert len(group_sends) == 1
+    g_chat, g_text, _, g_quote = group_sends[0]
+    assert g_chat == "oc_group" and g_quote == "om_assign"
+    assert g_text == "已修复导出报错（自测通过）"
+    assert "待你确认" not in g_text and "未自动发布" not in g_text
     dms = _dm_sends(adapter)
     assert all(s[0] == "oc_dm" for s in dms)
     assert any("已开始处理" in s[1] for s in dms)
@@ -270,7 +276,8 @@ def test_answers_from_text_shapes():
     assert im_service._answers_from_text([], "随便") == [{"answer": "随便"}]
 
 
-async def test_permission_negatives(two_auth_clients, tmp_path, monkeypatch):
+async def test_permission_negatives(two_auth_clients, tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger='app.im.service')
     alice, bob = two_auth_clients
     app = alice.app
     sf = app.state.session_factory
@@ -298,11 +305,12 @@ async def test_permission_negatives(two_auth_clients, tmp_path, monkeypatch):
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("帮我改一下", sender="ou_customer",
                                                      chat_id="oc_grp"))
-    # 2) 未绑定群 owner @ → 静默
+    # 2) 未绑定群 owner @ → 群内静默；后端日志记下 chat_id 供管理员复制去绑定
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("改一下", sender="ou_alice",
                                                      chat_id="oc_other"))
     assert adapter.sent == [] and called == []
+    assert any("chat_id=oc_other" in r.message for r in caplog.records)
 
     # 3) bob（绑定但不是 owner）@ 绑定群 → 群内静默、私聊无权限；零会话零 run
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
@@ -350,3 +358,156 @@ async def test_session_recreated_after_delete_and_limited_context(client, tmp_pa
             "SELECT session_id FROM im_group_binding WHERE app_id=:a"),
             {"a": app_id})).scalar()
     assert sid2 is not None and sid2 != sid1
+
+
+async def _set_platform_config(sf, key, value):
+    async with sf() as s:
+        await s.execute(text(
+            "INSERT INTO app_config (key, value, owner_user_id) VALUES (:k, CAST(:v AS JSONB), NULL) "
+            "ON CONFLICT (owner_user_id, key) DO UPDATE SET value = CAST(:v AS JSONB)"),
+            {"k": key, "v": json.dumps(value)})
+        await s.commit()
+
+
+async def _sessions_of(sf, wid):
+    async with sf() as s:
+        return (await s.execute(text(
+            "SELECT id FROM chat_session WHERE workspace_id=:w ORDER BY id"),
+            {"w": wid})).scalars().all()
+
+
+async def _group_session_id(sf, app_id):
+    async with sf() as s:
+        return (await s.execute(text(
+            "SELECT session_id FROM im_group_binding WHERE app_id=:a"),
+            {"a": app_id})).scalar()
+
+
+async def test_group_session_reuses_within_idle_and_rotates_after_timeout(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    sf = app.state.session_factory
+
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第一次好了")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("第一次指派", msg_id="om_1"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 1)
+    sid1 = await _group_session_id(sf, app_id)
+
+    # 空闲阈值内（默认 30 分钟，这里 29 分钟）→ 复用同一会话
+    async with sf() as s:
+        await s.execute(text(
+            "UPDATE chat_session SET updated_at = now() - interval '29 minutes' WHERE id=:i"),
+            {"i": sid1})
+        await s.commit()
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("追问完成")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("同一个任务的追问", msg_id="om_2"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 2)
+    assert await _sessions_of(sf, wid) == [sid1]
+
+    # 超过阈值（31 分钟）→ 新建会话并回写绑定行与私聊续聊指针
+    async with sf() as s:
+        await s.execute(text(
+            "UPDATE chat_session SET updated_at = now() - interval '31 minutes' WHERE id=:i"),
+            {"i": sid1})
+        await s.commit()
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("新任务完成")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("另一个独立需求", msg_id="om_3"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 3)
+    sessions = await _sessions_of(sf, wid)
+    assert len(sessions) == 2 and sessions[0] == sid1
+    sid2 = await _group_session_id(sf, app_id)
+    assert sid2 == sessions[1] and sid2 != sid1
+    async with sf() as s:
+        last = (await s.execute(text(
+            "SELECT last_session_id FROM im_user_binding WHERE im_user_id='ou_owner'"))).scalar()
+        sid2_msgs = (await s.execute(text(
+            "SELECT content FROM message WHERE session_id=:i AND role='user'"),
+            {"i": sid2})).scalars().all()
+    assert last == sid2
+    assert any("另一个独立需求" in c for c in sid2_msgs)
+
+
+async def test_group_idle_zero_forces_new_session_per_trigger(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    sf = app.state.session_factory
+    await _set_platform_config(sf, "im.session_idle_minutes", 0)
+
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第一次好了")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("第一次指派", msg_id="om_1"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 1)
+    sid1 = await _group_session_id(sf, app_id)
+
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第二次好了")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("第二次指派", msg_id="om_2"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 2)
+    sessions = await _sessions_of(sf, wid)
+    sid2 = await _group_session_id(sf, app_id)
+    assert len(sessions) == 2 and sessions[0] == sid1 and sid2 == sessions[1]
+
+
+async def test_group_new_session_command_forces_new_session_without_run(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    sf = app.state.session_factory
+
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第一次好了")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("第一次指派", msg_id="om_1"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 1)
+    sid1 = await _group_session_id(sf, app_id)
+    group_before = len(_group_sends(adapter))
+
+    called = []
+    app.state.llm_factory = lambda cfg: called.append(1) or ScriptedLLM([done("不该跑")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("新会话", msg_id="om_cmd1"))
+    sid2 = await _group_session_id(sf, app_id)
+    assert called == [] and sid2 != sid1
+    assert any("已新开" in s[1] for s in _dm_sends(adapter))
+    assert len(_group_sends(adapter)) == group_before
+
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("新任务", msg_id="om_cmd2"))
+    sessions = await _sessions_of(sf, wid)
+    assert called == []
+    assert len(sessions) == 3 and await _group_session_id(sf, app_id) == sessions[2]
+    assert len(_group_sends(adapter)) == group_before
+    async with sf() as s:
+        last = (await s.execute(text(
+            "SELECT last_session_id FROM im_user_binding WHERE im_user_id='ou_owner'"))).scalar()
+    assert last == sessions[2]
+
+
+async def test_group_mention_while_running_rejected_without_steering(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    sf = app.state.session_factory
+
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("第一次好了")])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("第一次指派", msg_id="om_1"))
+    assert await _wait_for(lambda: sum("任务完成" in s[1] for s in _dm_sends(adapter)) >= 1)
+    sid1 = await _group_session_id(sf, app_id)
+
+    hub = app.state.hub
+    hub.running.add(sid1)
+    called = []
+    app.state.llm_factory = lambda cfg: called.append(1) or ScriptedLLM([done("不该跑")])
+    try:
+        dm_before = len(_dm_sends(adapter))
+        group_before = len(_group_sends(adapter))
+        await im_service.handle_inbound(app.state, hub, mgr,
+                                        await _group_msg("运行中的新需求", msg_id="om_2"))
+        assert called == []
+        assert not hub.pending.get(sid1)
+        assert len(_group_sends(adapter)) == group_before
+        assert any("当前任务仍在执行" in s[1] for s in _dm_sends(adapter)[dm_before:])
+        assert await _sessions_of(sf, wid) == [sid1]
+    finally:
+        hub.running.discard(sid1)

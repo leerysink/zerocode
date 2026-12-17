@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 
 from app.im.protocol import InboundMessage
@@ -66,6 +67,10 @@ class WecomAdapter:
         self._ws = None
         self._task = None
         self._closing = False
+        self._subscribe_req_id = None
+        # 回复窗口：aibot_respond_msg 需透传回调 req_id（24h 内有效）；过期改走 aibot_send_msg 推送
+        self._reply_req_by_chat = {}   # 群 chatid -> (req_id, ts)
+        self._reply_req_by_user = {}   # 单聊 userid -> (req_id, ts)
 
     @staticmethod
     def _req_id() -> str:
@@ -81,9 +86,11 @@ class WecomAdapter:
             try:
                 async with websockets.connect(self.ws_url) as ws:
                     self._ws = ws
+                    req_id = self._req_id()
+                    self._subscribe_req_id = req_id
                     await ws.send(json.dumps({
                         "cmd": "aibot_subscribe",
-                        "headers": {"req_id": self._req_id()},
+                        "headers": {"req_id": req_id},
                         "body": {"bot_id": self.client_id, "secret": self.secret},
                     }, ensure_ascii=False))
                     ping = asyncio.create_task(self._ping_loop(ws))
@@ -92,10 +99,11 @@ class WecomAdapter:
                             await self._handle_frame(on_message, raw)
                     finally:
                         ping.cancel()
+                        self._ws = None
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.warning("企微长连接断开，5 秒后重连", exc_info=True)
+                logger.warning("企微长连接断开/失败，5 秒后重连", exc_info=True)
                 self._ws = None
                 await asyncio.sleep(5)
 
@@ -110,25 +118,95 @@ class WecomAdapter:
     async def _handle_frame(self, on_message, raw) -> None:
         try:
             frame = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-            msg = normalize_inbound(frame if isinstance(frame, dict) else {})
+            if not isinstance(frame, dict):
+                return
+            cmd = str(frame.get("cmd") or "")
+            headers = frame.get("headers") if isinstance(frame.get("headers"), dict) else {}
+            req_id = str(headers.get("req_id") or "")
+            if not cmd and "errcode" in frame:
+                # 订阅/命令应答：订阅成功记日志；其余命令失败记告警（便于现场核对帧格式）
+                if req_id and req_id == self._subscribe_req_id:
+                    errcode = frame.get("errcode")
+                    if errcode not in (0, None):
+                        raise RuntimeError(
+                            f"企微长连接订阅失败: errcode={errcode} errmsg={frame.get('errmsg')}")
+                    logger.info("企微长连接订阅成功 bot_id=%s", self.client_id)
+                elif frame.get("errcode") not in (0, None):
+                    logger.warning("企微长连接命令失败 req_id=%s errcode=%s errmsg=%s",
+                                   req_id, frame.get("errcode"), frame.get("errmsg"))
+                return
+            if req_id:
+                body = frame.get("body") if isinstance(frame.get("body"), dict) else {}
+                if str(body.get("chattype") or "") == "single":
+                    sender = body.get("from") if isinstance(body.get("from"), dict) else {}
+                    uid = str(sender.get("userid") or "")
+                    if uid:
+                        self._reply_req_by_user[uid] = (req_id, time.time())
+                else:
+                    cid = str(body.get("chatid") or "")
+                    if cid:
+                        self._reply_req_by_chat[cid] = (req_id, time.time())
+            msg = normalize_inbound(frame)
             if msg is not None:
                 await on_message(msg)
+            elif cmd and cmd != "aibot_msg_callback":
+                logger.info("企微长连接收到非消息帧 cmd=%s", cmd)
+        except RuntimeError:
+            raise
         except Exception:
             logger.exception("企微入站消息处理失败")
 
+    def _reply_req(self, key: str, store: dict, *, max_age_s: float = 23 * 3600):
+        rec = store.get(key)
+        if not rec:
+            return ""
+        req_id, ts = rec
+        return req_id if time.time() - ts <= max_age_s else ""
+
     async def send_text(self, chat_id: str, text: str, *, chat_type: str = "group",
                         quote_msg_id: str | None = None) -> None:
+        """有 24h 内回调 req_id 时走 aibot_respond_msg（流式帧 finish=true 一次成型）；
+        否则走 aibot_send_msg 主动推送（单聊 chatid 填 userid，群聊填群 chatid，markdown）。"""
         ws = self._ws
         if ws is None:
             logger.warning("企微长连接未建立，跳过发送 chat=%s", chat_id)
             return
-        frame = {
-            "cmd": "aibot_send_msg",
-            "headers": {"req_id": self._req_id()},
-            "body": {"chatid": chat_id, "msgtype": "text", "text": {"content": text}},
-        }
+        if chat_type == "single":
+            uid = chat_id[4:] if chat_id.startswith("p2p:") else chat_id
+            req = self._reply_req(uid, self._reply_req_by_user)
+            if req:
+                frame = {
+                    "cmd": "aibot_respond_msg",
+                    "headers": {"req_id": req},
+                    "body": {"msgtype": "stream",
+                             "stream": {"id": uuid.uuid4().hex, "finish": True, "content": text}},
+                }
+            else:
+                frame = {
+                    "cmd": "aibot_send_msg",
+                    "headers": {"req_id": self._req_id()},
+                    "body": {"chatid": uid, "chat_type": 1, "msgtype": "markdown",
+                             "markdown": {"content": text}},
+                }
+        else:
+            req = self._reply_req(chat_id, self._reply_req_by_chat)
+            if req:
+                frame = {
+                    "cmd": "aibot_respond_msg",
+                    "headers": {"req_id": req},
+                    "body": {"msgtype": "stream",
+                             "stream": {"id": uuid.uuid4().hex, "finish": True, "content": text}},
+                }
+            else:
+                frame = {
+                    "cmd": "aibot_send_msg",
+                    "headers": {"req_id": self._req_id()},
+                    "body": {"chatid": chat_id, "chat_type": 2, "msgtype": "markdown",
+                             "markdown": {"content": text}},
+                }
         try:
             await ws.send(json.dumps(frame, ensure_ascii=False))
+            logger.info("企微长连接已发送消息 cmd=%s chat_id=%s", frame["cmd"], chat_id)
         except Exception:
             logger.warning("企微发送消息失败 chat=%s", chat_id, exc_info=True)
 

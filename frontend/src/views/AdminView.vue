@@ -328,7 +328,8 @@ async function saveImChannel (ch) {
       <div class="zc-panel" data-test="admin-im-channels">
         <h3 class="zc-group-title">IM 渠道</h3>
         <p class="zc-quota-note">
-          群内 @ 机器人指派问题 → ZeroCode Agent 在应用的专用会话里实现 → 只私聊指派人汇报。
+          群内 @ 机器人提问/指派 → ZeroCode Agent 在应用的专用会话里执行 → 最终回答回到群里，
+          并私聊指派人完整汇报（含自评待确认）。
           渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
         </p>
         <div v-for="ch in imChannels" :key="ch.channel" class="zc-im-row" :data-test="`im-row-${ch.channel}`">

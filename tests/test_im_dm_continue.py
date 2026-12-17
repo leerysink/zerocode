@@ -94,6 +94,8 @@ async def test_dm_continue_routes_to_last_session(client, tmp_path):
                        sender_id="ou_owner", text="再帮我改一下 XX", msg_id="om_dm1"))
     assert await _wait_for(lambda: any("私聊续改完成" in t for t in _dm_texts(adapter)))
     assert any("已开始处理" in t and t.startswith("已开始处理") for t in _dm_texts(adapter))
+    # 私聊续聊的最终回答只回私聊，不串到群里
+    assert not any("私聊续改完成" in s[1] for s in adapter.sent if s[2] == "group")
 
     sf = app.state.session_factory
     async with sf() as s:
