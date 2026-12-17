@@ -40,6 +40,18 @@ QA_SESSION_FAILED_GROUP = "无法创建问答会话：绑定应用不存在或�
 CONFIRM_HINT_DM = "请回复「同意」或「拒绝」。"
 GROUP_RUNNING_DM = "当前任务仍在执行，本条未加入当前任务；请等本轮结束后再 @ 指派。"
 NEW_SESSION_DM = "已新开一个会话，请在群里 @ 我 指派任务。"
+MULTI_PENDING_DM = ("当前有多个应用同时在等待你的回复：{apps}。本条未处理，"
+                    "请等其中一项结束后再私聊回复。")
+
+# IM 私聊挂起登记：session_id → {channel, actor_id, app_name}。转发 confirm/ask 时记下
+# 发起方，私聊回复按此回填而不是盲信 last_session_id 指针（多应用下指针会被别群覆盖）。
+# 与 hub 挂起同为内存态（进程重启同丢）；路由前仍以 hub.pending_* 为准。
+_im_pending_owner: dict[int, dict] = {}
+
+
+def _with_app(app_name, text_: str) -> str:
+    """给私聊文案加应用标识行（应用名未知时原样返回）。"""
+    return f"【应用：{app_name}】\n{text_}" if app_name else text_
 
 
 def _dm_target(msg: InboundMessage) -> str:
@@ -70,6 +82,39 @@ async def find_group_binding(sf, channel: str, chat_id: str) -> dict | None:
             "WHERE g.channel = :c AND g.chat_id = :ch"),
             {"c": channel, "ch": chat_id})).mappings().first()
     return dict(row) if row else None
+
+
+async def find_session_app_name(sf, session_id: int) -> str | None:
+    """由会话反查所属应用名（私聊续聊没有群上下文，仅用于文案标识）。"""
+    async with sf() as s:
+        row = (await s.execute(text(
+            "SELECT a.name FROM chat_session cs "
+            "JOIN app_project a ON a.workspace_id = cs.workspace_id "
+            "WHERE cs.id = :i ORDER BY a.id LIMIT 1"), {"i": session_id})).mappings().first()
+    return row["name"] if row else None
+
+
+def _remember_im_pending(session_id: int, ctx: dict) -> None:
+    binding = ctx.get("binding") or {}
+    actor_id = binding.get("actor_id")
+    channel = getattr(ctx.get("adapter"), "channel", "")
+    if not actor_id or not channel:
+        return
+    _im_pending_owner[session_id] = {
+        "channel": channel, "actor_id": actor_id, "app_name": ctx.get("app_name")}
+
+
+def _im_pending_for(hub, channel: str, actor_id) -> list[tuple[int, dict]]:
+    """该 owner 在当前渠道仍挂着的 IM 会话（顺手清掉已不挂起的过期登记）。"""
+    out = []
+    for sid, meta in list(_im_pending_owner.items()):
+        if meta.get("channel") != channel or meta.get("actor_id") != actor_id:
+            continue
+        if sid not in hub.pending_confirms and sid not in hub.pending_asks:
+            _im_pending_owner.pop(sid, None)
+            continue
+        out.append((sid, meta))
+    return out
 
 
 async def consume_bind_code(sf, *, channel: str, im_user_id: str, code: str,
@@ -152,7 +197,7 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
         if await _try_answer_pending(hub, sid, msg, adapter, binding):
             return
     if sid is not None and sid in hub.running:
-        await _dm(adapter, binding, GROUP_RUNNING_DM)
+        await _dm(adapter, binding, _with_app(group.get("app_name"), GROUP_RUNNING_DM))
         return
 
     text_clean = (msg.text or "").strip()
@@ -165,7 +210,7 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
             await _dm(adapter, binding, "无法创建专用会话：绑定应用不存在或不可用。")
             return
         await _touch_last_session(app_state.session_factory, binding["id"], session_id)
-        await _dm(adapter, binding, NEW_SESSION_DM)
+        await _dm(adapter, binding, _with_app(group.get("app_name"), NEW_SESSION_DM))
         return
 
     text_ctx, limited = await build_context(adapter, msg, app_state.session_factory)
@@ -177,17 +222,20 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
         return
 
     await _touch_last_session(app_state.session_factory, binding["id"], session_id)
+    app_name = group.get("app_name")
     status, outcome = await _launch_and_watch(
         app_state, hub, adapter, binding, session_id, text_ctx,
         chat_id=msg.chat_id, quote_msg_id=msg.msg_id or None, chat_type="group",
-        limited=limited, reply_in_group=True)
+        limited=limited, reply_in_group=True, app_name=app_name)
     if status == "started":
         snippet = msg.text.strip().replace("\n", " ")[:60]
-        await _dm(adapter, binding, f"已开始处理：{snippet}")
+        await _dm(adapter, binding, _with_app(app_name, f"已开始处理：{snippet}"))
     elif status == "queued":
-        await _dm(adapter, binding, "当前任务仍在执行：已作为插话加入队列。")
+        await _dm(adapter, binding,
+                  _with_app(app_name, "当前任务仍在执行：已作为插话加入队列。"))
     elif status == "rejected":
-        await _dm(adapter, binding, f"未能开始处理：{outcome.get('message') or '未知原因'}")
+        await _dm(adapter, binding, _with_app(
+            app_name, f"未能开始处理：{outcome.get('message') or '未知原因'}"))
 
 
 async def _handle_group_qa(app_state, hub, adapter, group: dict, msg: InboundMessage) -> None:
@@ -245,31 +293,47 @@ async def _session_exists(sf, session_id: int) -> bool:
 
 
 async def _handle_bound_dm(app_state, hub, adapter, binding: dict, msg: InboundMessage) -> None:
-    """已绑定私聊：挂起的确认/提问优先回填；否则投递到最近一次汇报的专用会话（空闲起 run / 运行中插话）。"""
+    """已绑定私聊：挂起的确认/提问优先回填（按发起会话而非 last_session_id 指针）；
+    多个应用同时挂起时不猜并回提示；否则投递到最近一次汇报的专用会话（空闲起 run / 运行中插话）。"""
     if adapter is None:
+        return
+    text_ = (msg.text or "").strip()
+    if not text_:
+        return
+    pending = _im_pending_for(hub, msg.channel, binding.get("actor_id"))
+    if len(pending) == 1:
+        target, _meta = pending[0]
+        if await _try_answer_pending(hub, target, msg, adapter, binding):
+            if target != binding.get("last_session_id"):
+                await _touch_last_session(app_state.session_factory, binding["id"], target)
+            return
+    elif len(pending) > 1:
+        names = "、".join(str(m.get("app_name") or "未命名应用") for _sid, m in pending)
+        await adapter.send_text(msg.chat_id, MULTI_PENDING_DM.format(apps=names),
+                                chat_type="single")
         return
     sid = binding.get("last_session_id")
     if sid is None or not await _session_exists(app_state.session_factory, sid):
         await adapter.send_text(msg.chat_id, BOUND_DM_HINT, chat_type="single")
         return
-    text_ = (msg.text or "").strip()
-    if not text_:
-        return
     if await _try_answer_pending(hub, sid, msg, adapter, binding):
         return
     await _touch_last_session(app_state.session_factory, binding["id"], sid)
+    app_name = await find_session_app_name(app_state.session_factory, sid)
     status, outcome = await _launch_and_watch(
         app_state, hub, adapter, binding, sid, text_,
-        chat_id=msg.chat_id, quote_msg_id=None, chat_type="single")
+        chat_id=msg.chat_id, quote_msg_id=None, chat_type="single", app_name=app_name)
     if status == "started":
         snippet = text_.replace("\n", " ")[:60]
-        await adapter.send_text(msg.chat_id, f"已开始处理：{snippet}", chat_type="single")
-    elif status == "queued":
-        await adapter.send_text(msg.chat_id, "当前任务仍在执行：已作为插话加入队列。",
+        await adapter.send_text(msg.chat_id, _with_app(app_name, f"已开始处理：{snippet}"),
                                 chat_type="single")
+    elif status == "queued":
+        await adapter.send_text(
+            msg.chat_id, _with_app(app_name, "当前任务仍在执行：已作为插话加入队列。"),
+            chat_type="single")
     elif status == "rejected":
         await adapter.send_text(
-            msg.chat_id, f"未能开始处理：{outcome.get('message') or '未知原因'}",
+            msg.chat_id, _with_app(app_name, f"未能开始处理：{outcome.get('message') or '未知原因'}"),
             chat_type="single")
 
 
@@ -278,7 +342,8 @@ async def _handle_bound_dm(app_state, hub, adapter, binding: dict, msg: InboundM
 async def _launch_and_watch(app_state, hub, adapter, binding: dict, session_id: int, text_: str,
                             *, chat_id: str, quote_msg_id, chat_type: str,
                             limited: bool = False, reply_in_group: bool = False,
-                            read_only: bool = False, qa: bool = False):
+                            read_only: bool = False, qa: bool = False,
+                            app_name: str | None = None):
     """走共享投递接缝；started 时同步挂事件监听（watcher）并起收口汇报任务。"""
     outcome = await deliver_user_message(app_state, hub, session_id, text_, read_only=read_only)
     status = outcome["status"]
@@ -286,7 +351,7 @@ async def _launch_and_watch(app_state, hub, adapter, binding: dict, session_id: 
         ctx = {
             "chat_id": chat_id, "chat_type": chat_type, "quote_msg_id": quote_msg_id,
             "adapter": adapter, "binding": binding, "limited": limited,
-            "reply_in_group": reply_in_group, "qa": qa,
+            "reply_in_group": reply_in_group, "qa": qa, "app_name": app_name,
             "error": None, "watcher": None,
         }
         ctx["watcher"] = _make_watcher(ctx)
@@ -482,18 +547,18 @@ async def ensure_qa_session(sf, group: dict) -> int:
 
 # ---- run 事件监听：确认/提问转发（US-17/US-19）----
 
-def _confirm_text(event: dict) -> str:
+def _confirm_text(event: dict, app_name: str | None = None) -> str:
     """确认消息只放工具名 + 人话摘要，绝不贴 args 全文/文件内容（客户在群内可见）。"""
     tool = str(event.get("tool") or "写入")
     summary = str(event.get("summary") or "").strip()
     args = event.get("args") if isinstance(event.get("args"), dict) else {}
     if not summary:
         summary = str(args.get("path") or args.get("old_path") or "").strip() or "（见平台会话详情）"
-    return (f"【需要确认】Agent 请求执行「{tool}」：{summary}\n"
-            "请直接回复「同意」或「拒绝」。")
+    return _with_app(app_name, f"【需要确认】Agent 请求执行「{tool}」：{summary}\n"
+                               "请直接回复「同意」或「拒绝」。")
 
 
-def _ask_text(event: dict) -> str:
+def _ask_text(event: dict, app_name: str | None = None) -> str:
     qs = event.get("questions") if isinstance(event.get("questions"), list) else []
     q = qs[0] if qs and isinstance(qs[0], dict) else {}
     lines = [f"【需要你回答】{q.get('question') or ''}"]
@@ -510,7 +575,7 @@ def _ask_text(event: dict) -> str:
     if q.get("multi_select"):
         lines.append("可多选（多个选项用顿号/逗号分隔）。")
     lines.append("请直接回复选项文字或直接输入回答。")
-    return "\n".join(lines)
+    return _with_app(app_name, "\n".join(lines))
 
 
 def _make_watcher(ctx: dict):
@@ -533,10 +598,12 @@ def _make_watcher(ctx: dict):
             t = event.get("type")
             if t == "confirm_request":
                 if not ctx.get("qa"):
-                    await _send_interaction(_confirm_text(event))
+                    _remember_im_pending(session_id, ctx)
+                    await _send_interaction(_confirm_text(event, ctx.get("app_name")))
             elif t == "ask_user":
                 if not ctx.get("qa"):
-                    await _send_interaction(_ask_text(event))
+                    _remember_im_pending(session_id, ctx)
+                    await _send_interaction(_ask_text(event, ctx.get("app_name")))
             elif t == "error":
                 ctx["error"] = event.get("message")
         except Exception:
@@ -554,6 +621,7 @@ async def _watch_run(app_state, hub, session_id: int, task, ctx: dict) -> None:
             logger.exception("IM 触发的 run 异常 session=%s", session_id)
         finally:
             hub.drop_watcher(session_id, ctx["watcher"])
+            _im_pending_owner.pop(session_id, None)
         outcome = (hub.last_outcome.get(session_id) or {}).get("outcome") or "error"
         if ctx.get("qa"):
             # 问答回报只回群（规格 2026-12-17-im-group-qa US-11）：完成→最终回答引用原 @；
@@ -582,10 +650,11 @@ async def _watch_run(app_state, hub, session_id: int, task, ctx: dict) -> None:
                     logger.exception("IM 群内回答发送失败 session=%s", session_id)
             report = _compose_report(content, ctx)
         elif outcome == "cancelled":
-            report = "任务已取消（未完成）；如需继续可在私聊里回复。"
+            report = _with_app(ctx.get("app_name"),
+                               "任务已取消（未完成）；如需继续可在私聊里回复。")
         else:
             reason = ctx.get("error") or "执行出错"
-            report = f"任务未完成（出错）：{reason}"
+            report = _with_app(ctx.get("app_name"), f"任务未完成（出错）：{reason}")
         await _dm(ctx["adapter"], ctx["binding"], report)
     except Exception:
         logger.exception("IM 完成汇报发送失败 session=%s", session_id)
@@ -593,6 +662,8 @@ async def _watch_run(app_state, hub, session_id: int, task, ctx: dict) -> None:
 
 def _compose_report(content: str, ctx: dict) -> str:
     head = "【任务完成 · Agent 自评（待你确认）】"
+    if ctx.get("app_name"):
+        head += f"\n【应用：{ctx['app_name']}】"
     tail = ("——\n以上为 Agent 自评（改动摘要与验证证据取自本轮最终回复），是否达到客户要求请由你确认；"
             "未自动发布，上线请在 ZeroCode 平台确认发布。")
     if ctx.get("limited"):
