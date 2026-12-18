@@ -131,10 +131,11 @@ async def test_qa_member_question_readonly_run_reply_and_isolation(client, tmp_p
     await im_service.handle_inbound(app.state, app.state.hub, mgr, msg)
     assert await _wait_for(lambda: any("设置页" in s[1] for s in _group_sends(adapter)))
 
-    # 群内只回一条最终回答（引用原 @），无开始回执、零私聊
+    # 群内：开始回执（引用原 @）→ 最终回答（引用原 @），零私聊
     group_sends = _group_sends(adapter)
-    assert len(group_sends) == 1
-    g_chat, g_text, _, g_quote = group_sends[0]
+    assert len(group_sends) == 2
+    assert group_sends[0] == ("oc_group", im_service.GROUP_START_RECEIPT, "group", "om_q1")
+    g_chat, g_text, _, g_quote = group_sends[1]
     assert g_chat == "oc_group" and g_quote == "om_q1" and g_text == "这个功能在设置页里。"
     assert _dm_sends(adapter) == []
 
@@ -258,13 +259,14 @@ async def test_qa_single_flight_and_parallel_with_task_session(client, tmp_path,
     qa_sid, task_sid = row["qa_session_id"], row["session_id"]
     assert qa_sid is not None and task_sid is None
 
-    # 问答会话运行中再来提问 → 群内引用回「稍后再问」，不起第二个 run（不排队不并入）
+    # 问答会话运行中再来提问 → 群内引用回统一运行中提示，不起第二个 run（不排队不并入）
     hub.running.add(qa_sid)
     n_llm = len(answers)
     await im_service.handle_inbound(app.state, hub, mgr,
                                     await _group_msg("第二个问题", sender="ou_customer", msg_id="om_q2"))
-    assert any(s[1] == im_service.QA_RUNNING_GROUP and s[3] == "om_q2"
+    assert any(s[1] == im_service.GROUP_RUNNING_REPLY and s[3] == "om_q2"
                for s in _group_sends(adapter))
+    assert all("上一个问题还在回答" not in s[1] for s in _group_sends(adapter))
     assert len(answers) == n_llm
 
     # 问答会话 running 时 owner @ 仍能走完整任务通路（任务会话独立、并行）
@@ -300,8 +302,29 @@ async def test_qa_error_replies_short_group_hint(client, tmp_path, monkeypatch):
     assert await _wait_for(lambda: any(s[1] == im_service.QA_FAILED_GROUP
                                        for s in _group_sends(adapter)))
     gs = _group_sends(adapter)
-    assert len(gs) == 1 and gs[0][3] == "om_err"
-    assert "Traceback" not in gs[0][1] and "IndexError" not in gs[0][1]
+    assert [s[1] for s in gs] == [im_service.GROUP_START_RECEIPT, im_service.QA_FAILED_GROUP]
+    assert [s[3] for s in gs] == ["om_err", "om_err"]
+    assert "Traceback" not in gs[1][1] and "IndexError" not in gs[1][1]
+    assert _dm_sends(adapter) == []
+
+
+async def test_qa_completed_empty_reply_hints_group(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr, _ = await _setup(client, tmp_path, recent=[])
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("正常内容")])
+
+    async def _no_last(sf, session_id):
+        return ""
+
+    monkeypatch.setattr(im_service, "_last_assistant_message", _no_last)
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("怎么用？", sender="ou_customer", msg_id="om_empty_q"))
+    assert await _wait_for(lambda: any(
+        s[1] == im_service.QA_FAILED_GROUP for s in _group_sends(adapter)))
+    gs = _group_sends(adapter)
+    assert [(s[1], s[3]) for s in gs] == [
+        (im_service.GROUP_START_RECEIPT, "om_empty_q"),
+        (im_service.QA_FAILED_GROUP, "om_empty_q")]
     assert _dm_sends(adapter) == []
 
 

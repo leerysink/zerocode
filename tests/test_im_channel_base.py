@@ -3,7 +3,7 @@
 - 渠道凭据走 imcred.<channel>.prod，不外显；
 - 渠道默认关闭 → 启动与 reload 均不建连；
 - 飞书 normalize 纯函数夹具 + OpenAPI 发送/拉历史桩；
-- 未绑定私聊回提示、群内静默。
+- 未绑定私聊回提示、未绑定群 @ 引用回复群 ID（2026-12-17 修订：原静默）。
 """
 import json
 
@@ -204,7 +204,7 @@ class _FakeManager:
         return self._adapter if self._adapter and self._adapter.channel == channel else None
 
 
-async def test_unbound_dm_gets_hint_and_group_is_silent(client):
+async def test_unbound_dm_gets_hint_and_unbound_group_gets_chat_id(client):
     app = client.app
     adapter = FakeAdapter("feishu", "cli", "sec")
     mgr = _FakeManager(adapter)
@@ -216,6 +216,15 @@ async def test_unbound_dm_gets_hint_and_group_is_silent(client):
     assert chat_id == "oc_dm" and chat_type == "single" and "未绑定" in text
 
     grp = InboundMessage(channel="feishu", chat_id="oc_group", chat_type="group",
-                         sender_id="ou_stranger", text="在吗")
+                         sender_id="ou_stranger", text="在吗", msg_id="om_g1")
     await im_service.handle_inbound(app.state, app.state.hub, mgr, grp)
-    assert len(adapter.sent) == 1  # 群内静默：零发送
+    assert len(adapter.sent) == 2
+    chat_id, text, chat_type, quote = adapter.sent[1]
+    assert chat_id == "oc_group" and chat_type == "group" and quote == "om_g1"
+    assert "oc_group" in text and "IM 群绑定" in text
+
+    # 非 @ 的未绑定群消息不回复
+    await im_service.handle_inbound(app.state, app.state.hub, mgr, InboundMessage(
+        channel="feishu", chat_id="oc_group", chat_type="group",
+        sender_id="ou_stranger", text="闲聊", mention_bot=False))
+    assert len(adapter.sent) == 2

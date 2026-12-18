@@ -290,8 +290,16 @@ def cred_engine_url(base_url, cred: dict) -> str:
     操作台（`db_admin_service.target_engine_url`）与 Agent 工具（`agent/db_tools`）两处都要过
     这条——同一条规则写两遍早晚漂移，而漂移的表现是「一边能查一边查不到」。
     平台自建应用的凭据没有 `host` 键，因此走的仍是老路（零行为变化）。
+
+    MySQL 外部库必须把驱动与方言整条换掉：沿用底座 PG URL 会让 asyncpg 去握 3306，
+    报出来的只是「PostgreSQL server ... rejected SSL upgrade」。派生规则与迁移执行器
+    共用 `mysqlrun.engine_url` 那一份。
     """
     from sqlalchemy.engine import make_url
+    engine = str(cred.get("engine") or "").strip().lower()
+    if engine == "mysql":
+        from app.deploy import mysqlrun
+        return mysqlrun.engine_url(cred)
     url = base_url if hasattr(base_url, "set") else make_url(str(base_url))
     out = url.set(database=cred["db"], username=cred["user"], password=cred.get("password", ""))
     if cred.get("host"):

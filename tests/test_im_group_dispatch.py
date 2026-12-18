@@ -150,10 +150,12 @@ async def test_dispatch_happy_path(client, tmp_path, monkeypatch):
     await im_service.handle_inbound(app.state, app.state.hub, mgr, msg)
     assert await _wait_for(lambda: any("任务完成" in s[1] for s in _dm_sends(adapter)))
 
-    # 群内回帖只放最终回答（引用原 @ 消息，不带自评尾巴）；私聊有短回执 + 完整完成汇报
+    # 群内：开始回执（引用原 @）→ 最终回答（引用原 @，不带自评尾巴）；私聊有短回执 + 完整完成汇报
     group_sends = _group_sends(adapter)
-    assert len(group_sends) == 1
-    g_chat, g_text, _, g_quote = group_sends[0]
+    assert len(group_sends) == 2
+    assert group_sends[0] == ("oc_group", im_service.GROUP_START_RECEIPT, "group", "om_assign")
+    assert "【应用：" not in group_sends[0][1]
+    g_chat, g_text, _, g_quote = group_sends[1]
     assert g_chat == "oc_group" and g_quote == "om_assign"
     assert g_text == "已修复导出报错（自测通过）"
     assert "待你确认" not in g_text and "未自动发布" not in g_text
@@ -191,6 +193,27 @@ async def test_dispatch_happy_path(client, tmp_path, monkeypatch):
     # watcher 收口摘除：run 结束后会话上不再挂 IM 事件监听
     hub = app.state.hub
     assert not hub.watchers.get(sess["id"])
+
+
+async def test_start_receipt_send_failure_does_not_block_run(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("仍然完成了")])
+    orig_send = adapter.send_text
+
+    async def flaky_send(chat_id, text, *, chat_type="group", quote_msg_id=None):
+        if text == im_service.GROUP_START_RECEIPT:
+            raise RuntimeError("回执通道异常")
+        await orig_send(chat_id, text, chat_type=chat_type, quote_msg_id=quote_msg_id)
+
+    adapter.send_text = flaky_send
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_rc_fail"))
+    assert await _wait_for(lambda: any("任务完成" in s[1] for s in _dm_sends(adapter)))
+    group_sends = _group_sends(adapter)
+    assert len(group_sends) == 1
+    assert group_sends[0][1] == "仍然完成了" and group_sends[0][3] == "om_rc_fail"
+    assert any("已开始处理" in s[1] for s in _dm_sends(adapter))
 
 
 async def test_confirm_sent_to_dm_and_dm_reply_resolves(client, tmp_path, monkeypatch):
@@ -233,12 +256,15 @@ async def test_confirm_sent_to_dm_and_dm_reply_resolves(client, tmp_path, monkey
                                                      mention_bot=False))
     assert sid in hub.pending_confirms
 
-    # owner 在群内回「同意」也不再兑现挂起确认（交互只在私聊闭环）→ 运行中拒绝并私聊提示
+    # owner 在群内回「同意」也不再兑现挂起确认（交互只在私聊闭环）→ 运行中拒绝并在群内提示
+    group_before = len(_group_sends(adapter))
     dm_before = len(_dm_sends(adapter))
     await im_service.handle_inbound(app.state, hub, mgr,
                                     await _group_msg("同意", msg_id="om_y"))
     assert sid in hub.pending_confirms
-    assert any("当前任务仍在执行" in s[1] for s in _dm_sends(adapter)[dm_before:])
+    new_group = _group_sends(adapter)[group_before:]
+    assert [(s[1], s[3]) for s in new_group] == [(im_service.GROUP_RUNNING_REPLY, "om_y")]
+    assert len(_dm_sends(adapter)) == dm_before
 
     # owner 私聊无法识别的词 → 私聊提示，不兑现
     await im_service.handle_inbound(app.state, hub, mgr,
@@ -337,10 +363,16 @@ async def test_permission_negatives(two_auth_clients, tmp_path, monkeypatch, cap
     assert _dm_sends(adapter) == []
     assert called == [1]
 
-    # 2) 未绑定群 owner @ → 群内静默；后端日志记下 chat_id 供管理员复制去绑定
+    # 2) 未绑定群 owner @ → 群内引用回复群 ID 提示（不再静默，无需查后端日志）；仍零 run
+    adapter.sent.clear()
     await im_service.handle_inbound(app.state, app.state.hub, mgr,
                                     await _group_msg("改一下", sender="ou_alice",
-                                                     chat_id="oc_other"))
+                                                     chat_id="oc_other", msg_id="om_unbound"))
+    assert _dm_sends(adapter) == []
+    unbound = _group_sends(adapter)
+    assert len(unbound) == 1
+    assert unbound[0][0] == "oc_other" and unbound[0][3] == "om_unbound"
+    assert "oc_other" in unbound[0][1] and "IM 群绑定" in unbound[0][1]
     assert any("chat_id=oc_other" in r.message for r in caplog.records)
     assert called == [1]
 
@@ -545,8 +577,105 @@ async def test_group_mention_while_running_rejected_without_steering(client, tmp
                                         await _group_msg("运行中的新需求", msg_id="om_2"))
         assert called == []
         assert not hub.pending.get(sid1)
-        assert len(_group_sends(adapter)) == group_before
-        assert any("当前任务仍在执行" in s[1] for s in _dm_sends(adapter)[dm_before:])
+        new_group = _group_sends(adapter)[group_before:]
+        assert [(s[0], s[1], s[3]) for s in new_group] == [
+            ("oc_group", im_service.GROUP_RUNNING_REPLY, "om_2")]
+        assert "【应用：" not in new_group[0][1]
+        assert len(_dm_sends(adapter)) == dm_before
         assert await _sessions_of(sf, wid) == [sid1]
     finally:
         hub.running.discard(sid1)
+
+
+async def test_owner_group_deliver_rejected_replies_group_running_hint(client, tmp_path, monkeypatch):
+    """未启动（非 running 预检的 rejected，如压缩中）：群内仅一条运行中提示，无开始回执、无 DM。"""
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+
+    async def rejected_deliver(*args, **kwargs):
+        return {"status": "rejected", "message": "上下文压缩中", "running": True}
+
+    monkeypatch.setattr(im_service, "deliver_user_message", rejected_deliver)
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_rj"))
+    gs = _group_sends(adapter)
+    assert [(s[0], s[1], s[3]) for s in gs] == [
+        ("oc_group", im_service.GROUP_RUNNING_REPLY, "om_rj")]
+    assert "压缩" not in gs[0][1]
+    assert _dm_sends(adapter) == []
+
+
+async def test_owner_task_error_replies_group_failed_hint_without_internals(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    app.state.llm_factory = lambda cfg: ScriptedLLM([])  # 首轮即抛 IndexError
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_err_owner"))
+    assert await _wait_for(lambda: any(
+        s[1] == im_service.TASK_FAILED_GROUP for s in _group_sends(adapter)))
+    gs = _group_sends(adapter)
+    assert [(s[1], s[3]) for s in gs] == [
+        (im_service.GROUP_START_RECEIPT, "om_err_owner"),
+        (im_service.TASK_FAILED_GROUP, "om_err_owner")]
+    assert "IndexError" not in gs[1][1] and "Traceback" not in gs[1][1]
+    assert any("任务未完成" in s[1] for s in _dm_sends(adapter))
+
+
+async def test_owner_task_cancel_replies_group_cancelled_hint(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    sf = app.state.session_factory
+    app.state.llm_factory = lambda cfg: ScriptedLLM([
+        done(None, [{"id": "c1", "function": {
+            "name": "ask_user", "arguments": json.dumps({"question": "选哪个？", "options": []})}}]),
+        done("不该到"),
+    ])
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_cancel"))
+    hub = app.state.hub
+    assert await _wait_for(lambda: bool(hub.pending_asks))
+    sid = await _group_session_id(sf, app_id)
+    hub.cancel(sid)
+    assert await _wait_for(lambda: any(
+        s[1] == im_service.TASK_CANCELLED_GROUP for s in _group_sends(adapter)))
+    gs = _group_sends(adapter)
+    assert [(s[1], s[3]) for s in gs] == [
+        (im_service.GROUP_START_RECEIPT, "om_cancel"),
+        (im_service.TASK_CANCELLED_GROUP, "om_cancel")]
+    assert any("任务已取消" in s[1] for s in _dm_sends(adapter))
+
+
+async def test_owner_task_completed_empty_reply_hints_group(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    app.state.llm_factory = lambda cfg: ScriptedLLM([done("正常内容")])
+
+    async def _no_last(sf, session_id):
+        return ""
+
+    monkeypatch.setattr(im_service, "_last_assistant_message", _no_last)
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_empty"))
+    assert await _wait_for(lambda: any(
+        s[1] == im_service.TASK_FAILED_GROUP for s in _group_sends(adapter)))
+    gs = _group_sends(adapter)
+    assert [s[1] for s in gs] == [im_service.GROUP_START_RECEIPT, im_service.TASK_FAILED_GROUP]
+    assert all(s[3] == "om_empty" for s in gs)
+    assert any("任务完成" in s[1] for s in _dm_sends(adapter))
+
+
+async def test_failure_hint_send_error_does_not_block_dm_report(client, tmp_path, monkeypatch):
+    app = client.app
+    app_id, wid, adapter, mgr = await _setup(client, tmp_path, monkeypatch)
+    app.state.llm_factory = lambda cfg: ScriptedLLM([])
+    orig_send = adapter.send_text
+
+    async def flaky_send(chat_id, text, *, chat_type="group", quote_msg_id=None):
+        if text == im_service.TASK_FAILED_GROUP:
+            raise RuntimeError("提示通道异常")
+        await orig_send(chat_id, text, chat_type=chat_type, quote_msg_id=quote_msg_id)
+
+    adapter.send_text = flaky_send
+    await im_service.handle_inbound(app.state, app.state.hub, mgr,
+                                    await _group_msg("请处理", msg_id="om_hint_fail"))
+    assert await _wait_for(lambda: any("任务未完成" in s[1] for s in _dm_sends(adapter)))

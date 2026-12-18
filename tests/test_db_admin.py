@@ -736,3 +736,117 @@ async def test_sql_batch_insert_returning_reports_rows(db_app):
     assert it["kind"] == "rows"
     assert it["columns"] == ["id", "name"]
     assert it["rows"] == [{"id": 51, "name": "r"}]
+
+
+# ---------- MySQL 外部库：读取面不假设 PG 方言 ----------
+
+import types  # noqa: E402
+
+
+class _MappingResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return list(self._rows)
+
+
+class _FakeResult:
+    def __init__(self, rows=None, *, returns_rows=True, rowcount=0):
+        self._rows = list(rows or [])
+        self.returns_rows = returns_rows
+        self.rowcount = rowcount
+
+    def mappings(self):
+        return _MappingResult(self._rows)
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def scalars(self):
+        rows = self._rows
+
+        class _S:
+            def all(self):
+                return [r["c"] for r in rows]
+
+        return _S()
+
+    def keys(self):
+        return list(self._rows[0].keys()) if self._rows else []
+
+    def fetchall(self):
+        return [tuple(r.values()) for r in self._rows]
+
+
+class _MysqlFakeConn:
+    """按 SQL 片段路由回包；只为钉「MySQL 连接走的是 MySQL 方言」这一条，不碰真库。"""
+    dialect = types.SimpleNamespace(name="mysql")
+
+    def __init__(self, handlers):
+        self.handlers = handlers
+        self.calls = []
+        self.committed = 0
+
+    async def execute(self, stmt, params=None):
+        sql = str(stmt)
+        self.calls.append(sql)
+        for needle, rows in self.handlers:
+            if needle in sql:
+                return _FakeResult(rows)
+        return _FakeResult([])
+
+    async def exec_driver_sql(self, sql, params=None):
+        self.calls.append(sql)
+        if sql.upper().startswith("SET "):
+            return _FakeResult(returns_rows=False)
+        return _FakeResult([{"n": 1}], returns_rows=True, rowcount=1)
+
+    async def commit(self):
+        self.committed += 1
+
+
+def test_quote_ident_uses_backticks_for_mysql():
+    assert svc.quote_ident("orders", "mysql") == "`orders`"
+    assert svc.quote_ident("a`b", "mysql") == "`a``b`"
+
+
+async def test_tables_of_mysql_reads_current_database():
+    conn = _MysqlFakeConn([
+        ("information_schema.tables", [{"name": "users", "type": "BASE TABLE"}])])
+    got = await svc.tables_of(conn)
+    assert got == [{"name": "users", "type": "BASE TABLE"}]
+    sql = conn.calls[0]
+    assert "table_schema = DATABASE()" in sql and "'public'" not in sql
+
+
+async def test_schema_of_mysql_reads_information_schema_not_pg_indexes():
+    conn = _MysqlFakeConn([
+        ("SELECT 1 FROM information_schema.tables", [{"one": 1}]),
+        ("SELECT column_name AS name", [
+            {"name": "id", "type": "int", "nullable": "NO", "default": None},
+            {"name": "name", "type": "varchar", "nullable": "YES", "default": None},
+        ]),
+        ("constraint_type='PRIMARY KEY'", [{"c": "id"}]),
+        ("information_schema.statistics", [
+            {"name": "PRIMARY", "col": "id", "non_unique": 0},
+            {"name": "uq_name", "col": "name", "non_unique": 0},
+        ]),
+    ])
+    got = await svc.schema_of(conn, "users")
+    assert got["primary_key"] == ["id"]
+    assert [c["name"] for c in got["columns"]] == ["id", "name"]
+    assert [i["name"] for i in got["indexes"]] == ["PRIMARY", "uq_name"]
+    assert got["indexes"][1]["definition"] == "UNIQUE INDEX `uq_name` (`name`)"
+    assert not any("pg_indexes" in c or "'public'" in c for c in conn.calls)
+    # `default` 是 MySQL 保留字：未加引号的列别名会直接撞 1064
+    assert any("AS `default`" in c for c in conn.calls)
+
+
+async def test_execute_one_mysql_uses_millisecond_timeout_and_commits():
+    conn = _MysqlFakeConn([])
+    got = await svc.execute_one(conn, "SELECT 1 AS n")
+    assert conn.calls[0] == "SET SESSION max_execution_time = 15000"
+    assert "LIMIT 5001" in conn.calls[1]
+    assert conn.committed == 1
+    assert got["kind"] == "rows" and got["rows"] == [{"n": 1}]

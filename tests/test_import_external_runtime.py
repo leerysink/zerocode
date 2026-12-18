@@ -129,6 +129,30 @@ def test_both_read_sides_share_one_rule():
         assert "@10.0.0.5:5433/cust_dev" in u, u
 
 
+MYSQL_CRED = {"db": "cust_dev", "user": "root", "password": "pw",
+              "host": "127.0.0.1", "port": 3306, "engine": "mysql"}
+
+
+def test_target_engine_url_switches_driver_for_mysql():
+    """MySQL 外部库不能沿用平台底座的 PG 驱动：asyncpg 握 3306 只会报
+    「PostgreSQL server ... rejected SSL upgrade」。驱动与方言必须整条换掉。"""
+    parsed = make_url(dba.target_engine_url(_request_stub(), MYSQL_CRED))
+    assert parsed.drivername == "mysql+aiomysql"
+    assert parsed.host == "127.0.0.1" and parsed.port == 3306
+    assert parsed.database == "cust_dev" and parsed.username == "root"
+    assert parsed.password == "pw"
+
+
+def test_agent_engine_url_switches_driver_for_mysql(monkeypatch):
+    from app import config as app_config
+    monkeypatch.setattr(app_config, "database_url",
+                        lambda: "postgresql+asyncpg://zerocode:z@localhost:5433/zerocode")
+    parsed = make_url(db_tools._engine_url_for(MYSQL_CRED))
+    assert parsed.drivername == "mysql+aiomysql"
+    assert parsed.host == "127.0.0.1" and parsed.port == 3306
+    assert "postgresql" not in parsed.drivername
+
+
 def test_ledger_reader_follows_a_registered_host():
     """迁移台账 / 待办清单读的是第三处派生（`store/anchor.app_db_url`）。
 

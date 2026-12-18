@@ -26,8 +26,15 @@ def validate_env(env: str) -> None:
         raise DeployError(f"非法环境: {env}（仅 {'/'.join(ENV_WHITELIST)}）", status=400)
 
 
-def quote_ident(name: str) -> str:
-    """双引号包裹标识符并转义内部双引号，防标识符注入。"""
+def _dialect_of(conn) -> str:
+    """连接的方言名；替身/未暴露 dialect 的连接按平台默认的 postgresql 处理。"""
+    return getattr(getattr(conn, "dialect", None), "name", "") or "postgresql"
+
+
+def quote_ident(name: str, dialect: str = "postgresql") -> str:
+    """按方言包裹标识符并转义内部引号（PG 双引号、MySQL 反引号），防标识符注入。"""
+    if dialect == "mysql":
+        return "`" + name.replace("`", "``") + "`"
     return '"' + name.replace('"', '""') + '"'
 
 
@@ -90,44 +97,48 @@ async def _cred_or_409(request, slug: str, env: str) -> dict:
 
 
 async def tables_of(conn) -> list[dict]:
-    """public schema 下的基表与视图（connection 级核心；REST 与 Agent 工具共用）。"""
+    """当前 schema 下的基表与视图（connection 级核心；REST 与 Agent 工具共用）。"""
+    schema = "DATABASE()" if _dialect_of(conn) == "mysql" else "'public'"
     rows = (await conn.execute(text(
-        "SELECT table_name AS name, table_type AS type FROM information_schema.tables "
-        "WHERE table_schema = 'public' ORDER BY table_name"))).mappings().all()
+        f"SELECT table_name AS name, table_type AS type FROM information_schema.tables "
+        f"WHERE table_schema = {schema} ORDER BY table_name"))).mappings().all()
     return [dict(r) for r in rows]
 
 
 async def list_tables(request, slug: str, env: str) -> list[dict]:
-    """列 public schema 下基表与视图（information_schema 参数化，无注入面）。"""
+    """列 public schema（MySQL 为当前库）下基表与视图（information_schema 参数化，无注入面）。"""
     cred = await _cred_or_409(request, slug, env)
     eng = create_async_engine(target_engine_url(request, cred))
     try:
         async with eng.connect() as conn:
-            await conn.exec_driver_sql(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+            await _apply_timeout(conn)
             return await tables_of(conn)
     finally:
         await eng.dispose()
 
 
 async def _table_columns_pk(conn, table: str) -> dict | None:
-    """在给定 conn 上读该 public 表的列/主键（绑定参数查 information_schema）；表不存在返回 None。
+    """在给定 conn 上读该表的列/主键（绑定参数查 information_schema）；表不存在返回 None。
     供 table_schema 与 table_data 复用，避免 table_data 为做存在性校验另起一个引擎。"""
+    schema = "DATABASE()" if _dialect_of(conn) == "mysql" else "'public'"
     exists = (await conn.execute(text(
-        "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=:t"),
+        f"SELECT 1 FROM information_schema.tables WHERE table_schema={schema} AND table_name=:t"),
         {"t": table})).first()
     if not exists:
         return None
     cols = (await conn.execute(text(
-        "SELECT column_name AS name, data_type AS type, is_nullable AS nullable, "
-        "column_default AS default FROM information_schema.columns "
-        "WHERE table_schema='public' AND table_name=:t ORDER BY ordinal_position"),
+        f"SELECT column_name AS name, data_type AS type, is_nullable AS nullable, "
+        f"column_default AS {quote_ident('default', _dialect_of(conn))} "
+        f"FROM information_schema.columns "
+        f"WHERE table_schema={schema} AND table_name=:t ORDER BY ordinal_position"),
         {"t": table})).mappings().all()
     pk = (await conn.execute(text(
-        "SELECT kcu.column_name AS c FROM information_schema.table_constraints tc "
-        "JOIN information_schema.key_column_usage kcu "
-        "  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
-        "WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema='public' AND tc.table_name=:t "
-        "ORDER BY kcu.ordinal_position"), {"t": table})).scalars().all()
+        f"SELECT kcu.column_name AS c FROM information_schema.table_constraints tc "
+        f"JOIN information_schema.key_column_usage kcu "
+        f"  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema "
+        f"  AND tc.table_name = kcu.table_name "
+        f"WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema={schema} AND tc.table_name=:t "
+        f"ORDER BY kcu.ordinal_position"), {"t": table})).scalars().all()
     return {
         "columns": [{"name": c["name"], "type": c["type"],
                      "nullable": c["nullable"] == "YES", "default": c["default"]}
@@ -136,11 +147,33 @@ async def _table_columns_pk(conn, table: str) -> dict | None:
     }
 
 
+async def _mysql_indexes(conn, table: str) -> list[dict]:
+    """MySQL 的索引读自 information_schema.statistics；渲染成与 PG indexdef 同形的文本。"""
+    rows = (await conn.execute(text(
+        "SELECT index_name AS name, column_name AS col, non_unique AS non_unique "
+        "FROM information_schema.statistics "
+        "WHERE table_schema = DATABASE() AND table_name = :t "
+        "ORDER BY index_name, seq_in_index"), {"t": table})).mappings().all()
+    grouped: dict[str, dict] = {}
+    for r in rows:
+        g = grouped.setdefault(str(r["name"]), {"unique": not int(r["non_unique"] or 0), "cols": []})
+        g["cols"].append(r["col"])
+    out = []
+    for name in sorted(grouped):
+        g = grouped[name]
+        cols = ", ".join(quote_ident(str(c), "mysql") for c in g["cols"])
+        prefix = "UNIQUE INDEX" if g["unique"] else "INDEX"
+        out.append({"name": name, "definition": f"{prefix} {quote_ident(name, 'mysql')} ({cols})"})
+    return out
+
+
 async def schema_of(conn, table: str) -> dict:
     """单表列/主键/索引（connection 级核心；REST 与 Agent 工具共用）。表不存在 → DeployError(404)。"""
     base = await _table_columns_pk(conn, table)
     if base is None:
         raise DeployError(f"表不存在: {table}", status=404)
+    if _dialect_of(conn) == "mysql":
+        return {**base, "indexes": await _mysql_indexes(conn, table)}
     idx = (await conn.execute(text(
         "SELECT indexname AS name, indexdef AS definition FROM pg_indexes "
         "WHERE schemaname='public' AND tablename=:t ORDER BY indexname"),
@@ -154,7 +187,7 @@ async def table_schema(request, slug: str, env: str, table: str) -> dict:
     eng = create_async_engine(target_engine_url(request, cred))
     try:
         async with eng.connect() as conn:
-            await conn.exec_driver_sql(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+            await _apply_timeout(conn)
             return await schema_of(conn, table)
     finally:
         await eng.dispose()
@@ -177,7 +210,8 @@ async def table_data(request, slug: str, env: str, table: str, *, page: int = 1,
     eng = create_async_engine(target_engine_url(request, cred))
     try:
         async with eng.connect() as conn:
-            await conn.exec_driver_sql(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+            await _apply_timeout(conn)
+            dialect = _dialect_of(conn)
             base = await _table_columns_pk(conn, table)  # 顺带做表存在性 404
             if base is None:
                 raise DeployError(f"表不存在: {table}", status=404)
@@ -186,8 +220,8 @@ async def table_data(request, slug: str, env: str, table: str, *, page: int = 1,
             if sort:
                 if sort not in valid_cols:
                     raise DeployError(f"非法排序列: {sort}", status=400)
-                order_sql = f" ORDER BY {quote_ident(sort)} {dirn.upper()}"
-            tbl = quote_ident(table)
+                order_sql = f" ORDER BY {quote_ident(sort, dialect)} {dirn.upper()}"
+            tbl = quote_ident(table, dialect)
             total = (await conn.execute(text(f"SELECT count(*) FROM {tbl}"))).scalar()
             offset = (page - 1) * size
             rows = (await conn.execute(text(
@@ -202,6 +236,27 @@ async def table_data(request, slug: str, env: str, table: str, *, page: int = 1,
 
 SELECT_ROW_CAP = 5000
 STATEMENT_TIMEOUT = "15s"
+
+
+def _timeout_ms() -> int:
+    """把 STATEMENT_TIMEOUT（如 "15s" / "500ms" / "2"）换成 MySQL 要的毫秒整数。"""
+    raw = str(STATEMENT_TIMEOUT).strip().lower()
+    try:
+        if raw.endswith("ms"):
+            return max(int(float(raw[:-2])), 1)
+        if raw.endswith("s"):
+            return max(int(float(raw[:-1]) * 1000), 1)
+        return max(int(float(raw) * 1000), 1)
+    except ValueError:
+        return 15000
+
+
+async def _apply_timeout(conn) -> None:
+    """SELECT 的库侧超时护栏：PG 走 statement_timeout 文本，MySQL 走毫秒整数（只作用于 SELECT）。"""
+    if _dialect_of(conn) == "mysql":
+        await conn.exec_driver_sql(f"SET SESSION max_execution_time = {_timeout_ms()}")
+    else:
+        await conn.exec_driver_sql(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
 
 
 async def execute_one(conn, sql: str) -> dict:
@@ -219,7 +274,7 @@ async def execute_one(conn, sql: str) -> dict:
     两条路径不各写一套，避免行为漂移。"""
     op = classify_op(sql)
     if op == "select":
-        await conn.exec_driver_sql(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+        await _apply_timeout(conn)
         inner = sql.strip().rstrip(";")
         # 换行不可省：内层以 `--` 收尾时，同一行上的 `) AS _zc_cap LIMIT n` 会被注释吃掉。
         capped = f"SELECT * FROM (\n{inner}\n) AS _zc_cap LIMIT {SELECT_ROW_CAP + 1}"

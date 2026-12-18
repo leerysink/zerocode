@@ -1,15 +1,17 @@
 """IM 入站路由与渠道业务（规格 2026-12-16）。
 
-- 002：未绑定私聊 → 提示；群内未绑定 → 静默；
+- 002：未绑定私聊 → 提示；未绑定群 @ → 群内引用回复群 ID 提示（2026-12-17 修订：原静默）；
 - 003：私聊「绑定 <码>」→ 一次性兑换，写 im_user_binding（记 dm_chat_id）；
 - 004：群绑定群内「绑定账号 + 应用 owner」的 @ → 上下文拼装 → 专用会话（空闲阈值/新会话指令
-  滚动；运行中 @ 拒绝并私聊提示，不并入当前 run）→ 共享投递起 run；
+  滚动；运行中 @ 拒绝并在群内提示，2026-12-18 修订，不并入当前 run）→ 共享投递起 run；
   run 期间把 confirm_request / ask_user 私聊发给指派人、私聊回复回填；收口后最终回答回群
   （引用原 @ 消息）并私聊完整汇报；
 - 005：已绑定私聊普通文本 → 挂起中的确认/提问优先回填，否则投递到 last_session_id 指向的
   专用会话（与群触发共用同一套监听/汇报）；
 - 006（2026-12-17）：群内非 owner 群员（含未绑定客户）@ → 独立问答会话 + 只读 run，
-  完成回答引用原 @ 回群、不私聊；owner @ 仍走任务通路（规格 docs/specs/2026-12-17-im-group-qa.md）。
+  完成回答引用原 @ 回群、不私聊；owner @ 仍走任务通路（规格 docs/specs/2026-12-17-im-group-qa.md）；
+- 007（2026-12-18）：群内回执两通路统一——开始回执、运行中拒绝提示、失败/取消收尾提示
+  均引用原 @ 回群（规格 docs/specs/2026-12-18-im-group-run-receipt.md）。
 """
 import asyncio
 import logging
@@ -24,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 UNBOUND_DM_HINT = ("该账号尚未绑定 ZeroCode 平台账号：请在平台「设置 → IM 绑定」生成绑定码，"
                    "再私聊我发送「绑定 <码>」。")
+UNBOUND_GROUP_HINT = "本群尚未绑定应用，群 ID：{chat_id}（渠道：{channel}）。请在应用页「IM 群绑定」填入该 ID。"
 BOUND_DM_HINT = "请到已绑定的群里 @ 我指派任务；收到汇报后可直接在这里回复继续。"
 
 BIND_CMD_RE = re.compile(r"^绑定\s*(\S+)\s*$")
@@ -34,11 +37,13 @@ RECENT_MESSAGES_DEFAULT = 10
 SESSION_IDLE_MINUTES_DEFAULT = 30
 NEW_SESSION_COMMANDS = {"新会话", "新任务"}
 
-QA_RUNNING_GROUP = "上一个问题还在回答，请稍后再问。"
 QA_FAILED_GROUP = "这个问题暂时无法回答，请稍后再试。"
 QA_SESSION_FAILED_GROUP = "无法创建问答会话：绑定应用不存在或不可用。"
+GROUP_START_RECEIPT = "收到，正在处理中，请稍候…"
+GROUP_RUNNING_REPLY = "当前仍在处理中，请稍后再 @。"
+TASK_FAILED_GROUP = "本次处理未能完成，请稍后再试。"
+TASK_CANCELLED_GROUP = "本次处理已取消。"
 CONFIRM_HINT_DM = "请回复「同意」或「拒绝」。"
-GROUP_RUNNING_DM = "当前任务仍在执行，本条未加入当前任务；请等本轮结束后再 @ 指派。"
 NEW_SESSION_DM = "已新开一个会话，请在群里 @ 我 指派任务。"
 MULTI_PENDING_DM = ("当前有多个应用同时在等待你的回复：{apps}。本条未处理，"
                     "请等其中一项结束后再私聊回复。")
@@ -177,10 +182,13 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
         return
     group = await find_group_binding(app_state.session_factory, msg.channel, msg.chat_id)
     if group is None:
-        # 未绑定群：群内静默；但记一条日志，方便管理员从后端日志取群 ID 去应用页绑定
-        # （IM 客户端不显示群 ID，它只随回调的 chat_id 而来；不记消息正文）
-        logger.info("IM 未绑定群的入站消息 channel=%s chat_id=%s sender=%s"
-                    "（可在应用页「IM 群绑定」填入该 chat_id）",
+        # 未绑定群：群内引用回复群 ID（不记消息正文），管理员直接在应用页「IM 群绑定」复制填入
+        await adapter.send_text(
+            msg.chat_id, UNBOUND_GROUP_HINT.format(
+                chat_id=msg.chat_id,
+                channel=CHANNEL_LABELS.get(msg.channel, msg.channel)),
+            chat_type="group", quote_msg_id=msg.msg_id or None)
+        logger.info("IM 未绑定群的入站消息 channel=%s chat_id=%s sender=%s",
                     msg.channel, msg.chat_id, msg.sender_id)
         return
     is_owner = binding is not None and group["owner_user_id"] == binding["actor_id"]
@@ -197,7 +205,7 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
         if await _try_answer_pending(hub, sid, msg, adapter, binding):
             return
     if sid is not None and sid in hub.running:
-        await _dm(adapter, binding, _with_app(group.get("app_name"), GROUP_RUNNING_DM))
+        await _send_group(adapter, msg.chat_id, GROUP_RUNNING_REPLY, msg.msg_id or None)
         return
 
     text_clean = (msg.text or "").strip()
@@ -226,23 +234,21 @@ async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
     status, outcome = await _launch_and_watch(
         app_state, hub, adapter, binding, session_id, text_ctx,
         chat_id=msg.chat_id, quote_msg_id=msg.msg_id or None, chat_type="group",
-        limited=limited, reply_in_group=True, app_name=app_name)
+        limited=limited, reply_in_group=True, app_name=app_name,
+        start_receipt=GROUP_START_RECEIPT)
     if status == "started":
         snippet = msg.text.strip().replace("\n", " ")[:60]
         await _dm(adapter, binding, _with_app(app_name, f"已开始处理：{snippet}"))
-    elif status == "queued":
-        await _dm(adapter, binding,
-                  _with_app(app_name, "当前任务仍在执行：已作为插话加入队列。"))
-    elif status == "rejected":
-        await _dm(adapter, binding, _with_app(
-            app_name, f"未能开始处理：{outcome.get('message') or '未知原因'}"))
+    else:
+        await _send_group(adapter, msg.chat_id, GROUP_RUNNING_REPLY, msg.msg_id or None)
 
 
 async def _handle_group_qa(app_state, hub, adapter, group: dict, msg: InboundMessage) -> None:
     """非 owner 群员（含未绑定客户）只读问答通路（规格 2026-12-17-im-group-qa）。
 
-    独立问答会话 + 只读 run（read_only=True）：完成回答引用原 @ 回群；不私聊任何人、不发起始回执；
-    同一问答会话单飞（运行中再来提问），不并入当前 run、不写 last_session_id。
+    独立问答会话 + 只读 run（read_only=True）：触发成功与收尾在群内引用回复，完成回答引用原 @
+    回群；不私聊任何人；同一问答会话单飞（运行中再来提问回统一运行中提示），
+    不并入当前 run、不写 last_session_id。
     """
     text_clean = (msg.text or "").strip()
     if not text_clean:
@@ -251,28 +257,25 @@ async def _handle_group_qa(app_state, hub, adapter, group: dict, msg: InboundMes
     quote_id = msg.msg_id or None
     qa_sid = group.get("qa_session_id")
     if qa_sid is not None and qa_sid in hub.running:
-        await adapter.send_text(chat_id, QA_RUNNING_GROUP, chat_type="group",
-                                quote_msg_id=quote_id)
+        await _send_group(adapter, chat_id, GROUP_RUNNING_REPLY, quote_id)
         return
     text_ctx, _limited = await build_context(adapter, msg, app_state.session_factory, qa=True)
     try:
         session_id = await ensure_qa_session(app_state.session_factory, group)
     except Exception:
         logger.exception("IM 问答会话创建失败 app=%s", group["app_id"])
-        await adapter.send_text(chat_id, QA_SESSION_FAILED_GROUP, chat_type="group",
-                                quote_msg_id=quote_id)
+        await _send_group(adapter, chat_id, QA_SESSION_FAILED_GROUP, quote_id)
         return
     if session_id in hub.running:
-        await adapter.send_text(chat_id, QA_RUNNING_GROUP, chat_type="group",
-                                quote_msg_id=quote_id)
+        await _send_group(adapter, chat_id, GROUP_RUNNING_REPLY, quote_id)
         return
     status, _outcome = await _launch_and_watch(
         app_state, hub, adapter, {}, session_id, text_ctx,
         chat_id=chat_id, quote_msg_id=quote_id, chat_type="group",
-        reply_in_group=True, read_only=True, qa=True)
+        reply_in_group=True, read_only=True, qa=True,
+        start_receipt=GROUP_START_RECEIPT)
     if status != "started":
-        await adapter.send_text(chat_id, QA_RUNNING_GROUP, chat_type="group",
-                                quote_msg_id=quote_id)
+        await _send_group(adapter, chat_id, GROUP_RUNNING_REPLY, quote_id)
 
 
 # ---- 私聊续聊（US-20）----
@@ -343,8 +346,13 @@ async def _launch_and_watch(app_state, hub, adapter, binding: dict, session_id: 
                             *, chat_id: str, quote_msg_id, chat_type: str,
                             limited: bool = False, reply_in_group: bool = False,
                             read_only: bool = False, qa: bool = False,
-                            app_name: str | None = None):
-    """走共享投递接缝；started 时同步挂事件监听（watcher）并起收口汇报任务。"""
+                            app_name: str | None = None,
+                            start_receipt: str | None = None):
+    """走共享投递接缝；started 时同步挂事件监听（watcher）并起收口汇报任务。
+
+    群内通路传 `start_receipt`：在 watcher 收口任务启动前发群内引用回执，保证先于最终回答；
+    发送异常只记日志不阻断 run。
+    """
     outcome = await deliver_user_message(app_state, hub, session_id, text_, read_only=read_only)
     status = outcome["status"]
     if status == "started":
@@ -355,10 +363,22 @@ async def _launch_and_watch(app_state, hub, adapter, binding: dict, session_id: 
             "error": None, "watcher": None,
         }
         ctx["watcher"] = _make_watcher(ctx)
-        # 必须同步注册（中间无 await，created task 尚未开始跑），保证不漏首个事件
+        # 收口任务创建前同步注册（与创建 watcher 之间无 await），保证不漏首个事件
         hub.add_watcher(session_id, ctx["watcher"])
+        if start_receipt:
+            await _send_group(adapter, chat_id, start_receipt, quote_msg_id,
+                              session_id=session_id)
         asyncio.create_task(_watch_run(app_state, hub, session_id, outcome["task"], ctx))
     return status, outcome
+
+
+async def _send_group(adapter, chat_id: str, text_: str, quote_msg_id=None, *,
+                      session_id: int | None = None) -> None:
+    """群内引用消息发送（回执/提示共用）：失败只记日志，不向调用方抛出。"""
+    try:
+        await adapter.send_text(chat_id, text_, chat_type="group", quote_msg_id=quote_msg_id)
+    except Exception:
+        logger.exception("IM 群内消息发送失败 chat=%s session=%s", chat_id, session_id)
 
 
 async def _dm(adapter, binding: dict, text_: str) -> None:
@@ -623,36 +643,44 @@ async def _watch_run(app_state, hub, session_id: int, task, ctx: dict) -> None:
             hub.drop_watcher(session_id, ctx["watcher"])
             _im_pending_owner.pop(session_id, None)
         outcome = (hub.last_outcome.get(session_id) or {}).get("outcome") or "error"
+
+        async def _group_hint(text_: str) -> None:
+            await _send_group(ctx["adapter"], ctx["chat_id"], text_,
+                              ctx.get("quote_msg_id"), session_id=session_id)
+
         if ctx.get("qa"):
-            # 问答回报只回群（规格 2026-12-17-im-group-qa US-11）：完成→最终回答引用原 @；
-            # 错误/取消→简短提示（不贴内部错误）；不私聊任何人。
+            # 问答回报只回群：完成→最终回答引用原 @；空回答/错误/取消→简短提示
+            # （不贴内部错误）；不私聊任何人。
             if outcome == "completed":
                 content = await _last_assistant_message(app_state.session_factory, session_id)
                 if (content or "").strip():
-                    await ctx["adapter"].send_text(
-                        ctx["chat_id"], content.strip(),
-                        chat_type=ctx.get("chat_type") or "group",
-                        quote_msg_id=ctx.get("quote_msg_id"))
+                    await _group_hint(content.strip())
+                else:
+                    await _group_hint(QA_FAILED_GROUP)
             else:
-                await ctx["adapter"].send_text(
-                    ctx["chat_id"], QA_FAILED_GROUP,
-                    chat_type=ctx.get("chat_type") or "group",
-                    quote_msg_id=ctx.get("quote_msg_id"))
+                await _group_hint(QA_FAILED_GROUP)
             return
         if outcome == "completed":
             content = await _last_assistant_message(app_state.session_factory, session_id)
-            if ctx.get("reply_in_group") and (content or "").strip():
-                try:
-                    await ctx["adapter"].send_text(
-                        ctx["chat_id"], content.strip(), chat_type="group",
-                        quote_msg_id=ctx.get("quote_msg_id"))
-                except Exception:
-                    logger.exception("IM 群内回答发送失败 session=%s", session_id)
+            if ctx.get("reply_in_group"):
+                if (content or "").strip():
+                    try:
+                        await ctx["adapter"].send_text(
+                            ctx["chat_id"], content.strip(), chat_type="group",
+                            quote_msg_id=ctx.get("quote_msg_id"))
+                    except Exception:
+                        logger.exception("IM 群内回答发送失败 session=%s", session_id)
+                else:
+                    await _group_hint(TASK_FAILED_GROUP)
             report = _compose_report(content, ctx)
         elif outcome == "cancelled":
+            if ctx.get("reply_in_group"):
+                await _group_hint(TASK_CANCELLED_GROUP)
             report = _with_app(ctx.get("app_name"),
                                "任务已取消（未完成）；如需继续可在私聊里回复。")
         else:
+            if ctx.get("reply_in_group"):
+                await _group_hint(TASK_FAILED_GROUP)
             reason = ctx.get("error") or "执行出错"
             report = _with_app(ctx.get("app_name"), f"任务未完成（出错）：{reason}")
         await _dm(ctx["adapter"], ctx["binding"], report)
