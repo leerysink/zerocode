@@ -114,6 +114,31 @@ async def test_probe_all_components_walks_both_sides_for_both_envs_per_component
     assert "口令" not in rep["message"].replace("口令与权限未验证", "")
 
 
+async def test_probe_all_components_treats_custom_engines_the_same_as_builtin(monkeypatch):
+    """自定义引擎预检同权（ADR-0092）：两侧 × 两环境照走，报告同形。"""
+    calls = []
+
+    async def h(env, conn, **kw):
+        calls.append(("host", env))
+        return _side("host", True)
+
+    async def c(env, conn, **kw):
+        calls.append(("container", env))
+        return _side("container", True)
+
+    monkeypatch.setattr(components, "probe_host_side", h)
+    monkeypatch.setattr(components, "probe_container_side", c)
+    ollama = {"dev": {"engine": "ollama", "host": "10.0.0.11", "port": 11434,
+                      "container_host": "ollama-dev.internal"},
+              "prod": {"engine": "ollama", "host": "10.0.1.11", "port": 11434,
+                       "container_host": "ollama-prod.internal"}}
+    rep = (await components.probe_all_components({"cache": ollama}))["cache"]
+    assert sorted(calls) == sorted([("host", "dev"), ("host", "prod"),
+                                    ("container", "dev"), ("container", "prod")])
+    assert rep["ok"] is True and rep["layer"] == "tcp"
+    assert "ollama" not in rep["message"]
+
+
 async def test_component_report_names_the_component_and_the_failing_side(monkeypatch):
     async def h(env, conn, **kw):
         return _side("host", True)

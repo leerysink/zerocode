@@ -115,6 +115,33 @@ async def test_import_with_component_stores_clean_comps_and_registers_credential
         await client.delete(f"/api/apps/{app['id']}")
 
 
+async def test_custom_engine_creates_end_to_end_with_credentials_and_env_lines(
+        client, apps_root):
+    """清单外引擎（ollama）：创建→凭据 kind=组件名→deploy/.env 口令行（spec US-11）。"""
+    comp = {"engine": "ollama", "host": "10.0.0.11", "port": 11434, "user": "app",
+            "container_host": "host.docker.internal"}
+    comps = {"cache": {"dev": dict(comp), "prod": {**comp, "host": "10.0.1.11"}}}
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=comp_body(
+        pid, comps=comps,
+        comp_passwords={"cache": {"dev": "custom-dev-pw", "prod": "custom-prod-pw"}},
+        slug="extcustom"))
+    assert r.status_code == 201, r.text
+    app = r.json()
+    try:
+        sf = client.app.state.session_factory
+        cred = await provision.read_cred(sf, "extcustom", "dev", "cache")
+        assert cred["password"] == "custom-dev-pw" and cred["engine"] == "ollama"
+        # 红线按字面 key 断言（不拿 is_cred_key 当期望值——判据既当实现又当断言会一起变）
+        keys = await cred_keys(client, "extcustom")
+        assert "cachecred.extcustom.dev" in keys and "cachecred.extcustom.prod" in keys
+        env_text = (apps_root / "extcustom" / "deploy" / ".env").read_text(encoding="utf-8")
+        assert "ZC_COMP_CACHE_DEV_PASSWORD=custom-dev-pw" in env_text
+        assert "ZC_COMP_CACHE_PROD_PASSWORD=custom-prod-pw" in env_text
+    finally:
+        await client.delete(f"/api/apps/{app['id']}")
+
+
 async def test_component_name_with_hyphen_creates_and_registers_credential(client, apps_root):
     comps = {"my-mq": {"dev": dict(COMP_DEV), "prod": dict(COMP_PROD)}}
     pid = await probe_id(client)
@@ -159,12 +186,14 @@ async def test_same_instance_same_vhost_is_refused_before_side_effects(client, a
     assert not (apps_root / "extsame").exists()
 
 
-async def test_unknown_component_engine_is_refused_with_allowed_list(client, apps_root):
-    bad = {"mq": {"dev": {**COMP_DEV, "engine": "redis"}, "prod": {**COMP_PROD, "engine": "redis"}}}
+async def test_unknown_component_engine_shape_is_refused_before_side_effects(client, apps_root):
+    """自定义引擎放行后（ADR-0092），拒绝面收敛为形状非法。"""
+    bad = {"mq": {"dev": {**COMP_DEV, "engine": "My Engine!"},
+                  "prod": {**COMP_PROD, "engine": "My Engine!"}}}
     pid = await probe_id(client)
     r = await client.post("/api/apps/import", json=comp_body(pid, comps=bad, slug="extunk"))
     assert r.status_code == 400, r.text
-    assert "rabbitmq" in r.json()["detail"]
+    assert "引擎标识" in r.json()["detail"]
 
 
 # ---- 回滚与删除：只回收凭据登记 ----
@@ -180,6 +209,25 @@ async def test_rollback_cleans_component_credentials(client, apps_root, monkeypa
     assert r.status_code >= 400, r.text
     assert await cred_keys(client, "extboom") == []
     assert not (apps_root / "extboom").exists()
+
+
+async def test_rollback_cleans_custom_engine_credentials(client, apps_root, monkeypatch):
+    from app.deploy import compose
+
+    comp = {"engine": "ollama", "host": "10.0.0.11", "port": 11434, "user": "app",
+            "container_host": "host.docker.internal"}
+    comps = {"cache": {"dev": dict(comp), "prod": {**comp, "host": "10.0.1.11"}}}
+
+    def boom(root, meta, creds, **kw):
+        raise RuntimeError("渲染炸了")
+    monkeypatch.setattr(compose, "ensure_deploy_files", boom)
+    pid = await probe_id(client)
+    r = await client.post("/api/apps/import", json=comp_body(
+        pid, comps=comps,
+        comp_passwords={"cache": {"dev": "x", "prod": "y"}}, slug="extboom2"))
+    assert r.status_code >= 400, r.text
+    assert await cred_keys(client, "extboom2") == []
+    assert not (apps_root / "extboom2").exists()
 
 
 async def test_deleting_app_forgets_component_credentials(client, apps_root):

@@ -66,6 +66,8 @@ async def test_config_get_all_hides_every_credential_kind(test_engine):
     sf = make_session_factory(test_engine)
     await provision.register_cred(sf, "zckindt", "dev", {"db": "a", "user": "u", "password": "p"})
     await provision.register_cred(sf, "zckindt", "dev", {"host": "10.0.0.5", "password": "mqpw"}, kind="mq")
+    # 自定义组件引擎（ADR-0092）的凭据 kind = 组件名（如 cache → cachecred.*）——同一红线
+    await provision.register_cred(sf, "zckindt", "dev", {"host": "10.0.0.11", "password": "cachepw"}, kind="cache")
     async with sf() as s:
         await s.execute(sql_text(
             "INSERT INTO app_config (key, value) VALUES (:k, CAST(:v AS JSONB)) "
@@ -74,9 +76,11 @@ async def test_config_get_all_hides_every_credential_kind(test_engine):
     # 正对照 1：凭据确实写进去了（不是「没东西可漏」的真空绿）
     assert await provision.read_cred(sf, "zckindt", "dev") is not None
     assert await provision.read_cred(sf, "zckindt", "dev", "mq") is not None
+    assert await provision.read_cred(sf, "zckindt", "dev", "cache") is not None
     async with sf() as s:
         cfg = await config_service.get_all(s)
-    leaked = [k for k in ("dbcred.zckindt.dev", "mqcred.zckindt.dev") if k in cfg]
+    leaked = [k for k in ("dbcred.zckindt.dev", "mqcred.zckindt.dev", "cachecred.zckindt.dev")
+              if k in cfg]
     assert not leaked, leaked
     # 正对照 2：不是把整张表挡空
     assert cfg.get("agent.cred_probe") == "ok"
