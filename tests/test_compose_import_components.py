@@ -70,6 +70,70 @@ def test_component_placeholders_resolve_per_side_from_container_view():
     assert env["L"] == "amqp://app:${ZC_COMP_MQ_PROD_PASSWORD}@mq-prod.internal:5674/prod"
 
 
+# ---- 自定义组件引擎：占位符四件，URL 不发（spec 2026-12-18 / ADR-0092）----
+
+OLLAMA = {
+    "dev": {"engine": "ollama", "host": "10.0.0.11", "port": 11434, "user": "app",
+            "container_host": "ollama-dev.internal", "container_port": 11435},
+    "prod": {"engine": "ollama", "host": "10.0.1.11", "port": 11434, "user": "app",
+             "container_host": "ollama-prod.internal", "container_port": 11436},
+}
+
+
+def _ollama_manifest(svc_env):
+    api = {**DRAFT["services"][1], "env": svc_env}
+    return manifest({"ollama": {"dev": dict(OLLAMA["dev"]), "prod": dict(OLLAMA["prod"])}},
+                    services=[DRAFT["services"][0], api])
+
+
+def test_custom_engine_placeholders_emit_the_four_item_family_only():
+    m = _ollama_manifest({"H": "${ZC_OLLAMA_HOST}", "P": "${ZC_OLLAMA_PORT}",
+                          "U": "${ZC_OLLAMA_USER}", "W": "${ZC_OLLAMA_PASSWORD}"})
+    env = env_of(compose.render_dev_compose(m), "api")
+    assert env["H"] == "ollama-dev.internal"
+    assert env["P"] == "11435"
+    assert env["U"] == "app"
+    assert env["W"] == "${ZC_COMP_OLLAMA_DEV_PASSWORD}"
+
+    env = env_of(compose.render_prod_compose(m), "api")
+    assert env["H"] == "ollama-prod.internal"
+    assert env["P"] == "11436"
+    assert env["W"] == "${ZC_COMP_OLLAMA_PROD_PASSWORD}"
+
+
+def test_custom_engine_url_placeholder_is_unknown_and_reports_the_available_family():
+    m = _ollama_manifest({"L": "${ZC_OLLAMA_URL}"})
+    with pytest.raises(DeployError) as ei:
+        compose.render_dev_compose(m)
+    msg = str(ei.value)
+    assert "ZC_OLLAMA_URL" in msg
+    assert "ZC_OLLAMA_HOST" in msg and "ZC_OLLAMA_PASSWORD" in msg, msg
+
+
+def test_custom_engine_env_can_compose_its_own_url_shape():
+    m = _ollama_manifest({"BASE": "http://${ZC_OLLAMA_HOST}:${ZC_OLLAMA_PORT}"})
+    env = env_of(compose.render_dev_compose(m), "api")
+    assert env["BASE"] == "http://ollama-dev.internal:11435"
+
+
+def test_custom_engine_injects_no_spring_keys():
+    m = manifest({"ollama": {"dev": dict(OLLAMA["dev"]), "prod": dict(OLLAMA["prod"])}})
+    env = env_of(compose.render_dev_compose(m), "api")
+    assert not any(k.startswith("SPRING_") for k in env), env
+
+
+def test_builtin_engines_keep_their_url_shapes():
+    """内置回归钉：kafka 的 bootstrap（host:port，容器视角）逐字符不变。"""
+    kafka = {"dev": {"engine": "kafka", "host": "10.0.0.7", "port": 9092,
+                     "container_host": "kafka-dev.internal", "container_port": 9093},
+             "prod": {"engine": "kafka", "host": "10.0.1.7", "port": 9092,
+                      "container_host": "kafka-prod.internal", "container_port": 9094}}
+    api = {**DRAFT["services"][1], "env": {"L": "${ZC_BUS_URL}"}}
+    m = manifest({"bus": kafka}, services=[DRAFT["services"][0], api])
+    env = env_of(compose.render_dev_compose(m), "api")
+    assert env["L"] == "kafka-dev.internal:9093"
+
+
 def test_unknown_placeholder_error_lists_the_new_family():
     api = {**DRAFT["services"][1], "env": {"X": "${ZC_NOPE_HOST}"}}
     m = manifest(services=[DRAFT["services"][0], api])

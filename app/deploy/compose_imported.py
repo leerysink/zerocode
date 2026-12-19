@@ -79,7 +79,9 @@ def _comp_placeholders(m: Manifest, side: str) -> dict:
 
     HOST / PORT 取**容器视角**（与库同理：同一个地址串在宿主与容器两侧含义相反）；
     PASSWORD 指向 `.env` 的组件口令键（真值只落 deploy/.env，不进清单也不进 compose）。
-    URL 按组件方言拼；kafka 没有 URL 语义，`_URL` 给 bootstrap 列表。
+    URL 按内置引擎方言拼；kafka 没有 URL 语义，`_URL` 给 bootstrap 列表。
+    自定义引擎（ADR-0092）不发 URL——形状是引擎知识，平台拼不出来；引用了会走
+    未知占位符检查当场报错并列可用清单，好过渲染空串静默流进应用。
     """
     table: dict[str, str] = {}
     for name in (m.comps or {}):
@@ -94,6 +96,7 @@ def _comp_placeholders(m: Manifest, side: str) -> dict:
         user = str(conn.get("user") or "").strip()
         pw = "${" + components.comp_env_key(name, side) + "}"
         cred = f"{user}:{pw}@" if user else ""
+        url = None
         if engine == "rabbitmq":
             vhost = str(conn.get("vhost") or "").strip()
             path = "" if vhost in ("", "/") else "/" + vhost.lstrip("/")
@@ -105,13 +108,12 @@ def _comp_placeholders(m: Manifest, side: str) -> dict:
             url = f"mongodb://{cred}{host}:{port}" + (f"/{database}" if database else "")
         elif engine == "elasticsearch":
             url = f"http://{host}:{port}"
-        else:
-            url = ""
         table[_ph(token, "HOST")] = host
         table[_ph(token, "PORT")] = port
         table[_ph(token, "USER")] = user
         table[_ph(token, "PASSWORD")] = pw
-        table[_ph(token, "URL")] = url
+        if url is not None:
+            table[_ph(token, "URL")] = url
     return table
 
 
