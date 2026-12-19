@@ -41,6 +41,19 @@ const LOADED = {
   warnings: [],
 }
 
+const LOADED_CUSTOM = {
+  comps: {
+    cache: {
+      dev: { engine: 'ollama', host: '10.0.0.11', port: 11434, user: 'app',
+        container_host: 'host.docker.internal' },
+      prod: { engine: 'ollama', host: '10.0.1.11', port: 11434, user: 'app',
+        container_host: 'host.docker.internal' },
+    },
+  },
+  credentials: { cache: { dev: true, prod: false } },
+  warnings: [],
+}
+
 function mountModal() {
   return mount(ExternalComponentsModal, {
     props: { app: APP, open: true },
@@ -65,6 +78,40 @@ describe('ExternalComponentsModal', () => {
     expect(w.find('[data-test="pw-dev"]').element.value).toBe('')
     expect(w.find('[data-test="cred-dev"]').text()).toContain('口令已登记')
     expect(w.find('[data-test="cred-prod"]').text()).toContain('口令未登记')
+  })
+
+  it('自定义引擎：登记 ollama 走完整保存链，载荷带标识与端口', async () => {
+    mocks.api.getAppComponents.mockResolvedValue({
+      data: { comps: {}, credentials: {}, warnings: [] },
+    })
+    const w = mountModal()
+    await flushPromises()
+    await w.find('[data-test="comp-add"]').trigger('click')
+    await w.find('[data-test="comp-name"]').setValue('cache')
+    await w.find('[data-test="comp-engine"]').setValue('custom')
+    await w.find('[data-test="comp-engine-id"]').setValue('ollama')
+    await w.find('[data-test="host-dev"]').setValue('10.0.0.11')
+    await w.find('[data-test="port-dev"]').setValue('11434')
+    await w.find('[data-test="host-prod"]').setValue('10.0.1.11')
+    await w.find('[data-test="port-prod"]').setValue('11434')
+    mocks.api.putAppComponents.mockResolvedValue({ data: LOADED_CUSTOM })
+    await w.find('[data-test="comp-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.putAppComponents).toHaveBeenCalledTimes(1)
+    const payload = mocks.api.putAppComponents.mock.calls[0][1]
+    expect(payload.comps.cache.dev.engine).toBe('ollama')
+    expect(payload.comps.cache.dev.port).toBe(11434)
+    expect(payload.comp_passwords).toEqual({})
+  })
+
+  it('已保存的自定义引擎回显：下拉显示自定义、标识回填、无隔离字段框', async () => {
+    mocks.api.getAppComponents.mockResolvedValue({ data: LOADED_CUSTOM })
+    const w = mountModal()
+    await flushPromises()
+    expect(w.find('[data-test="comp-engine"]').element.value).toBe('custom')
+    expect(w.find('[data-test="comp-engine-id"]').element.value).toBe('ollama')
+    expect(w.find('[data-test="iso-dev"]').exists()).toBe(false)
+    expect(w.find('[data-test="port-dev"]').element.value).toBe('11434')
   })
 
   it('本地不合法（缺名/缺地址）时保存不发请求，并列出问题', async () => {

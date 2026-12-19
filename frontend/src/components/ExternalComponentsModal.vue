@@ -7,7 +7,7 @@ import { message } from 'ant-design-vue'
 import { getAppComponents, probeImportComponents, putAppComponents } from '../api'
 import {
   COMP_ENGINES, compDrafts, compPayload, compProblems, compReportLines, emptyComp,
-  emptyCompConn, engineOf,
+  emptyCompConn, engineOf, isBuiltinEngine,
 } from '../utils/importForm'
 
 const props = defineProps({
@@ -108,8 +108,10 @@ async function probe() {
            :title="`外部组件 · ${app?.name || ''}`" @cancel="close">
     <div class="zc-comp-panel">
       <p class="zc-comp-tip">
-        连接你已有的外部中间件（RabbitMQ / Kafka / Elasticsearch / MongoDB）。平台不起这些容器、
-        不建它们的库；口令只写不读，保存在平台凭据库，连接串由平台按 Spring 标准键注入环境变量。
+        连接你已有的外部中间件（内置：RabbitMQ / Kafka / Elasticsearch / MongoDB；其它引擎选
+        「自定义」并填引擎标识，如 ollama）。平台不起这些容器、不建它们的库；口令只写不读，
+        保存在平台凭据库。内置引擎由平台按 Spring 标准键注入环境变量；自定义引擎不自动注入，
+        用 ${ZC_&lt;组件名&gt;_HOST/PORT/USER/PASSWORD} 在服务清单环境变量里接线。
       </p>
       <div v-if="loading" class="zc-comp-loading">读取中…</div>
       <template v-else>
@@ -117,10 +119,15 @@ async function probe() {
           <div class="zc-comp-head">
             <input class="zc-comp-name" :value="item.name" placeholder="组件名（如 mq）"
                    data-test="comp-name" @input="item.name = $event.target.value" />
-            <select class="zc-comp-engine" :value="item.engine" data-test="comp-engine"
+            <select class="zc-comp-engine" :value="isBuiltinEngine(item.engine) ? item.engine : 'custom'"
+                    data-test="comp-engine"
                     @change="changeEngine(item, $event.target.value)">
               <option v-for="e in COMP_ENGINES" :key="e.value" :value="e.value">{{ e.label }}</option>
             </select>
+            <input v-if="!isBuiltinEngine(item.engine)" class="zc-comp-engine-id"
+                   :value="item.engine === 'custom' ? '' : item.engine"
+                   placeholder="引擎标识（如 ollama）" data-test="comp-engine-id"
+                   @input="item.engine = $event.target.value" />
             <button type="button" class="zc-comp-remove" data-test="comp-remove"
                     @click="removeItem(idx)">删除</button>
           </div>
@@ -193,6 +200,7 @@ async function probe() {
 .zc-comp-card { border: 1px solid var(--zc-border, #e8e8e8); border-radius: 8px; padding: 10px 12px; }
 .zc-comp-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .zc-comp-name { flex: 1; }
+.zc-comp-engine-id { width: 170px; }
 .zc-comp-side { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
 .zc-comp-side label { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
 .zc-comp-env { font-weight: 600; font-size: 12px; min-width: 34px; }

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   cardStackTag, compDrafts, compPayload, compProblems, compReportLines, confirmCount,
   connectionPayload, connectionProblems, createPayload, draftRows, emptyComp, emptyCompConn,
-  emptyConn, formatBytes, isImported, preflightLines, sameTarget, skippedGroups, targetKey,
+  emptyConn, engineOf, formatBytes, isBuiltinEngine, isImported, preflightLines, sameTarget,
+  skippedGroups, targetKey,
   validateDraft,
 } from './importForm.js'
 
@@ -371,6 +372,65 @@ describe('外部组件表单（票 005/006）', () => {
     expect(Object.keys(emptyCompConn('mongodb'))).toContain('database')
     expect(Object.keys(emptyCompConn('kafka'))).not.toContain('vhost')
     expect(Object.keys(emptyCompConn('rabbitmq'))).toContain('vhost')
+  })
+
+  it('自定义引擎：engineOf 未知值回退成自定义形状（不错染成第一个内置）', () => {
+    const e = engineOf('ollama')
+    expect(e.isoKey).toBe('')
+    expect(e.port).toBe('')
+    expect(e.label).toBe('自定义')
+    expect(engineOf('custom').value).toBe('custom')
+    expect(isBuiltinEngine('ollama')).toBe(false)
+    expect(isBuiltinEngine('rabbitmq')).toBe(true)
+  })
+
+  it('自定义引擎连接草稿：无默认端口、无隔离字段', () => {
+    const c = emptyCompConn('custom')
+    expect(c.port).toBe('')
+    expect(c).not.toHaveProperty('vhost')
+    expect(c).not.toHaveProperty('database')
+  })
+
+  it('compDrafts 恢复自定义引擎：标识回填、端口用已存值、不冒隔离字段', () => {
+    const comps = {
+      cache: {
+        dev: { engine: 'ollama', host: '10.0.0.11', port: 11434, user: 'app',
+          container_host: 'host.docker.internal' },
+        prod: { engine: 'ollama', host: '10.0.1.11', port: 11434, user: 'app',
+          container_host: 'host.docker.internal' },
+      },
+    }
+    const [d] = compDrafts(comps, {})
+    expect(d.engine).toBe('ollama')
+    expect(d.dev.port).toBe('11434')
+    expect(d.dev).not.toHaveProperty('vhost')
+    const { comps: out } = compPayload([d])
+    expect(out.cache.dev.engine).toBe('ollama')
+    expect(out.cache.dev.port).toBe(11434)
+  })
+
+  it('compProblems：自定义引擎拦未填标识 / 非法形状 / 缺端口；内置不受影响', () => {
+    const d = emptyComp()
+    d.name = 'cache'
+    d.engine = 'custom'
+    d.dev.host = '1.1.1.1'
+    d.prod.host = '2.2.2.2'
+    d.dev.port = '11434'
+    d.prod.port = '11434'
+    expect(compProblems([d]).some((p) => p.includes('没填引擎标识'))).toBe(true)
+    d.engine = 'Ollama'
+    expect(compProblems([d]).some((p) => p.includes('引擎标识非法'))).toBe(true)
+    d.engine = 'ollama'
+    d.dev.port = ''
+    expect(compProblems([d]).some((p) => p.includes('缺端口'))).toBe(true)
+    d.dev.port = '11434'
+    expect(compProblems([d])).toEqual([])
+    const builtin = emptyComp()
+    builtin.name = 'mq'
+    builtin.dev.host = '1.1.1.1'
+    builtin.prod.host = '2.2.2.2'
+    builtin.dev.port = ''
+    expect(compProblems([builtin])).toEqual([])   // 内置引擎缺端口仍靠默认值放行
   })
 
   it('compReportLines 把分侧预检行拼成可读文本', () => {

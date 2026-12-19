@@ -249,8 +249,11 @@ export function formatBytes(n) {
 }
 
 // ==================== 外部组件（票 005 / 006）：连接草稿、载荷与校验 ====================
-// 与后端 app/deploy/components.py 同口径：四种引擎、各自的隔离单位字段。
+// 与后端 app/deploy/components.py 同口径：内置引擎 + 自定义引擎（ADR-0092）。
+// 自定义引擎（清单外中间件）：只发占位符四件、端口必填、不做 Spring 注入；隔离平台判不了。
 // 口令只写不读——读面只给「已登记 / 未登记」，保存时留空 = 不改既有口令。
+
+export const CUSTOM_ENGINE_VALUE = 'custom'
 
 export const COMP_ENGINES = [
   { value: 'rabbitmq', label: 'RabbitMQ', port: 5672, isoKey: 'vhost', isoLabel: 'vhost' },
@@ -258,10 +261,23 @@ export const COMP_ENGINES = [
   { value: 'elasticsearch', label: 'Elasticsearch', port: 9200, isoKey: 'index_prefix',
     isoLabel: '索引前缀（仅告警）' },
   { value: 'mongodb', label: 'MongoDB', port: 27017, isoKey: 'database', isoLabel: '数据库名' },
+  { value: CUSTOM_ENGINE_VALUE, label: '自定义', port: '', isoKey: '', isoLabel: '' },
 ]
 
+const BUILTIN_ENGINE_VALUES = COMP_ENGINES
+  .filter((e) => e.value !== CUSTOM_ENGINE_VALUE).map((e) => e.value)
+const CUSTOM_ENGINE_SHAPE = /^[a-z][a-z0-9_-]{0,31}$/
+
+export function isBuiltinEngine(value) {
+  return BUILTIN_ENGINE_VALUES.includes(value)
+}
+
 export function engineOf(value) {
-  return COMP_ENGINES.find((e) => e.value === value) || COMP_ENGINES[0]
+  const hit = COMP_ENGINES.find((e) => e.value === value)
+  if (hit) return hit
+  // 已保存的自定义引擎（engine=ollama 等）不在内置清单里：回退成自定义形状描述。
+  // 不能回落第一个内置——那会把 ollama 错染成 RabbitMQ（冒 vhost 框、端口预填 5672）。
+  return { value, label: '自定义', port: '', isoKey: '', isoLabel: '' }
 }
 
 export function emptyCompConn(engine) {
@@ -287,7 +303,7 @@ export function emptyComp() {
 /** 后端读面（GET /apps/{id}/components）→ 表单草稿。口令字段永远从空开始（只写不读）。 */
 export function compDrafts(comps = {}, credentials = {}) {
   return Object.entries(comps || {}).map(([name, sides]) => {
-    const engine = sides?.dev?.engine || sides?.prod?.engine || 'rabbitmq'
+    const engine = sides?.dev?.engine || sides?.prod?.engine || ''
     const e = engineOf(engine)
     const side = (src) => {
       const c = {
@@ -318,11 +334,21 @@ export function compProblems(drafts = []) {
     if (!name) { out.push('每个外部组件都要有名字'); continue }
     if (seen.has(name)) out.push(`组件名重复：${name}`)
     seen.add(name)
+    const eng = String(d.engine || '').trim()
+    const builtin = isBuiltinEngine(eng)
+    if (eng === CUSTOM_ENGINE_VALUE) {
+      out.push(`组件 ${name} 选了「自定义」但没填引擎标识（如 ollama）`)
+    } else if (!builtin && !CUSTOM_ENGINE_SHAPE.test(eng)) {
+      out.push(`组件 ${name} 的引擎标识非法（内置之外须为小写字母开头的标识符段）：${eng}`)
+    }
     for (const env of ['dev', 'prod']) {
       const c = d[env] || {}
       if (!String(c.host || '').trim()) out.push(`组件 ${name} 的 ${env} 侧缺少地址`)
       if (String(c.port ?? '').trim() !== '' && !Number.isInteger(Number(c.port))) {
         out.push(`组件 ${name} 的 ${env} 侧端口要是数字`)
+      }
+      if (!builtin && String(c.port ?? '').trim() === '') {
+        out.push(`组件 ${name} 的 ${env} 侧缺端口（自定义引擎没有默认端口可回退）`)
       }
     }
   }
