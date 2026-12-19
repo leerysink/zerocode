@@ -126,6 +126,29 @@ async def test_put_components_updates_manifest_and_keeps_unspecified_passwords(
         await client.delete(f"/api/apps/{app['id']}")
 
 
+async def test_put_components_accepts_custom_engine_end_to_end(client, apps_root):
+    """清单外引擎（ollama）：创建→登记凭据→回读全链（spec US-1 / ADR-0092）。"""
+    comp = {"engine": "ollama", "host": "10.0.0.11", "port": 11434, "user": "app",
+            "container_host": "host.docker.internal"}
+    app = await make_app(
+        client, slug="customeng",
+        comps={"cache": {"dev": dict(comp),
+                         "prod": {**comp, "host": "10.0.1.11"}}},
+        comp_passwords={"cache": {"dev": "custom-dev-pw", "prod": "custom-prod-pw"}})
+    try:
+        r = await client.get(f"/api/apps/{app['id']}/components")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["comps"]["cache"]["dev"]["engine"] == "ollama"
+        assert body["credentials"]["cache"] == {"dev": True, "prod": True}
+        assert "custom-dev-pw" not in r.text
+        meta = json.loads((apps_root / "customeng" / "app.json").read_text(encoding="utf-8"))
+        assert meta["comps"]["cache"]["dev"]["engine"] == "ollama"
+        assert "password" not in json.dumps(meta["comps"])
+    finally:
+        await client.delete(f"/api/apps/{app['id']}")
+
+
 async def test_put_components_dropping_a_component_forgets_its_credentials(client, apps_root):
     app = await make_app(client, slug="compdrop")
     try:

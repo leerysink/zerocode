@@ -43,11 +43,11 @@ def test_wellformed_component_passes_validation():
 
 # ---- 校验：名单 / 名称 / 缺侧 ----
 
-def test_unknown_component_engine_is_reported_with_the_allowed_list():
-    dev = {**RABBIT_DEV, "engine": "redis"}
+def test_non_builtin_engine_with_invalid_shape_is_reported_with_the_shape_rule():
+    dev = {**RABBIT_DEV, "engine": "My Engine!"}
     m = _manifest({"mq": {"dev": dev, "prod": dict(RABBIT_PROD)}})
     ps = _problems(m)
-    assert any("不认识" in p and "redis" in p and "rabbitmq" in p for p in ps), ps
+    assert any("引擎标识" in p and "My Engine!" in p for p in ps), ps
 
 
 def test_component_name_must_be_valid_and_not_collide_with_existing_nodes():
@@ -163,3 +163,76 @@ def test_component_placeholder_tokens_must_be_unique_and_not_steal_db():
     dup = _manifest({"my-mq": {"dev": dict(RABBIT_DEV), "prod": dict(RABBIT_PROD)},
                      "my_mq": {"dev": dict(RABBIT_DEV), "prod": dict(RABBIT_PROD)}})
     assert any("同名" in p for p in _problems(dup)), _problems(dup)
+
+
+# ---- 自定义组件引擎（spec 2026-12-18 / ADR-0092）：形状合法即放行 ----
+
+CUSTOM_DEV = {"engine": "ollama", "host": "10.0.0.11", "port": 11434, "user": "app",
+              "container_host": "host.docker.internal"}
+CUSTOM_PROD = {"engine": "ollama", "host": "10.0.1.11", "port": 11434, "user": "app",
+               "container_host": "host.docker.internal"}
+
+
+def test_custom_engine_outside_the_built_in_list_is_accepted():
+    for engine in ("redis", "ollama", "rocketmq", "a-b_c"):
+        comps = {"cache": {"dev": {**CUSTOM_DEV, "engine": engine},
+                           "prod": {**CUSTOM_PROD, "engine": engine}}}
+        assert _problems(_manifest(comps)) == [], engine
+
+
+def test_builtin_engine_names_keep_the_full_builtin_rules():
+    """内置名照内置处理：填 rabbitmq 就是 rabbitmq，vhost 隔离硬判据照走。"""
+    comps = {"mq": {"dev": dict(RABBIT_DEV),
+                    "prod": {**RABBIT_DEV, "host": "10.0.0.5"}}}
+    ps = _problems(_manifest(comps))
+    assert any("vhost" in p for p in ps), ps
+
+
+def test_custom_engine_identifier_shape_is_validated():
+    for engine in ("", "Ollama", "9ball", "a b", "a" * 33, "ollama!"):
+        comps = {"cache": {"dev": {**CUSTOM_DEV, "engine": engine},
+                           "prod": dict(CUSTOM_PROD)}}
+        ps = _problems(_manifest(comps))
+        assert any("引擎标识" in p for p in ps), (engine, ps)
+
+
+def test_custom_engine_requires_port_on_both_sides():
+    dev = {k: v for k, v in CUSTOM_DEV.items() if k != "port"}
+    ps = _problems(_manifest({"cache": {"dev": dev, "prod": dict(CUSTOM_PROD)}}))
+    assert any("端口" in p and "dev" in p for p in ps), ps
+
+    prod = {k: v for k, v in CUSTOM_PROD.items() if k != "port"}
+    ps = _problems(_manifest({"cache": {"dev": dict(CUSTOM_DEV), "prod": prod}}))
+    assert any("端口" in p and "prod" in p for p in ps), ps
+
+
+def test_custom_engine_dev_and_prod_identifiers_must_match():
+    comps = {"cache": {"dev": dict(CUSTOM_DEV),
+                       "prod": {**CUSTOM_PROD, "engine": "redis"}}}
+    ps = _problems(_manifest(comps))
+    assert any("引擎不一致" in p for p in ps), ps
+
+
+def test_custom_engine_same_instance_is_warning_only_never_blocks():
+    comps = {"cache": {"dev": dict(CUSTOM_DEV),
+                       "prod": {**CUSTOM_PROD, "host": "10.0.0.11"}}}
+    assert _problems(_manifest(comps)) == []          # 判不了就不假装拦
+    warns = components.component_warnings(comps)
+    assert any("cache" in w and "ollama" in w for w in warns), warns
+    assert components.component_warnings(
+        {"cache": {"dev": dict(CUSTOM_DEV), "prod": dict(CUSTOM_PROD)}}) == []
+
+
+def test_builtin_isolation_fields_are_not_legal_keys_for_custom_engines():
+    dev = {**CUSTOM_DEV, "vhost": "/dev"}
+    comps = {"cache": {"dev": dev, "prod": dict(CUSTOM_PROD)}}
+    ps = _problems(_manifest(comps))
+    assert any("vhost" in p and "不认识" in p for p in ps), ps
+
+
+def test_custom_engine_connection_rejects_password_like_keys_without_echoing_values():
+    dev = {**CUSTOM_DEV, "access_token": "SK-TOPSECRET"}
+    comps = {"cache": {"dev": dev, "prod": dict(CUSTOM_PROD)}}
+    ps = _problems(_manifest(comps))
+    assert any("access_token" in p and "凭据库" in p for p in ps), ps
+    assert all("SK-TOPSECRET" not in p for p in ps), ps

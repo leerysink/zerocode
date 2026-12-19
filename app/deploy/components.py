@@ -16,6 +16,11 @@ from app.deploy import externaldb
 # 一期认识的组件引擎（单点常量；Spring 标准键映射在 compose_imported）。
 COMP_ENGINES = ("rabbitmq", "kafka", "elasticsearch", "mongodb")
 
+# 自定义组件引擎（ADR-0092）：内置清单之外，形状合法即放行——只发占位符与凭据，
+# 不做 Spring 注入；隔离判不了，只告警。形状针对**原样值**校验（Ollama 拒、ollama 收），
+# 内置名大小写兼容保持现状（先 lower 再比对内置表）。
+CUSTOM_ENGINE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
 # 各引擎默认端口：端口缺省不等于端口不同（与库的 normalize_target 同口径）。
 DEFAULT_PORTS = {"rabbitmq": 5672, "kafka": 9092, "elasticsearch": 9200, "mongodb": 27017}
 
@@ -92,13 +97,20 @@ def component_problems(comps) -> list[str]:
             if not isinstance(conn, dict) or not conn:
                 problems.append(f"外部组件 {name} 需要登记 {env} 侧的连接（host / port / user 等）")
                 continue
-            engine = str(conn.get("engine") or "").strip().lower()
-            if engine not in COMP_ENGINES:
-                known = " / ".join(COMP_ENGINES)
-                problems.append(f"外部组件 {name} 的 {env} 侧引擎不认识：{conn.get('engine')!r}"
-                                f"（可用：{known}）")
-            else:
+            raw_engine = str(conn.get("engine") or "").strip()
+            engine = raw_engine.lower()
+            if engine in COMP_ENGINES:
                 engines[env] = engine
+            elif CUSTOM_ENGINE_RE.fullmatch(raw_engine):
+                engines[env] = engine
+                if conn.get("port") in (None, ""):
+                    problems.append(f"外部组件 {name} 的 {env} 侧缺端口"
+                                    f"（自定义引擎没有默认端口可回退，请填写 port）")
+            else:
+                known = " / ".join(COMP_ENGINES)
+                problems.append(f"外部组件 {name} 的 {env} 侧引擎标识非法：{conn.get('engine')!r}"
+                                f"（内置可用：{known}；其它引擎须为小写字母开头的标识符段，"
+                                f"最长 32 字符）")
             if not str(conn.get("host") or "").strip():
                 problems.append(f"外部组件 {name} 的 {env} 侧缺 host")
             if conn.get("port") not in (None, "") and externaldb._as_port(conn.get("port")) is None:
@@ -120,7 +132,7 @@ def component_problems(comps) -> list[str]:
 
 
 def component_warnings(comps) -> list[str]:
-    """只告警不拦的项：ES 两侧指向同一实例时，平台判不了索引前缀是否隔离。"""
+    """只告警不拦的项：判不了就不假称判得了（ES 的索引前缀、自定义引擎的隔离语义）。"""
     warns: list[str] = []
     if not isinstance(comps, dict):
         return warns
@@ -130,14 +142,21 @@ def component_warnings(comps) -> list[str]:
         dev, prod = sides.get("dev"), sides.get("prod")
         if not (isinstance(dev, dict) and isinstance(prod, dict)):
             continue
-        if str(dev.get("engine") or "").strip().lower() != "elasticsearch" \
-                or str(prod.get("engine") or "").strip().lower() != "elasticsearch":
+        eng_dev = str(dev.get("engine") or "").strip().lower()
+        eng_prod = str(prod.get("engine") or "").strip().lower()
+        if not eng_dev or eng_dev != eng_prod:
             continue
-        a, b = _norm_instance(dev, "elasticsearch"), _norm_instance(prod, "elasticsearch")
-        if a and a == b:
+        a, b = _norm_instance(dev, eng_dev), _norm_instance(prod, eng_prod)
+        if not (a and b and a == b):
+            continue
+        if eng_dev == "elasticsearch":
             warns.append(f"外部组件 {name} 的 dev 与 prod 指向同一台 Elasticsearch"
                          f"（{a[0]}:{a[1]}）——索引前缀不是连接属性，平台判断不了是否隔离；"
                          f"请自行确认预览写入不会进生产索引")
+        elif eng_dev not in COMP_ENGINES and a[1] > 0:
+            warns.append(f"外部组件 {name} 的 dev 与 prod 指向同一实例（{a[0]}:{a[1]}）——"
+                         f"引擎 {eng_dev} 不是平台内置引擎，平台判断不了它有没有隔离单位、"
+                         f"预览期的读写会不会进生产数据；请自行确认两侧数据不会互相污染")
     return warns
 
 
