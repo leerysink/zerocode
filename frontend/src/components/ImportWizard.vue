@@ -9,7 +9,7 @@ import { probeImport, probeImportConnections, probeImportComponents } from '../a
 import {
   COMP_ENGINES, DB_MODES, compPayload, compProblems, compReportLines, confirmCount,
   connectionPayload, connectionProblems, createPayload, draftRows, emptyComp, emptyCompConn,
-  emptyConn, engineOf, formatBytes, preflightLines, skippedGroups, validateDraft,
+  emptyConn, engineOf, formatBytes, isBuiltinEngine, preflightLines, skippedGroups, validateDraft,
 } from '../utils/importForm'
 
 const props = defineProps({ open: { type: Boolean, default: false } })
@@ -281,17 +281,23 @@ defineExpose({
       <div class="zc-import-comps">
         <h4>外部组件（可选）</h4>
         <p class="zc-tip">
-          项目连着已有的 RabbitMQ / Kafka / Elasticsearch / MongoDB？在这里填连接；口令只写不读，
-          保存在平台凭据库，不进清单。平台不起这些容器。
+          项目连着已有的中间件？内置：RabbitMQ / Kafka / Elasticsearch / MongoDB，其它引擎选
+          「自定义」并填引擎标识（如 ollama）。在这里填连接；口令只写不读，保存在平台凭据库，
+          不进清单。平台不起这些容器。
         </p>
         <div v-for="(item, idx) in compItems" :key="idx" class="zc-import-comp" data-test="wiz-comp">
           <div class="zc-import-comp-head">
             <input :value="item.name" data-test="wiz-comp-name" placeholder="组件名（如 mq）"
                    @input="item.name = $event.target.value">
-            <select :value="item.engine" data-test="wiz-comp-engine"
+            <select :value="isBuiltinEngine(item.engine) ? item.engine : 'custom'"
+                    data-test="wiz-comp-engine"
                     @change="changeCompEngine(item, $event.target.value)">
               <option v-for="e in COMP_ENGINES" :key="e.value" :value="e.value">{{ e.label }}</option>
             </select>
+            <input v-if="!isBuiltinEngine(item.engine)"
+                   :value="item.engine === 'custom' ? '' : item.engine"
+                   placeholder="引擎标识（如 ollama）" data-test="wiz-comp-engine-id"
+                   @input="item.engine = $event.target.value">
             <button type="button" data-test="wiz-comp-remove" @click="removeComp(idx)">删除</button>
           </div>
           <div v-for="env in ['dev', 'prod']" :key="env" class="zc-import-conn">

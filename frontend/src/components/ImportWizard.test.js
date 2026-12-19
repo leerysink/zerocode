@@ -361,6 +361,40 @@ describe('外部组件（可选，票 006）', () => {
     expect(payload.comp_passwords).toEqual({ mq: { dev: 'secret' } })
   })
 
+  it('自定义引擎：选「自定义」填标识提交，comps 带引擎标识与端口', async () => {
+    const w = await ready()
+    await w.find('[data-test="wiz-comp-add"]').trigger('click')
+    await w.find('[data-test="wiz-comp-name"]').setValue('cache')
+    await w.find('[data-test="wiz-comp-engine"]').setValue('custom')
+    await w.find('[data-test="wiz-comp-engine-id"]').setValue('ollama')
+    await w.find('[data-test="wiz-host-dev"]').setValue('10.0.0.11')
+    await w.find('[data-test="wiz-host-prod"]').setValue('10.0.1.11')
+    const ports = w.findAll('.zc-import-comp input[size="6"]')
+    await ports.at(0).setValue('11434')
+    await ports.at(1).setValue('11434')
+    await flushPromises()
+    await w.findAll('.stub-btn').at(-1).trigger('click')
+    const [payload] = w.emitted('confirmed')[0]
+    expect(payload.comps.cache.dev).toEqual({
+      host: '10.0.0.11', port: 11434,
+      container_host: 'host.docker.internal', engine: 'ollama',
+    })
+    expect(payload.comps.cache.prod.engine).toBe('ollama')
+  })
+
+  it('自定义引擎缺端口/未填标识时确认被按住并显示原因', async () => {
+    const w = await ready()
+    await w.find('[data-test="wiz-comp-add"]').trigger('click')
+    await w.find('[data-test="wiz-comp-name"]').setValue('cache')
+    await w.find('[data-test="wiz-comp-engine"]').setValue('custom')
+    await w.find('[data-test="wiz-host-dev"]').setValue('10.0.0.11')
+    await w.find('[data-test="wiz-host-prod"]').setValue('10.0.1.11')
+    await flushPromises()
+    const btn = w.findAll('.stub-btn').at(-1)
+    expect(btn.attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="wiz-comp-bad"]').text()).toContain('没填引擎标识')
+  })
+
   it('预检调用 probeImportComponents 并把结果画出来', async () => {
     mocks.api.probeImportComponents.mockResolvedValue({
       data: {
