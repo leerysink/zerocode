@@ -59,6 +59,16 @@ function changeEngine(item, engine) {
   item.prod = emptyCompConn(engine)
 }
 
+// 自定义引擎没有平台内置的默认端口：这里填一次，预填两侧（仅表单便利，不落盘）
+function prefillCompPorts(item, v) {
+  item.defaultPort = v
+  const s = String(v).trim()
+  if (/^\d+$/.test(s)) {
+    item.dev.port = s
+    item.prod.port = s
+  }
+}
+
 function reportOf(name) {
   const key = String(name || '').trim()
   if (!key) return []
@@ -128,6 +138,10 @@ async function probe() {
                    :value="item.engine === 'custom' ? '' : item.engine"
                    placeholder="引擎标识（如 ollama）" data-test="comp-engine-id"
                    @input="item.engine = $event.target.value" />
+            <input v-if="!isBuiltinEngine(item.engine)" class="zc-comp-default-port"
+                   :value="item.defaultPort || ''" placeholder="默认端口（预填两侧）"
+                   data-test="comp-default-port"
+                   @input="prefillCompPorts(item, $event.target.value)" />
             <button type="button" class="zc-comp-remove" data-test="comp-remove"
                     @click="removeItem(idx)">删除</button>
           </div>
@@ -201,6 +215,7 @@ async function probe() {
 .zc-comp-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .zc-comp-name { flex: 1; }
 .zc-comp-engine-id { width: 170px; }
+.zc-comp-default-port { width: 140px; }
 .zc-comp-side { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
 .zc-comp-side label { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
 .zc-comp-env { font-weight: 600; font-size: 12px; min-width: 34px; }

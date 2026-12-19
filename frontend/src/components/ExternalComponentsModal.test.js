@@ -114,6 +114,22 @@ describe('ExternalComponentsModal', () => {
     expect(w.find('[data-test="port-dev"]').element.value).toBe('11434')
   })
 
+  it('自定义引擎：默认端口预填两侧，预填后仍可单侧改', async () => {
+    mocks.api.getAppComponents.mockResolvedValue({
+      data: { comps: {}, credentials: {}, warnings: [] },
+    })
+    const w = mountModal()
+    await flushPromises()
+    await w.find('[data-test="comp-add"]').trigger('click')
+    await w.find('[data-test="comp-engine"]').setValue('custom')
+    await w.find('[data-test="comp-default-port"]').setValue('11434')
+    expect(w.find('[data-test="port-dev"]').element.value).toBe('11434')
+    expect(w.find('[data-test="port-prod"]').element.value).toBe('11434')
+    await w.find('[data-test="port-dev"]').setValue('11435')
+    expect(w.find('[data-test="port-dev"]').element.value).toBe('11435')
+    expect(w.find('[data-test="port-prod"]').element.value).toBe('11434')
+  })
+
   it('本地不合法（缺名/缺地址）时保存不发请求，并列出问题', async () => {
     mocks.api.getAppComponents.mockResolvedValue({
       data: { comps: {}, credentials: {}, warnings: [] },

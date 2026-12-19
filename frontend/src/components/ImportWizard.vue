@@ -49,6 +49,16 @@ function changeCompEngine(item, engine) {
   item.prod = emptyCompConn(engine)
 }
 
+// 自定义引擎没有平台内置的默认端口：这里填一次，预填两侧（仅表单便利，不落盘）
+function prefillCompPorts(item, v) {
+  item.defaultPort = v
+  const s = String(v).trim()
+  if (/^\d+$/.test(s)) {
+    item.dev.port = s
+    item.prod.port = s
+  }
+}
+
 async function checkComponents() {
   if (compBad.value.length) {
     message.error(compBad.value[0])
@@ -294,10 +304,14 @@ defineExpose({
                     @change="changeCompEngine(item, $event.target.value)">
               <option v-for="e in COMP_ENGINES" :key="e.value" :value="e.value">{{ e.label }}</option>
             </select>
-            <input v-if="!isBuiltinEngine(item.engine)"
+            <input v-if="!isBuiltinEngine(item.engine)" class="zc-comp-engine-id"
                    :value="item.engine === 'custom' ? '' : item.engine"
                    placeholder="引擎标识（如 ollama）" data-test="wiz-comp-engine-id"
                    @input="item.engine = $event.target.value">
+            <input v-if="!isBuiltinEngine(item.engine)" class="zc-comp-default-port"
+                   :value="item.defaultPort || ''" placeholder="默认端口（预填两侧）"
+                   data-test="wiz-comp-default-port"
+                   @input="prefillCompPorts(item, $event.target.value)">
             <button type="button" data-test="wiz-comp-remove" @click="removeComp(idx)">删除</button>
           </div>
           <div v-for="env in ['dev', 'prod']" :key="env" class="zc-import-conn">
@@ -368,6 +382,8 @@ defineExpose({
 .zc-import-preflight .bad { color: var(--zc-danger, #c62828) }
 .zc-import-preflight .fix { color: var(--zc-text-2, #666) }
 .zc-import-conn-bad { color: #cf1322; font-size: 13px; margin: 4px 0 }
+.zc-import-comp-head .zc-comp-engine-id { width: 170px }
+.zc-import-comp-head .zc-comp-default-port { width: 140px }
 .zc-import-skip.secret { color: #cf1322 }
 .zc-wizard-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px }
 .zc-tip { font-size: 12px; color: var(--zc-text-2, #888) }

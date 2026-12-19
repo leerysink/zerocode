@@ -154,6 +154,7 @@ def component_warnings(comps) -> list[str]:
                          f"（{a[0]}:{a[1]}）——索引前缀不是连接属性，平台判断不了是否隔离；"
                          f"请自行确认预览写入不会进生产索引")
         elif eng_dev not in COMP_ENGINES and a[1] > 0:
+            # a[1] > 0：端口还没填（归一成 0）的半成品草稿不告警，别拿噪声淹掉真风险
             warns.append(f"外部组件 {name} 的 dev 与 prod 指向同一实例（{a[0]}:{a[1]}）——"
                          f"引擎 {eng_dev} 不是平台内置引擎，平台判断不了它有没有隔离单位、"
                          f"预览期的读写会不会进生产数据；请自行确认两侧数据不会互相污染")
