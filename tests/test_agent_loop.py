@@ -2210,18 +2210,6 @@ async def test_clarify_done_requires_understanding(test_engine, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ask_notice_fires_at_threshold(test_engine, tmp_path):
-    """故事 9：第 N 题在结果里附一条止损提醒，且只在第 N 题那一次出现。"""
-    ask_turns = [done(None, [tool_call(f"c{i}", "ask_user", question=f"q{i}")]) for i in range(3)]
-    turns = ask_turns + [done("收工")]
-    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, ask=answered_ask(),
-                                          clarify=True, **{"clarify.ask_remind_at": 3})
-    rs = results_of(evs)
-    assert "notice" not in rs[0]["result"] and "notice" not in rs[1]["result"]
-    assert "停止追问" in rs[2]["result"]["notice"]
-
-
-@pytest.mark.asyncio
 async def test_declined_waives_gate_for_the_session_across_runs(test_engine, tmp_path):
     """故事 7：用户点「自行决定」后，同一个会话的下一次 run 不再被门禁拦（跨 run 生效）。"""
     sid = await mk_session(test_engine, tmp_path)

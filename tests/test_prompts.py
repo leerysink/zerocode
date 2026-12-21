@@ -172,6 +172,19 @@ def test_clarify_prompt_orders_plan_before_implementation():
     assert "共用第 8 步那一次征询" in p                              # 不为 ADR 再打断一轮
 
 
+def test_clarify_prompt_has_no_question_budget():
+    """拷问不设数字预算（ADR-0093）：轮数只由「是否还有真实疑问」驱动。
+
+    旧口径「3~5 题收口 + 停止追问」是刻意删除的行为，钉住关键短语防止回潮。
+    """
+    from app.agent.prompts import build_clarify_prompt
+    p = build_clarify_prompt()
+    assert "3~5" not in p
+    assert "十几题" in p                    # 复杂需求问十几题也正常：明说轮数不封顶
+    assert "真实疑问" in p                  # 继续拷问的唯一驱动条件
+    assert "停止追问" not in p              # 旧止损指令不得回潮
+
+
 def test_prompt_splits_image_and_file_attachments():
     """ADR-0076 决策 3 / 7：两档附件各有各的说法——图片＝消息里的 image_url，
     文件＝平台不代解析，须经 inputs 物化后自行解析，并点名办公三件的库。"""

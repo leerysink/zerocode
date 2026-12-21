@@ -174,13 +174,12 @@ async def test_engine():
             "('deploy.default_nic', '\"\"'), "
             "('store.enabled', 'true'), "
             "('store.keep_prev', '1'), "
-            # 需求澄清门禁（ADR-0032）：生产库里这两行由 changelog/V20261101 播成默认开，
+            # 需求澄清门禁（ADR-0032）：生产库里这行由 changelog/V20261101 播成默认开，
             # 但 CASCADE 清库会把 owner NULL 的平台行一并带走、只靠这份种子重放，所以键必须
             # 跟着迁移走，否则「平台级打底行」这类事实在测试里根本不存在、测不出来。
             # 值显式取 false：绝大多数既有用例测的是别的接缝，不该先撞上这道写入门禁；
             # 澄清自身的用例各自打开（见 tests/test_agent_loop.py 的 clarify 夹具）。
             "('clarify.enabled', 'false'), "
-            "('clarify.ask_remind_at', '6'), "
             # 账号配额平台默认（ADR-0068）：与 changelog/V20261123_01 同值。清库会把 owner NULL
             # 的打底行带走，不重放则「平台默认存在」这一事实在测试里时有时无——第一个用例看得到
             # 迁移播的行、后面的用例看不到，「默认 10」与「缺键=不限」两条断言会互相掩盖。

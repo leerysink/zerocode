@@ -18,7 +18,6 @@ const FIELD_TO_KEY = {
   // clarify.* 是账户级键（ADR-0032）：门禁拷问的是「这个人」，关掉只影响自己。
   // 默认值与后端 app/agent/clarify.py 的 DEFAULT_ENABLED 同口径——库里没这个键时算开。
   clarifyEnabled: 'clarify.enabled',
-  askRemindAt: 'clarify.ask_remind_at', // 第 N 题的止损提醒，<=0 关闭；默认值与 clarify.py::DEFAULT_REMIND_AT 同口径
   // ---- 上下文压缩与执行中插话（agent.*：平台级，保存影响所有账号）----
   autoCompactChars: 'agent.auto_compact_chars',
   compactMinNew: 'agent.compact_min_new',
@@ -64,7 +63,6 @@ export const useConfigStore = defineStore('config', {
       historyWindow: 40,
       openFolderMode: 'web', // 没配过这个键时的默认：一律弹内置文件管理器，本机直开属于显式选择（ADR-0009）
       clarifyEnabled: true, // 需求澄清模式默认开（ADR-0032）：库里没这行时后端也按开处理
-      askRemindAt: 6, // 与 clarify.py 的 DEFAULT_REMIND_AT 同值；0=不提醒
       // 下面每一项都必须是后端那份代码默认值的副本：库里没这行时 loadConfig 不覆盖表单，
       // 表单值就是保存出去的值，抄错等于用一次保存把默认值改掉。
       autoCompactChars: 50000, // loop.py 阈值，0=关闭自动压缩

@@ -18,12 +18,6 @@ def test_enabled_defaults_to_on():
     assert cl.enabled({"clarify.enabled": True}) is True
 
 
-def test_remind_at_falls_back_on_garbage():
-    assert cl.remind_at({}) == cl.DEFAULT_REMIND_AT
-    assert cl.remind_at({"clarify.ask_remind_at": "8"}) == 8
-    assert cl.remind_at({"clarify.ask_remind_at": "abc"}) == cl.DEFAULT_REMIND_AT
-
-
 # ---------------------------------------------------------------- 串联判据
 
 def test_nothing_done_blocks():
@@ -84,28 +78,6 @@ def test_note_ask_returns_running_count():
     state = {}
     assert cl.note_ask(state) == 1
     assert cl.note_ask(state) == 2
-
-
-# ---------------------------------------------------------------- 止损提醒
-
-def test_notice_fires_exactly_at_threshold():
-    cfg = {"clarify.ask_remind_at": 3}
-    state = {}
-    for _ in range(2):
-        cl.note_ask(state)
-    assert cl.ask_notice(state, cfg) is None
-    cl.note_ask(state)
-    notice = cl.ask_notice(state, cfg)
-    assert notice and "3" in notice
-    cl.note_ask(state)   # 第 4 次不再重复唠叨
-    assert cl.ask_notice(state, cfg) is None
-
-
-def test_notice_disabled_when_threshold_non_positive():
-    state = {}
-    for _ in range(10):
-        cl.note_ask(state)
-    assert cl.ask_notice(state, {"clarify.ask_remind_at": 0}) is None
 
 
 # ---------------------------------------------------------------- docs 围栏

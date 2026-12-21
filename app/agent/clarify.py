@@ -1,6 +1,6 @@
 """需求澄清模式（规格 docs/specs/2026-11-01-agent-clarify-mode.md，ADR-0032 / ADR-0033）。
 
-门禁判定、提问预算提醒、`docs/` 写入围栏、决策索引扫描都收在这里做成**纯函数**：
+门禁判定、`docs/` 写入围栏、决策索引扫描都收在这里做成**纯函数**：
 loop 只负责把「本轮事实」喂进来、把结论发出去。判定本身不碰 DB、不发事件，
 于是「本轮发生过什么 → 放行还是挡回」这张矩阵能一次单测跑完，不必靠拼对话模拟状态。
 
@@ -28,7 +28,6 @@ WAIVED_KEY = "clarify_waived"
 
 # 默认值只应有一处（与 deploy/settings.py 同规矩）
 DEFAULT_ENABLED = True
-DEFAULT_REMIND_AT = 6
 DEFAULT_INDEX_MAX = 12
 SUMMARY_MAX_CHARS = 90
 
@@ -39,14 +38,6 @@ DECISION_DIRS = ("docs/adr", "docs/specs")
 def enabled(cfg: dict | None) -> bool:
     """缺行即开：平台级默认靠代码兜底，DB 行只用于显式下调。"""
     return bool((cfg or {}).get("clarify.enabled", DEFAULT_ENABLED))
-
-
-def remind_at(cfg: dict | None) -> int:
-    """止损提醒的触发题数；<=0 视为关闭提醒（与超时参数 <=0 不限制的约定一致）。"""
-    try:
-        return int((cfg or {}).get("clarify.ask_remind_at", DEFAULT_REMIND_AT))
-    except (TypeError, ValueError):
-        return DEFAULT_REMIND_AT
 
 
 def note_ask(state: dict, *, declined: bool = False) -> int:
@@ -100,20 +91,6 @@ def gate_block(state: dict):
             "用 ask_user 请用户确认有无偏差，再调用 clarify_done 收口。"
             "若需求本身已明确无歧义，可直接调用 clarify_done(basis=\"already_clear\", understanding=\"…\")"
             "并说明你的理解。")
-
-
-def ask_notice(state: dict, cfg: dict | None):
-    """第 N 题时的止损提醒；不拒绝调用，只在结果里附一句。
-
-    硬上限的失败模式是模型改用纯文字提问绕过工具（提问卡统计失真、用户还得自己打字），
-    所以这道闸只做「提醒」，方向是劝停而不是禁止（ADR-0032）。
-    """
-    thr = remind_at(cfg)
-    n = int(state.get(ASKS_KEY) or 0)
-    if thr <= 0 or n != thr:
-        return None
-    return (f"你已在本轮提问 {n} 次。除非仍有决定性歧义未解决，否则请停止追问，"
-            "按最合理默认开工，并在 clarify_done 里列出你采用了哪些假设。")
 
 
 def is_new_doc_write(root: Path, rel: str | None) -> bool:

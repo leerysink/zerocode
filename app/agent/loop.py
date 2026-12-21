@@ -873,9 +873,6 @@ class AgentRunner:
                 _cl.note_ask(ctx.run_state, declined=declined)
                 if declined and self.clarify_waived is not None:
                     self.clarify_waived[session_id] = True
-                notice = _cl.ask_notice(ctx.run_state, cfg)
-                if notice:
-                    result["notice"] = notice
             return result
         if name == "clarify_done":
             # 收口声明不派发任何动作，本身就是结果。understanding 是用户对这次「自声明豁免」

@@ -27,7 +27,7 @@ export const SETTINGS_SECTIONS = [
     }],
   },
   {
-    key: 'behavior', label: 'Agent 行为', desc: 'AI 动手之前问不问、问几轮、怎么委派子任务。',
+    key: 'behavior', label: 'Agent 行为', desc: 'AI 动手之前问不问、怎么委派子任务。',
     groups: [
       {
         title: '确认策略',
@@ -43,8 +43,6 @@ export const SETTINGS_SECTIONS = [
         rows: [
           { form: 'clarifyEnabled', type: 'switch', label: '需求澄清模式',
             desc: '开启后 AI 改文件前会先跟你对齐需求（先给解读、再逐题确认）；这一项按账户生效，关掉只影响你自己' },
-          { form: 'askRemindAt', type: 'number', label: '提问提醒题数', min: 0,
-            desc: '本轮问满 N 题时提醒模型停止追问（软提醒，不禁止提问）；0=不提醒' },
           { form: 'askTimeoutSeconds', type: 'number', label: '提问等待超时（秒）', min: 0,
             desc: '0=不限制' },
         ],
