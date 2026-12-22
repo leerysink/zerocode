@@ -45,6 +45,20 @@ async function dbProbe(): Promise<[boolean, string]> {
 const app = express()
 app.use(express.json())
 
+// 请求日志：每个 HTTP 请求在控制台留一行（stdout → 容器日志 → 平台日志面板的 backend 行）；
+// 跳过 /api/health（探活不该刷屏）。
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/api/health') {
+    next()
+    return
+  }
+  const t0 = Date.now()
+  res.on('finish', () => {
+    console.info(`[${APP_SLUG}] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${Date.now() - t0}ms) from ${req.ip}`)
+  })
+  next()
+})
+
 const api = express.Router()
 
 api.get('/health', async (_req: Request, res: Response) => {
