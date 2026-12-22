@@ -22,6 +22,39 @@ API_BASE = "https://api.dingtalk.com"
 _LEADING_MENTIONS_RE = re.compile(r"^(\s*@\S+)+\s*")
 
 
+def _parse_dt_attachments(msg: dict) -> list[dict]:
+    """钉钉机器人消息体（或引用块）里的附件元数据：file/picture/richText。只归一，不下载。"""
+    if not isinstance(msg, dict):
+        return []
+    msg_type = str(msg.get("msgtype") or msg.get("messageType") or "")
+    content = msg.get("content")
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (TypeError, ValueError):
+            content = {}
+    if not isinstance(content, dict):
+        content = {}
+    out: list[dict] = []
+
+    def _add(download_code, name, kind):
+        if not download_code:
+            return
+        out.append({"kind": kind, "name": str(name or ("图片" if kind == "image" else download_code)),
+                    "size": None, "source": {"download_code": str(download_code)}})
+
+    if msg_type == "file":
+        _add(content.get("downloadCode"), content.get("fileName") or "文件", "file")
+    elif msg_type == "picture":
+        _add(content.get("downloadCode"), content.get("fileName") or "图片", "image")
+    elif msg_type in ("richText", "rich_text"):
+        items = content.get("richText") if isinstance(content.get("richText"), list) else []
+        for it in items:
+            if isinstance(it, dict) and it.get("downloadCode"):
+                _add(it.get("downloadCode"), it.get("fileName") or "图片", "image")
+    return out
+
+
 def normalize_inbound(raw: dict) -> InboundMessage | None:
     """把钉钉机器人消息回调归一成 InboundMessage；非消息（或已加密缺字段）回 None。"""
     if not isinstance(raw, dict):
@@ -47,6 +80,8 @@ def normalize_inbound(raw: dict) -> InboundMessage | None:
         sender_id=sender_id, text=text, msg_id=msg_id,
         quoted_msg_id=quoted_msg_id, mention_bot=mention_bot,
         chat_name=str(data.get("conversationTitle") or ""),
+        attachments=_parse_dt_attachments(data),
+        quoted_attachments=_parse_dt_attachments(quote),
     )
 
 
@@ -104,6 +139,40 @@ class DingtalkAdapter:
 
     async def fetch_recent_messages(self, chat_id: str, limit: int) -> list[dict]:
         return []  # 钉钉机器人无群历史读取能力：降级为空（回报注明「上下文受限」）
+
+    async def fetch_quoted_attachments(self, msg_id: str) -> list[dict]:
+        return []  # 钉钉无消息回查接口：引用消息附件已在入站 quote 块尽力解析（能力缺失降级）
+
+    async def download_attachment(self, att: dict, *, max_bytes: int | None = None) -> bytes | None:
+        """按 downloadCode 换 downloadUrl 再取字节；失败/超限 → None（调用方降级）。"""
+        source = att.get("source") if isinstance(att, dict) else None
+        if not isinstance(source, dict):
+            return None
+        dc = source.get("download_code")
+        if not dc:
+            return None
+        try:
+            token = await self._access_token()
+            data = await self._post_json(
+                "/v1.0/robot/messageFiles/download",
+                {"downloadCode": str(dc), "robotCode": self.client_id}, token)
+            url = data.get("downloadUrl")
+            if not url:
+                return None
+            if self._http is not None:
+                r = await self._http.get(url)
+            else:
+                async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+                    r = await c.get(url)
+            if r.status_code != 200:
+                return None
+            blob = r.content
+            if max_bytes is not None and len(blob) > max_bytes:
+                return None
+            return blob
+        except Exception:
+            logger.info("钉钉附件下载失败 code=%s", dc, exc_info=True)
+            return None
 
     async def start(self, on_message) -> None:
         """建立钉钉 Stream 长连接。`dingtalk-stream` 缺失时抛 RuntimeError（管理器记警告）。"""

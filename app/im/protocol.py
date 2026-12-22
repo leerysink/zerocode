@@ -1,5 +1,5 @@
 """IM 渠道协议（规格 2026-12-16 US-24）：入站消息的统一形状与渠道常量。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CHANNELS = ("feishu", "dingtalk", "wecom")
 CHANNEL_LABELS = {"feishu": "飞书", "dingtalk": "钉钉", "wecom": "企业微信"}
@@ -20,3 +20,8 @@ class InboundMessage:
     quoted_text: str = ""
     mention_bot: bool = True
     chat_name: str = ""
+    # 群附件元数据（ADR-0094，规格 2026-12-22 US-07）：每条形如
+    # {"kind": "file"|"image", "name": str, "size": int|None, "source": dict}
+    # source 是渠道私有定位键，只由对应适配器解释（下载走 adapter.download_attachment）。
+    attachments: list[dict] = field(default_factory=list)
+    quoted_attachments: list[dict] = field(default_factory=list)

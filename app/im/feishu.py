@@ -43,6 +43,66 @@ def _parse_content(message: dict) -> str:
     return ""
 
 
+def _post_content_nodes(content) -> list[dict]:
+    """飞书 post 富文本节点（兼容直挂 content 与按语言分桶两种外包形状）。"""
+    if not isinstance(content, dict):
+        return []
+    blocks = content.get("content")
+    if not isinstance(blocks, list):
+        for loc in content.values():
+            if isinstance(loc, dict) and isinstance(loc.get("content"), list):
+                blocks = loc.get("content")
+                break
+    nodes = []
+    if isinstance(blocks, list):
+        for line in blocks:
+            if isinstance(line, list):
+                nodes.extend(n for n in line if isinstance(n, dict))
+    return nodes
+
+
+def _parse_attachments(message: dict) -> list[dict]:
+    """从飞书消息体抽附件元数据（file/image/富文本内嵌 img|media|file）。只归一，不下载。"""
+    msg_type = message.get("message_type") or message.get("msg_type") or ""
+    raw = message.get("content")
+    try:
+        content = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(content, dict):
+        return []
+    msg_id = str(message.get("message_id") or "")
+    out: list[dict] = []
+    if msg_type == "file":
+        fk = content.get("file_key")
+        if fk:
+            out.append({"kind": "file", "name": str(content.get("file_name") or fk),
+                        "size": content.get("file_size") if isinstance(content.get("file_size"), int) else None,
+                        "source": {"file_key": str(fk), "message_id": msg_id,
+                                   "resource_type": "file"}})
+    elif msg_type == "image":
+        ik = content.get("image_key")
+        if ik:
+            out.append({"kind": "image", "name": str(ik), "size": None,
+                        "source": {"file_key": str(ik), "message_id": msg_id,
+                                   "resource_type": "image"}})
+    elif msg_type == "post":
+        for node in _post_content_nodes(content):
+            tag = node.get("tag")
+            if tag == "img" and node.get("image_key"):
+                out.append({"kind": "image", "name": str(node.get("image_key")), "size": None,
+                            "source": {"file_key": str(node["image_key"]), "message_id": msg_id,
+                                       "resource_type": "image"}})
+            elif tag in ("media", "file") and node.get("file_key"):
+                fs = node.get("file_size")
+                out.append({"kind": "file",
+                            "name": str(node.get("file_name") or node["file_key"]),
+                            "size": fs if isinstance(fs, int) else None,
+                            "source": {"file_key": str(node["file_key"]), "message_id": msg_id,
+                                       "resource_type": "file"}})
+    return out
+
+
 def normalize_inbound(raw: dict) -> InboundMessage | None:
     """把飞书 im.message.receive_v1 事件体归一成 InboundMessage；非消息事件回 None。"""
     if not isinstance(raw, dict):
@@ -74,6 +134,7 @@ def normalize_inbound(raw: dict) -> InboundMessage | None:
         sender_id=str(sender_id), text=text, msg_id=msg_id,
         quoted_msg_id=quoted_msg_id, mention_bot=mention_bot,
         chat_name=str(message.get("chat_name") or ""),
+        attachments=_parse_attachments(message),
     )
 
 
@@ -186,6 +247,56 @@ class FeishuAdapter:
             return _parse_content({"message_type": it.get("msg_type"), "content": body.get("content")}).strip()
         except Exception:
             return ""
+
+    async def fetch_quoted_attachments(self, msg_id: str) -> list[dict]:
+        """取被引用消息的附件元数据；失败/无权限 → 空列表（降级）。"""
+        if not msg_id:
+            return []
+        try:
+            token = await self._tenant_token()
+            data = await self._get_json(f"/im/v1/messages/{msg_id}", {}, token)
+            if data.get("code") not in (0, None):
+                return []
+            items = ((data.get("data") or {}).get("items")) or []
+            if not items:
+                return []
+            it = items[0]
+            body = it.get("body") if isinstance(it.get("body"), dict) else {}
+            return _parse_attachments({"message_type": it.get("msg_type"),
+                                       "content": body.get("content"),
+                                       "message_id": msg_id})
+        except Exception:
+            logger.info("飞书取被引用消息附件失败 msg=%s", msg_id, exc_info=True)
+            return []
+
+    async def download_attachment(self, att: dict, *, max_bytes: int | None = None) -> bytes | None:
+        """按附件元数据下载字节（消息资源 API）；失败/超限 → None（调用方降级）。"""
+        source = att.get("source") if isinstance(att, dict) else None
+        if not isinstance(source, dict):
+            return None
+        fk, mid = source.get("file_key"), source.get("message_id")
+        rtype = source.get("resource_type") or "file"
+        if not fk or not mid:
+            return None
+        try:
+            token = await self._tenant_token()
+            headers = {"Authorization": f"Bearer {token}"}
+            url = f"{API_BASE}/im/v1/messages/{mid}/resources/{fk}"
+            params = {"type": rtype}
+            if self._http is not None:
+                r = await self._http.get(url, params=params, headers=headers)
+            else:
+                async with httpx.AsyncClient(timeout=30) as c:
+                    r = await c.get(url, params=params, headers=headers)
+            if r.status_code != 200:
+                return None
+            blob = r.content
+            if max_bytes is not None and len(blob) > max_bytes:
+                return None
+            return blob
+        except Exception:
+            logger.info("飞书附件下载失败 key=%s", fk, exc_info=True)
+            return None
 
     # ---- 长连接 ----
 

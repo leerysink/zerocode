@@ -12,12 +12,61 @@ import re
 import time
 import uuid
 
+import httpx
+
 from app.im.protocol import InboundMessage
 
 logger = logging.getLogger(__name__)
 
 WSS_URL = "wss://openws.work.weixin.qq.com"
 _LEADING_MENTIONS_RE = re.compile(r"^(\s*@\S+)+\s*")
+
+
+def _parse_wc_attachments(obj: dict) -> list[dict]:
+    """企微智能机器人消息体（或引用块）附件元数据：image/file/mixed 内嵌。只归一，不下载。"""
+    if not isinstance(obj, dict):
+        return []
+    out: list[dict] = []
+
+    def _add(kind: str, item):
+        if not isinstance(item, dict):
+            return
+        src = {k: item.get(k) for k in ("url", "aeskey", "media_id") if item.get(k) is not None}
+        if not src:
+            return
+        name = str(item.get("filename") or item.get("file_name")
+                   or ("图片" if kind == "image" else "文件"))
+        fs = item.get("filesize")
+        out.append({"kind": kind, "name": name,
+                    "size": fs if isinstance(fs, int) else None, "source": src})
+
+    mt = str(obj.get("msgtype") or "")
+    if mt == "image":
+        _add("image", obj.get("image"))
+    elif mt == "file":
+        _add("file", obj.get("file"))
+    elif mt == "mixed":
+        mixed = obj.get("mixed") if isinstance(obj.get("mixed"), dict) else {}
+        for it in (mixed.get("msg_item") or []):
+            if not isinstance(it, dict):
+                continue
+            if it.get("msgtype") == "image":
+                _add("image", it.get("image"))
+            elif it.get("msgtype") == "file":
+                _add("file", it.get("file"))
+    return out
+
+
+def _mixed_text(obj: dict) -> str:
+    mixed = obj.get("mixed") if isinstance(obj.get("mixed"), dict) else {}
+    parts = []
+    for it in (mixed.get("msg_item") or []):
+        if isinstance(it, dict) and it.get("msgtype") == "text":
+            t = it.get("text") if isinstance(it.get("text"), dict) else {}
+            c = str(t.get("content") or "").strip()
+            if c:
+                parts.append(c)
+    return " ".join(parts)
 
 
 def normalize_inbound(raw: dict) -> InboundMessage | None:
@@ -42,6 +91,8 @@ def normalize_inbound(raw: dict) -> InboundMessage | None:
         return None
     text_obj = body.get("text") if isinstance(body.get("text"), dict) else {}
     text = _LEADING_MENTIONS_RE.sub("", str(text_obj.get("content") or "")).strip()
+    if not text and str(body.get("msgtype") or "") == "mixed":
+        text = _LEADING_MENTIONS_RE.sub("", _mixed_text(body)).strip()
     msg_id = str(body.get("msgid") or "")
     quote = body.get("quote") if isinstance(body.get("quote"), dict) else {}
     quoted_msg_id = str(quote.get("msgid") or "")
@@ -54,16 +105,20 @@ def normalize_inbound(raw: dict) -> InboundMessage | None:
         sender_id=sender_id, text=text, msg_id=msg_id,
         quoted_msg_id=quoted_msg_id, quoted_text=quoted_text,
         mention_bot=True,
+        attachments=_parse_wc_attachments(body),
+        quoted_attachments=_parse_wc_attachments(quote),
     )
 
 
 class WecomAdapter:
     channel = "wecom"
 
-    def __init__(self, client_id: str, secret: str, *, ws_url: str = WSS_URL):
+    def __init__(self, client_id: str, secret: str, *, ws_url: str = WSS_URL,
+                 http_client: httpx.AsyncClient | None = None):
         self.client_id = client_id   # 智能机器人 BotID
         self.secret = secret
         self.ws_url = ws_url
+        self._http = http_client
         self._ws = None
         self._task = None
         self._closing = False
@@ -212,6 +267,33 @@ class WecomAdapter:
 
     async def fetch_recent_messages(self, chat_id: str, limit: int) -> list[dict]:
         return []  # 智能机器人无群历史读取接口：降级为空
+
+    async def fetch_quoted_attachments(self, msg_id: str) -> list[dict]:
+        return []  # 智能机器人无消息回查接口：引用附件已在入站 quote 块尽力解析（能力缺失降级）
+
+    async def download_attachment(self, att: dict, *, max_bytes: int | None = None) -> bytes | None:
+        """按元数据里的直链下载字节；只有 aeskey/media_id 的加密形态本期不支持 → None 降级。"""
+        source = att.get("source") if isinstance(att, dict) else None
+        if not isinstance(source, dict):
+            return None
+        url = source.get("url")
+        if not url:
+            return None
+        try:
+            if self._http is not None:
+                r = await self._http.get(url)
+            else:
+                async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+                    r = await c.get(url)
+            if r.status_code != 200:
+                return None
+            blob = r.content
+            if max_bytes is not None and len(blob) > max_bytes:
+                return None
+            return blob
+        except Exception:
+            logger.info("企微附件下载失败", exc_info=True)
+            return None
 
     async def close(self) -> None:
         self._closing = True

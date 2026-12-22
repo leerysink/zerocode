@@ -31,6 +31,10 @@ PYPI_MIRROR_ENV = "ZEROCODE_PYPI_MIRROR"
 DEFAULT_SANDBOX_IMAGE = "zerocode-sandbox:dev"
 OUTPUT_CHARS = 16_000
 RUN_TIMEOUT = 240                # pip 装包计入同一预算，120s 装大包会撞超时
+QA_RUN_TIMEOUT = 60              # 问答离线执行器单次超时（ADR-0094）
+QA_RUN_MAX_CALLS = 5             # 每问答 run 最多调用次数（入口硬闸）
+QA_SCRATCH_BYTES_CAP = 32 * 1024 * 1024   # 问答 scratch/inputs 累计上限
+QA_CALLS_KEY = "qa_run_python_calls"
 ARTIFACT_BYTES_CAP = 64_000      # 单产物超此体积只回元数据
 ARTIFACT_CONTENT_CHARS = 16_000  # 单产物全文回注上限
 MAX_ARTIFACTS = 50
@@ -155,10 +159,15 @@ def _deploy_mask(ctx) -> list[str]:
     return ["--tmpfs", "/workspace/deploy:ro"] if (Path(ctx.root) / "deploy").is_dir() else []
 
 
-def _sandbox_argv(ctx, scratch: str, extra_mount: list[str], cmd: list[str]) -> list[str]:
-    """沙箱围栏的唯一出处——抄第二份就会静默分叉，两个工具的围栏必须同源。"""
+def _sandbox_argv(ctx, scratch: str, extra_mount: list[str], cmd: list[str], *,
+                  network: str | None = None) -> list[str]:
+    """沙箱围栏的唯一出处——抄第二份就会静默分叉，两个工具的围栏必须同源。
+
+    network 缺省共享 egress router 的 netns（仅公网）；问答离线档传 "none"（ADR-0094）。
+    """
+    net = network or f"container:{sandbox_egress.ROUTER_CONTAINER}"
     return [
-        "run", "--rm", "--network", f"container:{sandbox_egress.ROUTER_CONTAINER}",
+        "run", "--rm", "--network", net,
         "--user", "1000:1000",
         "--memory", "1g", "--cpus", "1", "--pids-limit", "256",
         "-v", f"{ctx.root}:/workspace:ro",
@@ -245,23 +254,27 @@ async def _prepare_inputs(ctx, args: dict) -> list:
     return out
 
 
-async def _run_sandbox(ctx, cmd: list[str], extra_mount: list[str], inputs=()) -> dict:
+async def _run_sandbox(ctx, cmd: list[str], extra_mount: list[str], inputs=(), *,
+                       qa: bool = False) -> dict:
     """跑一次沙箱容器并收口成工具结果。
 
     ok=True 表示沙箱执行了（exit_code 反映脚本/命令结果，非零退出是正常结果）；
     只有平台侧故障（docker 不可用/超时/取消）才是 ok=False。
     inputs 为已解析的 (相对目标, 字节) 列表，必须在 docker run 之前落进 scratch。
+    qa=True 时走问答离线档（ADR-0094）：--network none、60s、32MB（不共享 egress router）。
     """
     from app.agent.db_tools import _safe_error
     from app.deploy import engine
 
     scratch = _run_scratch(ctx)
+    cap = QA_SCRATCH_BYTES_CAP if qa else SCRATCH_BYTES_CAP
+    timeout = QA_RUN_TIMEOUT if qa else RUN_TIMEOUT
     if inputs:
         from app.agent.tools import ToolError
 
         total = _scratch_bytes(scratch) + sum(len(d) for _, d in inputs)
-        if total > SCRATCH_BYTES_CAP:
-            raise ToolError(f"输入件总量超出 scratch 配额（{total} B > {SCRATCH_BYTES_CAP} B），"
+        if total > cap:
+            raise ToolError(f"输入件总量超出 scratch 配额（{total} B > {cap} B），"
                             "请减少输入件")
     try:
         await engine.preflight_docker()
@@ -271,25 +284,26 @@ async def _run_sandbox(ctx, cmd: list[str], extra_mount: list[str], inputs=()) -
             p.write_bytes(data)
         t0 = time.monotonic()
         exit_code, log = await engine.docker(
-            *_sandbox_argv(ctx, scratch, extra_mount, cmd), timeout=RUN_TIMEOUT)
+            *_sandbox_argv(ctx, scratch, extra_mount, cmd,
+                           network=("none" if qa else None)), timeout=timeout)
         if _image_missing(exit_code, log):
             return {"ok": False,
                     "error": f"沙箱镜像 {_sandbox_image()} 未构建：本地按 sandbox/README.md 构建，"
                              "交付包用 docker compose build sandbox 后重试"}
-        if _router_missing(exit_code, log):
+        if not qa and _router_missing(exit_code, log):
             return {"ok": False,
                     "error": "沙箱出口 router 未在运行：请确认平台启动日志里的 "
                              "「沙箱出口 router 启动失败」，或重启平台后重试"}
         artifacts = _scan_artifacts(scratch)
         used = _scratch_bytes(scratch)
-        if used > SCRATCH_BYTES_CAP:
+        if used > cap:
             # 事后判定而非硬配额：scratch 是 bind mount，Docker 没有可移植的目录级配额
             # （--storage-opt 要 overlay2+xfs pquota）。所以超限只能丢弃产物并如实报原因，
             # 挡不住写入过程中的磁盘占用——真要硬限得换成容器内 tmpfs 再拷出，那是另一票。
             cleanup_run_scratch(ctx)
             return {"ok": False,
                     "error": f"产物超出 scratch 配额（{used // (1024 * 1024)}MB > "
-                             f"{SCRATCH_BYTES_CAP // (1024 * 1024)}MB），已丢弃；"
+                             f"{cap // (1024 * 1024)}MB），已丢弃；"
                              "请减少输出量或分批生成"}
     except Exception as e:
         logger.exception("沙箱执行异常")
@@ -307,6 +321,24 @@ async def run_shell_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:
     if not (isinstance(command, str) and command.strip()):
         return {"ok": False, "error": "command 必填：要执行的命令行（经 sh -c，支持管道与重定向）"}
     return await _run_sandbox(ctx, ["sh", "-c", command], [], await _prepare_inputs(ctx, args))
+
+
+async def qa_run_python_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:
+    """问答离线执行器（ADR-0094）：离线、预算受限的通用 Python 沙箱，只读问答 run 专用。"""
+    args = args if isinstance(args, dict) else {}
+    code = args.get("code")
+    if not (isinstance(code, str) and code.strip()):
+        return {"ok": False, "error": "code 必填：要执行的 Python 源码字符串"}
+    state = getattr(ctx, "run_state", None)
+    if state is not None:
+        used = int(state.get(QA_CALLS_KEY) or 0)
+        if used >= QA_RUN_MAX_CALLS:
+            return {"ok": False,
+                    "error": f"本轮问答的离线执行次数已用完（最多 {QA_RUN_MAX_CALLS} 次）："
+                             "请合并成一次脚本，或直接基于已有结果作答"}
+        state[QA_CALLS_KEY] = used + 1
+    return await _run_sandbox(ctx, ["python", "-c", code], [],
+                              await _prepare_inputs(ctx, args), qa=True)
 
 
 async def run_python_tool(ctx, args: dict, *, confirmed: bool = False) -> dict:

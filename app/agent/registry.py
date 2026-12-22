@@ -21,6 +21,8 @@ from app.agent.result_budget import DEFAULT_POLICY, ResultPolicy
 SCOPE_ALWAYS = "always"
 SCOPE_APP = "app"
 SCOPE_CLARIFY = "clarify"
+# 问答专属执行器（ADR-0094）：不进主 run 的 build_tools 也不进子 run 名单，只由 QA 名单按名挂载
+SCOPE_QA = "qa"
 
 CONFIRM_NONE = "none"
 CONFIRM_WRITE = "write"                  # 受 agent.write_confirm 控制
@@ -340,6 +342,26 @@ _RUN_SHELL = _fn(
      "inputs": _INPUTS_SCHEMA},
     ["command"])
 
+_QA_INPUTS_SCHEMA = {"type": "array", "maxItems": INPUTS_MAX_ITEMS,
+                     "items": {"type": "object",
+                               "properties": {"ref": {"type": "string"},
+                                              "path": {"type": "string",
+                                                       "maxLength": INPUTS_PATH_MAX_CHARS}},
+                               "required": ["ref"]},
+                     "description": "输入件（≤10 条）：本会话数据引用——聊天附件 upload:<附件ID>；"
+                                    "平台在容器启动前物化到 /scratch/inputs/；path 为可选相对目标名"}
+
+_QA_RUN_PYTHON = _fn(
+    "qa_run_python",
+    ("在离线一次性沙箱里执行 Python 脚本，用于解析群附件、统计/对账/核对等只读加工"
+     "（无网络、不能 pip install；工作区只读挂载、写只进 /scratch，产物不写回工作区；"
+     "单次 60s、每轮最多 5 次）。预装 openpyxl（xlsx）、pandas、numpy、python-docx（docx）、"
+     "python-pptx（pptx）；老 .doc/.xls 旧格式不支持，遇到如实说明。群附件用 inputs 的 "
+     "upload:<附件ID> 物化到 /scratch/inputs/ 再解析；脚本异常看 output 里的 traceback 自己修"),
+    {"code": {"type": "string", "description": "要执行的 Python 源码"},
+     "inputs": _QA_INPUTS_SCHEMA},
+    ["code"])
+
 _IMPORT_ARTIFACT = _fn(
     "import_artifact",
     "把本次 run_python/run_shell 生成的产物（含 docx/xlsx/pptx 等二进制）落进工作区，"
@@ -412,6 +434,11 @@ SPECS: tuple[ToolSpec, ...] = (
              handler_ref=("app.agent.python_tools", "run_shell_tool"),
              pass_confirmed=True, result_policy=CHECK_POLICY,
              input_artifacts=("shot", "upload"), output_artifacts=("artifact",)),
+    # 问答离线执行器（ADR-0094）：只读问答 run 专用（scope=qa 不进主 run build_tools），
+    # 无 confirm、独立 group 不扰动主 run 的 python 分组钉法。
+    ToolSpec("qa_run_python", _QA_RUN_PYTHON, "qa", scope=SCOPE_QA,
+             handler_ref=("app.agent.python_tools", "qa_run_python_tool"),
+             result_policy=CHECK_POLICY, input_artifacts=("upload",)),
     ToolSpec("clarify_done", _CLARIFY_DONE, "clarify", scope=SCOPE_CLARIFY),
     ToolSpec("preview_status", _PREVIEW_STATUS, "preview", scope=SCOPE_APP,
              handler_ref=("app.agent.preview_tools", "run_preview_tool"),
@@ -499,6 +526,19 @@ def build_subrun_tools(*, app: bool = False) -> list[dict]:
     """
     return [spec.schema for spec in SPECS
             if spec.name in SUBRUN_TOOL_NAMES and (spec.scope != SCOPE_APP or app)]
+
+
+# 问答只读名单（ADR-0094）：与 SUBRUN_TOOL_NAMES 分开——问答扩名单不连带 delegate 子 run。
+# 挂载、分派门禁与提示词共用这一份；qa_run_python 独立 scope=qa，不进主 run build_tools。
+QA_TOOL_NAMES = ("list_dir", "read_file", "search", "web_fetch", "qa_run_python",
+                 "preview_status", "preview_logs", "db_query", "preview_page",
+                 "release_preflight", "db_schema")
+
+
+def build_qa_tools(*, app: bool = False) -> list[dict]:
+    """只读问答 run 的挂载清单：QA_TOOL_NAMES ∩ app 判据（应用级工具同生同灭）；顺序沿用 SPECS。"""
+    return [spec.schema for spec in SPECS
+            if spec.name in QA_TOOL_NAMES and (spec.scope != SCOPE_APP or app)]
 
 
 def resolve_handler(spec: ToolSpec) -> Callable | None:

@@ -559,13 +559,14 @@ class AgentRunner:
         app, preview_note = await self._resolve_app(session_id)
         preview_prompt = preview_note or (build_preview_prompt(app["stack"]) if app else None)
         if self.read_only:
-            # 只读问答模式（规格 2026-12-17-im-group-qa US-08）：工具面走子 run 只读白名单，
-            # 提示只注入与白名单一致的应用块 + 问答指引，不注入写工具/沙箱/交互类指引；澄清门禁关闭。
+            # 只读问答模式（规格 2026-12-17-im-group-qa US-08；2026-12-22 修订：问答专属名单）：
+            # 工具面走 QA_TOOL_NAMES（ADR-0094），提示只注入与名单一致的应用块 + 问答指引，
+            # 不注入写工具/在线沙箱/交互类指引；澄清门禁关闭。
             if app:
                 preview_prompt = build_app_prompt_blocks(preview_prompt)
             preview_prompt = (preview_prompt or "") + build_qa_prompt()
             clarify_on = False
-            tools = _registry.build_subrun_tools(app=bool(app))
+            tools = _registry.build_qa_tools(app=bool(app))
         else:
             if app:
                 # 数据库指引与工具同生同灭（多应用 fail closed 时两者都不注入）。块顺序固定：
@@ -848,11 +849,12 @@ class AgentRunner:
 
     async def _dispatch(self, ctx, cfg, session_id, name, args, cancel, call_id=None):
         if self.read_only:
-            # 只读问答模式的硬围栏（规格 2026-12-17-im-group-qa US-07）：不只靠模型看不见 schema，
-            # 被注入的 tool_call 点名白名单之外的工具（含写工具/ask_user/clarify_done/delegate）
+            # 只读问答模式的硬围栏（规格 2026-12-17-im-group-qa US-07；2026-12-22 修订：ADR-0094
+            # 问答专属名单 QA_TOOL_NAMES）：不只靠模型看不见 schema，被注入的 tool_call 点名名单
+            # 之外的工具（含 run_python/run_shell/写工具/ask_user/clarify_done/delegate）
             # 一律在分派入口拒掉，绝不执行、绝不进确认挂起。
             spec = _registry.spec_of(name)
-            if (spec is None or name not in _registry.SUBRUN_TOOL_NAMES
+            if (spec is None or name not in _registry.QA_TOOL_NAMES
                     or (spec.scope == _registry.SCOPE_APP and not ctx.app)):
                 return {"ok": False, "error": f"只读问答模式不可调用工具: {name}"}
         if name == "ask_user":
