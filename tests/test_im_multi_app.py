@@ -160,8 +160,8 @@ async def test_dm_confirm_resolves_pending_app_after_pointer_switched(client, tm
 
     app.state.llm_factory = lambda cfg: ScriptedLLM([
         _write_call("c1", "src/fix_a.py"),
-        # 收口补催（ADR-0095）：写过文件且没验过会先被催一轮，剧本要多一轮才收口
-        done("fix_a.py 已写入，核对一遍改动面"),
+        # 新判据（ADR-0098）：`src/fix_a.py` 不在受测面（非 backend/、非 frontend/src/），
+        # 不欠用例义务也不触发收口补催，剧本两轮即收口（旧 ADR-0095 泛化判据下多一轮）。
         done("A写完了")])
     await im_service.handle_inbound(app.state, hub, mgr, _group_msg("请修复A", "oc_ga", "om_a1"))
     assert await _wait_for(lambda: bool(hub.pending_confirms))
@@ -231,16 +231,14 @@ async def test_dm_multiple_pending_hints_without_guessing(client, tmp_path, monk
 
     app.state.llm_factory = lambda cfg: ScriptedLLM([
         _write_call("c1", "src/a.py"),
-        # 收口补催（ADR-0095）：写过文件且没验过会先被催一轮，剧本要多一轮才收口
-        done("src/a.py 已写入，核对一遍改动面"),
+        # 新判据（ADR-0098）：`src/a.py` 不在受测面，不触发收口补催，剧本两轮即收口
         done("A写完了")])
     await im_service.handle_inbound(app.state, hub, mgr, _group_msg("请修复A", "oc_ga", "om_a1"))
     assert await _wait_for(lambda: bool(hub.pending_confirms))
 
     app.state.llm_factory = lambda cfg: ScriptedLLM([
         _write_call("c2", "src/b.py"),
-        # 收口补催（ADR-0095）：同上
-        done("src/b.py 已写入，核对一遍改动面"),
+        # 同上：`src/b.py` 不在受测面
         done("B写完了")])
     await im_service.handle_inbound(app.state, hub, mgr, _group_msg("请修复B", "oc_gb", "om_b1"))
     assert await _wait_for(lambda: len(hub.pending_confirms) == 2)

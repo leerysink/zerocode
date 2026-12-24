@@ -14,7 +14,7 @@ QA_TOOL_NAMES = ["list_dir", "read_file", "search", "web_fetch", "qa_run_python"
 FORBIDDEN_TOOLS = ["write_file", "edit_file", "delete_file", "move_file", "revert_change",
                    "import_artifact", "web_download", "run_python", "run_shell", "db_write",
                    "preview_restart", "ask_user", "todo_write", "memory_write",
-                   "clarify_done", "delegate"]
+                   "clarify_done", "delegate", "git_checkpoint", "git_revert"]
 
 
 def done(content, tool_calls=None):

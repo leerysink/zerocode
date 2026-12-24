@@ -73,7 +73,14 @@ def build_system_prompt(root: str, date: str, app_contract: str | None = None,
         "db_query 不算验过行为。「编译过」不等于「行为对」。工程缺测试基建时就地补齐（frontend 加 vitest 与 "
         "\"test\": \"vitest run\" 及 *.spec.js；后端按契约的测试基建条款），不要用 run_shell 硬跑；"
         "用例断言业务行为（返回值、落库结果、错误码、越权与重复提交被拒），不测 getter、不测实现细节。"
-        "真补不了，就在最终答复里写清用了哪种验证、还有什么没验到——不要静默收尾。")
+        "真补不了，就在最终答复里写清用了哪种验证、还有什么没验到——不要静默收尾。\n"
+        "13. 工作区带 git 版本线：每轮对话结束平台自动提交一版，历史只增不减、可回滚。"
+        "想知道「这段是哪一轮改的」「有没有被改坏」，用 run_shell 跑**只读** git 命令查——"
+        "工作区在沙箱里挂在 /workspace，例："
+        "`git -C /workspace log --oneline -20`、`git -C /workspace log -p -1 -- <相对路径>`。"
+        "要留一版用 git_checkpoint，要退回某版用 git_revert；两者都会先弹确认卡，不要自己重复调用。"
+        "不要自己跑 git commit / checkout / reset / push 这类写命令——平台的确认与留痕绕过不了，"
+        "而且 deploy/ 与凭据本来就不在版本线里、也读不到。")
     # 澄清段紧跟基础规则：它就是规则 4 的展开形态，隔太远会被当成另一件事。
     if clarify:
         text += clarify

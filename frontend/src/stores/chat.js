@@ -282,7 +282,8 @@ export function applyEvent(store, ev) {
     }
     case 'message_done': { // 整段回复固化（附带思考留痕）
       const rec = {
-        role: 'assistant', content: ev.content, reasoning: store.streamingThinking || undefined,
+        role: 'assistant', id: ev.id, content: ev.content,
+        reasoning: store.streamingThinking || undefined,
       }
       // 展开意图在此刻交棒给这条记录：流式块马上卸载，历史块读它当初始态，
       // 正读着的人不会被突然折叠（ADR-0065）。

@@ -21,7 +21,9 @@ LOOP_OWNED = ("ask_user", "clarify_done", "delegate")
 APP_NAMES = ["preview_status", "preview_logs", "preview_restart",
              "db_query", "db_write", "preview_page",
              "browser_open", "browser_step", "browser_close",
-             "release_preflight", "db_schema", "sqlchange_status", "run_check"]
+             "release_preflight", "db_schema", "sqlchange_status", "run_check",
+             # 版本线写侧（ADR-0099）：语义化工具，只挂应用工作区
+             "git_checkpoint", "git_revert"]
 
 
 def test_sandbox_tools_are_exempt_from_clarify_gate():
@@ -33,7 +35,8 @@ def test_sandbox_tools_are_exempt_from_clarify_gate():
     assert registry.spec_of("run_shell").clarify_gate is False
     # 写盘面必须留在触发集里——豁免面一旦扩大到这些工具，门禁就形同虚设
     for name in ("write_file", "edit_file", "delete_file", "move_file",
-                 "revert_change", "import_artifact", "web_download"):
+                 "revert_change", "import_artifact", "web_download",
+                 "git_checkpoint", "git_revert"):
         assert registry.spec_of(name).clarify_gate is True, name
     # 豁免只免门禁，不免确认卡：确认档仍是 write
     for name in ("run_python", "run_shell"):

@@ -363,6 +363,12 @@ async def create_app_project(session_factory, *, name: str, slug: str, scale: st
         if comps_creds:
             base_creds = {**base_creds, "comps": comps_creds}
         ensure_deploy_files(root_path, meta, base_creds)
+        # 工作区版本线（ADR-0099 / 票 003）：建应用即建仓库 + 基线提交；旁路，失败不阻断建应用
+        try:
+            from app.services import workspace_git as _ws_git
+            await _ws_git.ensure_repo(root_path)
+        except Exception:
+            pass
         return app
     except DeployError:
         await _rollback(session_factory, root_path, slug, app_id, workspace_id,

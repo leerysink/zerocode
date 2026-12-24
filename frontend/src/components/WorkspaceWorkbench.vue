@@ -16,6 +16,7 @@ import { isReadOnlyPath } from '../utils/fileTypes'
 import { useThemeStore } from '../stores/theme'
 import FileIcon from './workbench/FileIcon.vue'
 import WorkbenchDownload from './workbench/WorkbenchDownload.vue'
+import WorkbenchHistory from './workbench/WorkbenchHistory.vue'
 import WorkbenchEditor from './workbench/WorkbenchEditor.vue'
 import WorkbenchStatusBar from './workbench/WorkbenchStatusBar.vue'
 
@@ -51,6 +52,20 @@ function toggleTheme() {
 }
 
 // 打包下载直链交给浏览器原生下载：attachment 响应不离开本页，关掉浮层后由浏览器接管
+const historyRef = ref(null)
+
+// 回滚改了盘：非脏页签清掉缓冲从磁盘重读，脏页签一律不动（用户没保存的编辑不能被版本线吃掉）。
+async function onRolledBack() {
+  const dirty = Object.keys(files.value).filter((path) => files.value[path]?.dirty)
+  for (const path of Object.keys(files.value)) {
+    if (files.value[path]?.dirty) continue
+    setFile(path, { loaded: false, loading: false, content: '', savedContent: '', mtimeNs: null })
+  }
+  await loadRoot()
+  if (active.value && !files.value[active.value]?.dirty) await ensureLoaded(active.value)
+  if (dirty.length) message.warning(`已回滚磁盘内容；${dirty.length} 个页签有未保存改动，未被替换`)
+}
+
 function onDownloadZip(url) {
   window.location.assign(url)
 }
@@ -635,6 +650,12 @@ watch(() => props.workspaceId, async () => {
           刷新
         </a-button>
         <WorkbenchDownload :workspace-id="workspaceId" @download="onDownloadZip" />
+        <WorkbenchHistory
+          ref="historyRef"
+          :workspace-id="workspaceId"
+          :read-only="workspaceReadOnly"
+          @rolled-back="onRolledBack"
+        />
       </div>
 
       <div class="zc-wb-crumbs">

@@ -557,6 +557,8 @@ async def run_web_download(ctx, args: dict, *, confirmed: bool = False) -> dict:
         timeout_s = _int_cfg(getattr(ctx, "cfg", None), "agent.browser_timeout_seconds",
                              DEFAULT_TIMEOUT_SECONDS, TIMEOUT_MIN, TIMEOUT_MAX)
         timeout_s = min(timeout_s, DEFAULT_TIMEOUT_SECONDS * 2)
+        from app.agent.tools import _ensure_version_line
+        await _ensure_version_line(ctx)
         return await _download(ctx, url, target, timeout_s)
     except Exception as e:  # noqa: BLE001
         return _error(f"资源下载执行异常: {e}")

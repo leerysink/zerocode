@@ -1,4 +1,4 @@
-import asyncio, dataclasses, difflib, fnmatch, json, os, shutil
+import asyncio, dataclasses, difflib, fnmatch, json, logging, os, shutil
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from sqlalchemy import text
@@ -25,6 +25,28 @@ MEMORY_PREVIEW_CHARS = 80
 
 class ToolError(Exception):
     pass
+
+
+logger = logging.getLogger(__name__)
+
+
+async def _ensure_version_line(ctx: "ToolContext") -> None:
+    """写盘前保证工作区版本线在（ADR-0099 / 票 012）。
+
+    建库必须在**改动落盘之前**：基线要等于改动前的磁盘状态，晚一步建库就把改坏的样子当基线，
+    「回到本轮之前」直接作废。一个 run 只判一次（ctx.run_state 缓存），失败只记日志、
+    不阻断写盘——版本线是旁路安全网。
+    """
+    if ctx.session_factory is None or (ctx.run_state or {}).get("ws_repo_ready"):
+        return
+    try:
+        from app.services import workspace_git
+        res = await workspace_git.ensure_repo(Path(ctx.root))
+        ctx.run_state["ws_repo_ready"] = True
+        if not res.get("ok"):
+            logger.warning("写盘前建版本线失败 root=%s: %s", ctx.root, res.get("detail"))
+    except Exception:
+        logger.exception("写盘前建版本线异常 root=%s", getattr(ctx, "root", "?"))
 
 def resolve_in_workspace(root: Path, rel: str | None) -> Path:
     if rel is None or str(rel).strip() in ("", "."):
@@ -373,6 +395,7 @@ async def _handle_write_file(ctx: ToolContext, args: dict, *, confirmed: bool = 
         before = f.read_text(encoding="utf-8") if existed else ""
     except UnicodeDecodeError:
         raise ToolError(f"文件不是 UTF-8 编码，拒绝覆盖: {args.get('path')}")
+    await _ensure_version_line(ctx)
     f.parent.mkdir(parents=True, exist_ok=True)
     # newline='' 字节保真，避免 Windows 行尾翻转污染目标文件
     f.write_text(content, encoding="utf-8", newline="")
@@ -410,6 +433,7 @@ async def _handle_edit_file(ctx: ToolContext, args: dict, *, confirmed: bool = F
     if n > 1:
         raise ToolError(f"old_string 匹配 {n} 处，必须唯一；请扩大上下文后重试")
     after = content.replace(old, new, 1)
+    await _ensure_version_line(ctx)
     # newline='' 字节保真，避免 Windows 行尾翻转污染目标文件
     with open(f, "w", encoding="utf-8", newline="") as fh:
         fh.write(after)
@@ -448,6 +472,7 @@ async def _handle_delete_file(ctx: ToolContext, args: dict, *, confirmed: bool =
     before = None
     if f.suffix.lower() not in BINARY_EXTS:
         before = _read_text_keep_eol(f, MAX_READ_BYTES)
+    await _ensure_version_line(ctx)
     f.unlink()
     path_rel = _rel_of(ctx.root, f)
     await _record_change(ctx, path_rel, "delete", before, "",
@@ -472,6 +497,7 @@ async def _handle_move_file(ctx: ToolContext, args: dict, *, confirmed: bool = F
         raise ToolError(f"文件不存在: {old_rel}")
     if new.exists():
         raise ToolError(f"目标已存在，拒绝覆盖: {new_rel}（请先删除或换一个名字）")
+    await _ensure_version_line(ctx)
     new.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(old), str(new))
     old_rel, new_rel = _rel_of(ctx.root, old), _rel_of(ctx.root, new)
@@ -516,6 +542,7 @@ async def _handle_revert_change(ctx: ToolContext, args: dict, *, confirmed: bool
                              diff=f"回滚：撤销新建 {path_rel}")
         return {"ok": True, "path": path_rel, "change_id": row["id"], "deleted": True}
     existed = f.is_file()
+    await _ensure_version_line(ctx)
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "w", encoding="utf-8", newline="") as fh:
         fh.write(before)

@@ -206,3 +206,28 @@ async def test_revert_without_session_store_is_refused(tmp_path):
     (tmp_path / "a.txt").write_text("x", encoding="utf-8")
     with pytest.raises(ToolError):
         await execute_tool(ctx, "revert_change", {"path": "a.txt"})
+
+
+# ---------- 012：首次写盘前补建版本线基线 ----------
+
+async def test_first_write_backfills_baseline_equal_to_pre_write_state(ws):
+    """存量应用（无 .git）首次被 AI 写盘：基线必须先于改动落盘，且内容等于改动前的磁盘状态。
+
+    这是 012 票的核心断言：只在收口补建会把「改后」当基线，「回到本轮之前」就退回到改坏的样子。
+    """
+    import subprocess
+    root, sid, sf = ws
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("# before\n", encoding="utf-8", newline="")
+    assert not (root / ".git").exists()
+    ctx = ctx_of(root, sid, sf)
+    await execute_tool(ctx, "write_file", {"path": "src/a.py", "content": "# after\n"})
+
+    def sh(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                              encoding="utf-8", check=True).stdout.strip()
+
+    assert (root / ".git").exists(), "写盘应补建仓库"
+    assert sh("rev-list", "--count", "HEAD") == "1", "补建只落一条基线，不含本轮改动"
+    assert sh("show", "HEAD:src/a.py") == "# before", "基线必须等于改动前的磁盘状态"
+    assert (root / "src" / "a.py").read_text(encoding="utf-8") == "# after\n"

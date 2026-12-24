@@ -119,7 +119,9 @@ async def test_create_app_node_stack_lays_typescript_backend():
     assert list((ROOT / "sqlchange").glob("D*.sql"))
     assert (ROOT / "deploy" / "dev-compose.yml").is_file()
     for p in ROOT.rglob("*"):
-        if p.is_file():
+        # `.git` 是工作区版本线的平台元数据（ADR-0099），不是模板产物；
+        # 二进制对象里偶然出现 `{{` 不算占位符残留
+        if p.is_file() and ".git" not in p.relative_to(ROOT).parts:
             assert "{{" not in p.read_text(encoding="utf-8", errors="replace"), p
 
 async def test_create_app_static_stack_lays_no_backend_or_sql():
@@ -144,7 +146,9 @@ async def test_create_app_static_stack_lays_no_backend_or_sql():
     assert cred and cred["db"] == f"{SLUG}_dev"             # provision 栈无关
     assert f"DEV_DB={SLUG}_dev" in (ROOT / "deploy" / ".env").read_text(encoding="utf-8")
     for p in ROOT.rglob("*"):
-        if p.is_file():
+        # `.git` 是工作区版本线的平台元数据（ADR-0099），不是模板产物；
+        # 二进制对象里偶然出现 `{{` 不算占位符残留
+        if p.is_file() and ".git" not in p.relative_to(ROOT).parts:
             assert "{{" not in p.read_text(encoding="utf-8", errors="replace"), p
 
 

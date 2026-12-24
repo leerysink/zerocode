@@ -245,3 +245,25 @@ def test_prompt_requires_observation_before_closing():
     assert "改了行为面就要留下对应用例" in p
     assert "编译过" in p and "行为对" in p
     assert "不要静默收尾" in p
+
+
+def test_prompt_teaches_read_only_history_lookup():
+    """规则 13（ADR-0099 / 票 011）：版本线可查，但只教只读命令与两个语义化工具。
+
+    路径必须是沙箱内的 /workspace——宿主那套 apps/<slug> 在沙箱里不存在，写错等于给模型
+    一条必然失败的命令。反向断言守的是别把 C3（模型自己敲写命令）从提示词后门带进来。
+    """
+    p = build_system_prompt("/ws", "2026-12-24")
+    assert "版本线" in p and "/workspace" in p
+    assert "git -C /workspace log" in p
+    assert "git_checkpoint" in p and "git_revert" in p
+    assert "不要自己跑 git commit" in p and "reset" in p
+    assert "deploy/" in p
+
+
+def test_qa_prompt_does_not_teach_history_lookup():
+    """问答档没有 run_shell，也不该被引导去查历史（ADR-0091/0094 的可达面口径）。"""
+    from app.agent.prompts import build_qa_prompt
+
+    q = build_qa_prompt()
+    assert "git -C /workspace log" not in q and "git_revert" not in q

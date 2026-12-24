@@ -8,7 +8,7 @@
 // 位置映射与高亮判定在 promptRailModel，DOM 量测在 useChatPromptRail，本组件只挂锚点与接线。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../stores/chat'
-import { normalizeMessages } from '../stores/messageModel'
+import { assistantIdOf, normalizeMessages } from '../stores/messageModel'
 import { useChatPromptRail } from '../composables/useChatPromptRail'
 import MarkdownView from './MarkdownView.vue'
 import ToolCallBlock from './ToolCallBlock.vue'
@@ -26,6 +26,9 @@ import RunPythonCard from './RunPythonCard.vue'
 import ImportArtifactCard from './ImportArtifactCard.vue'
 import ChatPromptRail from './ChatPromptRail.vue'
 import { fileExt, formatBytes } from '../utils/imageAttachments'
+import { Modal, message } from 'ant-design-vue'
+import { gitLog, gitRevert } from '../api'
+import { commitForMessage } from '../utils/gitHistory'
 
 // 附件两档：图片走预览组，文件走下载卡（服务端 kind 说了算，ADR-0076）
 const imageAtts = (atts) => (atts || []).filter((a) => a.kind !== 'file')
@@ -86,6 +89,58 @@ function isWebFetchTool(m) {
 
 // 只读旁观（Ticket 008）：被共享者的待答卡只展示，不提供任何可点的出口
 const watchOnly = computed(() => store.currentWorkspaceRole === 'collaborator')
+
+// 对话流「回到本轮之前」（票 009 / ADR-0099）：按 message_id 对版本线里的提交，
+// 找到之后给这条消息挂入口。没有对应提交（纯读的一轮 / 非应用会话 / 版本线挂了）就不渲染，
+// 不给一个点了报错的死按钮。
+const rollbackRows = ref([])
+const rollbackBusy = ref(false)
+
+async function loadRollbackRows() {
+  const wid = store.currentWorkspaceId
+  if (!wid) { rollbackRows.value = []; return }
+  try {
+    const { data } = await gitLog(wid, { limit: 100 })
+    rollbackRows.value = data?.commits || []
+  } catch {
+    rollbackRows.value = []
+  }
+}
+
+function rollbackParent(m) {
+  const mid = assistantIdOf(m)
+  if (!m || m.role !== 'assistant' || mid == null) return null
+  const c = commitForMessage(rollbackRows.value, mid)
+  return c?.parent || null          // 没有父提交（基线那一轮）就没有「之前」可回
+}
+
+function askRollback(m) {
+  const target = rollbackParent(m)
+  if (!target || rollbackBusy.value) return
+  Modal.confirm({
+    title: '回到本轮之前',
+    content: '会把整个工作区恢复到这一轮开始之前的状态，并生成一条新提交（历史只增不减）。'
+      + '不影响数据库；已发布的 prod 站点不会变化，需重新发布才生效。',
+    okText: '确认回滚',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      rollbackBusy.value = true
+      try {
+        const { data } = await gitRevert({ workspace_id: store.currentWorkspaceId, sha: target })
+        message.success(data?.committed ? '已回到本轮之前，生成了一条新提交' : '工作区已是该状态，未产生变化')
+        await loadRollbackRows()
+      } catch (e) {
+        message.error(e?.response?.data?.detail || '回滚失败')
+      } finally {
+        rollbackBusy.value = false
+      }
+    },
+  })
+}
+
+watch(() => [store.currentWorkspaceId, store.currentSessionId], loadRollbackRows, { immediate: true })
+watch(() => store.running, (now, prev) => { if (prev && !now) loadRollbackRows() })
 
 // 提问卡：ask_user 调用行一律渲染成卡片，待答/已答由有没有结果行决定（见 AskUserCard）。
 // 题目已在归一化阶段整形好；没有题目（模型给了空参数）就落回折叠块，不画一张空卡。
@@ -285,6 +340,11 @@ onBeforeUnmount(cancelFill)
               <ThinkingBlock v-if="item.m.reasoning" :thinking="item.m.reasoning"
                              :open="item.m.reasoning_open === true" />
               <MarkdownView v-if="item.m.content" class="zc-md" :content="item.m.content" />
+              <div v-if="!watchOnly && rollbackParent(item.m)" class="zc-rollback-row">
+                <a-button size="small" type="link" :loading="rollbackBusy" @click="askRollback(item.m)">
+                  回到本轮之前
+                </a-button>
+              </div>
             </div>
           </div>
           <!-- notice：压缩进行中（转圈）与完成等系统提示（灰字），居中分隔 -->

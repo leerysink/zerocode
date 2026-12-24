@@ -166,6 +166,15 @@ export function subrunStepsFromRows(list) {
   return out
 }
 
+// 归一化记录 → 后端消息 id 的弱映射（票 009「回到本轮之前」用）。
+// 刻意不放进记录本体：实时与历史 deep-equal 是同构红线（ADR-0029），
+// 记录上多一个键，live（此刻还只有 message_done 的 id）与历史（行 id）的用例就全叉了。
+const assistantIds = new WeakMap()
+
+export function assistantIdOf(rec) {
+  return (rec && assistantIds.get(rec)) || null
+}
+
 export function normalizeMessages(list) {
   const subrunGroups = collectSubrunGroups(list)
   const out = []
@@ -209,6 +218,9 @@ export function normalizeMessages(list) {
     }
     if (raw.role === 'assistant') {
       const rec = { role: 'assistant' }
+      // 消息 id 走弱映射不进记录键：实时（message_done.id）与历史（行 id）两边都要有，
+      // 否则刷新前能点、刷新后消失（或反过来）
+      if (raw.id != null) assistantIds.set(rec, raw.id)
       put(rec, 'content', raw.content)
       put(rec, 'reasoning', raw.reasoning)
       // 展开意图只在实时记录上（收口那一刻由 chat.js 盖上来，ADR-0065），历史行永远没有这个键，

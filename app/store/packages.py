@@ -18,7 +18,11 @@ SCHEMA = "zc-release/1"
 EXCLUDE_TOP = {"deploy", "sqlchange", "app.json", "README.md", "docs"}
 # unpackage/ 是 HBuilderX 在移动栈 frontend/mobile/ 下生成的打包产物（本地/云打包都会写），
 # 可随时重新生成、体积又不小；与 node_modules/dist 同类，既不进包也不算源码分叉。
-EXCLUDE_DIRS = {"node_modules", ".venv", "dist", "__pycache__", ".pytest_cache", ".vite",
+# .git/ 是工作区版本线（ADR-0099）：平台每轮对话自动提交写出来的对象库，同样「可重建、不是应用内容」。
+# 不收它的后果不只是包变大——本名单同时喂 source_hash，而提交每轮都在动 .git，
+# 于是每次发布都会被判成「源码分叉」。按名屏蔽在此安全：`.git` 是 VCS 专有名，
+# 不会像 target/logs 那样吃掉业务目录（`.gitlab-ci.yml`、`.gitkeep` 都留在包里，见用例）。
+EXCLUDE_DIRS = {".git", "node_modules", ".venv", "dist", "__pycache__", ".pytest_cache", ".vite",
                 "venv", "build", "unpackage"}
 # 大型栈 dev 预览就地跑 mvn：backend/target 与 backend/logs 直接落在应用工作区里。不收它们，
 # 每预览一次 source_hash 就变一次（分叉判定会误报），包体还要背上几百 MB 编译产物。

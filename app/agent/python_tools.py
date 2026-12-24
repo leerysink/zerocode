@@ -430,6 +430,8 @@ async def import_artifact_tool(ctx, args: dict, *, confirmed: bool = False) -> d
         raise ToolError(f"路径必须是文件: {rel}")
     existed = f.exists()
     data = src.read_bytes()
+    from app.agent.tools import _ensure_version_line
+    await _ensure_version_line(ctx)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_bytes(data)
     path_rel = _rel_of(ctx.root, f)
