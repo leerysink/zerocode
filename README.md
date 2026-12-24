@@ -30,7 +30,7 @@
 > **免安装在线体验**：直达 **[公共演示站](http://159.75.185.70:8100/)**（账号 `tsadmin` / 口令 `tsadmin`；共享环境请勿删除存量应用与会话，数据定期重置）。想先花一分半钟建立整体印象，可看 **[B 站功能速览（01:29）](https://www.bilibili.com/video/BV1Nkyxz1EYK/)**，后续演示持续更新在 **[UP 主空间](https://space.bilibili.com/597875241)**。
 
 <div align="center">
-  <img src="docs/images/memory.png" width="98%" alt="ZeroCode 三栏控制台全景" />
+  <img src="docs/images/interface-map.png" width="98%" alt="ZeroCode 三栏控制台全景" />
   <p><sub><b>三栏一体控制台</b>：左侧管理多应用会话 · 中间由 Agent 完成编码、数据库断言与浏览器真机验收 · 右侧实时查看文件树、Diff 变更与工作区记忆</sub></p>
 </div>
 
@@ -240,7 +240,7 @@ cd build-output && bash deploy.sh
 | 阅读目标 | 推荐入口 |
 | :--- | :--- |
 | 六层系统架构、七步发布内部机制、双路线详细部署、镜像源与网关配置 | **[技术与部署说明（README-tech.md）](README-tech.md)** |
-| 控制台全界面按钮级操作说明、权限影响与常见问题 | **[用户操作手册（docs/user-manual.md）](docs/user-manual.md)** |
+| 控制台全界面操作说明（分八册，含控件清单）、权限影响与常见问题 | **[用户操作手册（docs/user-manual.md）](docs/user-manual.md)** |
 | 服务器部署九步问答详解、HTTPS 证书、升级护栏与排障表 | 出包产物内的 `build-output/README-deploy.md` |
 | 平台二次开发接口一览、环境变量、测试分层与分支同步约定 | **[开发者指南（docs/developer-guide.md）](docs/developer-guide.md)** |
 | 领域统一术语表与架构决策记录（ADR） | **[CONTEXT.md](CONTEXT.md)** · **[docs/adr/](docs/adr/)** |
