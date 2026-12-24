@@ -15,9 +15,13 @@ import time
 
 logger = logging.getLogger(__name__)
 
-PRESETS = ("frontend_typecheck", "backend_compile")
+PRESETS = ("frontend_typecheck", "backend_compile", "backend_test")
 OUTPUT_CHARS = 8_000
 RUN_TIMEOUT = 900        # 冷启动 + npm install / mvn 首次下载都可能上分钟
+# 测试档另给一档：compose run 要先把 migrate 跑到 service_completed_successfully（重放结构轨 +
+# 数据轨）才起一次性容器，再装依赖、跑用例。Maven 首包下载最容易越过 900s，
+# 而「超时」在结果里是 ok=False 的平台故障，会让一个本该通过的测试档白烧一轮。
+TEST_TIMEOUT = 1800
 
 _TS_CHECK = "npm install --no-audit --no-fund --loglevel=error && npx vue-tsc --noEmit"
 # Node 小栈的后端类型检查：与工程自己的 `npm run typecheck` 同一条命令（模板 package.json 里就是
@@ -27,6 +31,12 @@ _FE_BUILD = ("npm install --no-audit --no-fund --loglevel=error && "
              "npx vite build --outDir /tmp/zc-check-dist --emptyOutDir")
 _FALLBACK_NOTE = ("工程未装类型检查器（vue-tsc），已降级为 vite build 编译检查"
                   "（产物写容器内 /tmp，不落工作区）")
+
+# 测试档的命令与各栈自己的口径对齐（与 backend_compile 同一个道理：模型自检红了与本地跑红的
+# 必须是同一批用例）。Python 侧的测试依赖走 requirements-dev.txt，运行期镜像不装测试件。
+_BE_PYTEST = ("pip install -q -r requirements.txt -r requirements-dev.txt"
+              " && python -m pytest -q")
+_BE_VITEST = "npm install --no-audit --no-fund --loglevel=error && npm test"
 
 
 class _CheckError(Exception):
@@ -66,9 +76,54 @@ def _backend_check(root, stack: str) -> dict:
     raise _CheckError(f"该技术栈没有后端编译预设：{stack}")
 
 
+def _backend_test(root, stack: str) -> dict:
+    """`backend_test` 的选路：命令由平台按栈定死，前置条件不满足就**拒跑而不是空跑**。
+
+    判据刻意包含「有没有用例」：surefire 在用例数为 0 时是 BUILD SUCCESS，pytest 没有用例是
+    退出码 5，`npm test` 没有测试文件是 vitest 直接报错——三者里最阴的是 Java 那一个，
+    它会把「什么都没测」报成一个绿。宁可在这里停下并告诉模型去补，也不让一个空跑进结果。
+    """
+    if stack in ("vue3-springboot", "vue3-springboot-mobile"):
+        if not (root / "backend" / "pom.xml").is_file():
+            raise _CheckError("backend/pom.xml 不存在，无法跑 Java 后端测试")
+        if not any((root / "backend" / "src" / "test").rglob("*.java")):
+            raise _CheckError("backend/src/test 下没有任何用例：mvn test 会空跑成一个绿。"
+                              "先补一个能断言真实行为的用例（纯单测即可，不必起 Spring 上下文）")
+        return {"service": "backend", "argv": ["mvn", "-B", "test"],
+                "with_deps": True, "timeout": TEST_TIMEOUT}
+    if stack == "vue3-node":
+        pkg = root / "backend" / "package.json"
+        if not pkg.is_file():
+            raise _CheckError("backend/package.json 不存在，无法跑后端测试")
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+        if not (data.get("scripts") or {}).get("test"):
+            raise _CheckError('backend/package.json 没有 test 脚本：先加 vitest 与 '
+                              '"test": "vitest run"（见应用契约的测试基建条款）')
+        return {"service": "backend", "argv": ["sh", "-c", _BE_VITEST],
+                "with_deps": True, "timeout": TEST_TIMEOUT}
+    if stack == "vue3-fastapi":
+        if not (root / "backend" / "app").is_dir():
+            raise _CheckError("backend/app 不存在，无法跑 Python 后端测试")
+        if not (root / "backend" / "requirements-dev.txt").is_file():
+            raise _CheckError("backend/requirements-dev.txt 不存在：测试依赖（pytest 等）"
+                              "与运行期依赖分开装（见应用契约的测试基建条款）")
+        if not list((root / "backend").rglob("test_*.py")):
+            raise _CheckError("backend 下没有 test_*.py：pytest 会以退出码 5 空跑。"
+                              "先补一个能观测真实行为的用例")
+        return {"service": "backend", "argv": ["sh", "-c", _BE_PYTEST],
+                "with_deps": True, "timeout": TEST_TIMEOUT,
+                "note": "pytest 退出码 5 = 没发现用例；1 = 有用例失败，按输出里的 file:line 修"}
+    raise _CheckError(f"该技术栈没有后端测试预设：{stack}")
+
+
 def _build(preset: str, root, stack: str) -> dict:
     if preset == "frontend_typecheck":
         return _frontend_check(root)
+    if preset == "backend_test":
+        return _backend_test(root, stack)
     return _backend_check(root, stack)
 
 
@@ -97,9 +152,15 @@ async def run_check_tool(ctx, name: str, args: dict, *, confirmed: bool = False)
         spec = _build(preset, root, stack)
         await engine.preflight_docker()
         t0 = time.monotonic()
-        code, log = await engine.docker(
-            "compose", "-f", str(compose), "run", "--rm", "--no-deps", "-T",
-            spec["service"], *spec["argv"], cwd=str(root), timeout=RUN_TIMEOUT)
+        # --no-deps 只留给「不需要别的服务就能判」的档位（编译 / 类型检查）。测试档要真的连得上库：
+        # 去掉它之后 compose run 会按 depends_on 先把 migrate 跑到 service_completed_successfully
+        # （重放结构轨 + 数据轨）再起一次性容器，凭据走渲染进 compose 的那份 environment。
+        argv = ["compose", "-f", str(compose), "run", "--rm"]
+        if not spec.get("with_deps"):
+            argv.append("--no-deps")
+        argv += ["-T", spec["service"], *spec["argv"]]
+        code, log = await engine.docker(*argv, cwd=str(root),
+                                        timeout=spec.get("timeout", RUN_TIMEOUT))
     except Exception as e:
         logger.exception("预设自检 %s 执行异常", preset)
         return {"ok": False, "error": _safe_error(e)}
@@ -120,7 +181,13 @@ def build_check_prompt() -> str:
         "run_check 在一次性容器里跑平台写死的检查项，只能选 preset、不能传命令：",
         "- frontend_typecheck：前端类型/编译检查（工程有 vue-tsc 就用它，否则降级为 vite build）；",
         "- backend_compile：后端编译（Python 走 compileall，TypeScript 走 tsc --noEmit，Java 走 mvn compile）。",
-        "改完一段代码后跑一次即可，冷启动几十秒到几分钟；按输出里的 file:line 自己修，"
-        "不要反复跑同一个检查。结果只作参考，不是发布闸门。",
+        "- backend_test：跑工程自己的后端测试（Python `python -m pytest -q`，TypeScript `npm test`，"
+        "Java `mvn -B test`）。它**会先起 migrate 重放结构轨与数据轨**，所以测的是真实库上的真实行为；"
+        "工程缺测试基建时这个 preset 直接拒跑并告诉你缺哪一样（requirements-dev.txt / test 脚本 / "
+        "src/test 用例），不会把一个空跑报成绿。",
+        "改完后端必须有至少一次可观测验证再收尾：优先 backend_test，工程确实没有测试基建时"
+        "先补最小 runner 与一个用例，补不动才退到 backend_compile + 预览/日志。"
+        "冷启动几十秒到几分钟；按输出里的 file:line 自己修，不要反复跑同一个检查。"
+        "结果只作参考，不是发布闸门。",
         "</app_checks>",
     ])

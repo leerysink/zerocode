@@ -7,9 +7,14 @@ zerocode 应用（小型 · Vue3 + Express 5 + TypeScript）。
 
 ## 目录
 
-- `backend/` —— Express 5 + TypeScript 服务：`src/index.ts`（入口 + health + 错误出口）、
-  `src/db.ts`（pg-promise 连接）、`src/routes/`（业务路由）。dev 由 `npm run dev`（tsx watch）起，
-  发布镜像先 `tsc` 再跑 `node dist/index.js`，容器内监听 8000。
+- `backend/` —— Express 5 + TypeScript 服务，**加接口照 demo_notes 的三层形状走**：
+  `src/routes/`（HTTP 边界：入参归一、路径参数形状、状态码，只调 service）、
+  `src/services/`（业务规则与语义校验：trim、列宽、把「查不到」翻成 404）、
+  `src/repositories/`（SQL 只住这里，一律 `$1/$2` 参数化）；
+  `src/db.ts` 是连接的唯一入口，`src/errors.ts` 是业务错误（`AppError`）与 HTTP 形状映射
+  （`toHttpError`）的唯一出口。dev 由 `npm run dev`（tsx watch）起，发布镜像先 `tsc` 再跑
+  `node dist/index.js`，容器内监听 8000。测试 `npm test`（vitest）——
+  `run_check(preset=backend_test)` 跑的就是它。
 - `frontend/` —— Vue3 + ant-design-vue（Vite）。dev 代理 `/api → http://backend:8000`，
   发布后由 `nginx.conf` 反代同一个 upstream。
 - `schema/schema.sql` —— 表结构的**唯一真相**（声明式、幂等、可重放）。

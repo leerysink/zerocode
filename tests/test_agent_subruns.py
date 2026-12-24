@@ -292,6 +292,23 @@ async def test_over_max_tasks_rejects_with_zero_side_effects(test_engine, tmp_pa
     assert n == 0
 
 
+@pytest.mark.asyncio
+async def test_subrun_write_tool_is_blocked_at_dispatch(test_engine, tmp_path):
+    """ADR-0052 的「只读由工具面保证」此前只控 schema；ADR-0097 后果项把它落到分派硬闸：
+    被注入的 tool_call 点名写盘工具也在分派入口拒执行，磁盘上确实没写。"""
+    llm = RoutedLLM(
+        main_turns=[done(None, [tool_call("d1", "delegate", tasks=[
+            {"title": "越权", "brief": "越权A：写一个文件"}])]), done("完成")],
+        sub_turns={"越权A": [done(None, [tool_call("sa1", "write_file",
+                                                  path="hack.txt", content="x")]),
+                             done("写好了")]})
+    sid, status, rec, runner, sf = await run_agent(test_engine, tmp_path, llm)
+    sub_tr = next(e for e in rec.events
+                  if e["type"] == "subrun_tool_result" and e["name"] == "write_file")
+    assert sub_tr["result"].get("blocked_by") == "not_mounted"
+    assert not (tmp_path / "hack.txt").exists()
+
+
 def test_build_subrun_tools_whitelist_order_and_scopes():
     names = [t["function"]["name"] for t in registry.build_subrun_tools(app=True)]
     assert names == list(registry.SUBRUN_TOOL_NAMES)

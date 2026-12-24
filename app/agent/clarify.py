@@ -13,9 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-# 受门禁约束的工具：只有会改动工作区的写入动作需要「先澄清」。只读工具与提问/声明类
-# 工具一律不拦，否则模型在门禁之内无法完成澄清本身。
-WRITE_TOOLS = ("write_file", "edit_file")
+# 门禁触发集不在这里维护：由注册表 ToolSpec.confirm==CONFIRM_WRITE 且 clarify_gate=True
+# 钉定（ADR-0097）——沙箱执行类豁免门禁但仍走确认卡，只读与提问/声明类工具天然不在档内。
 
 # clarify_done 的两种收口依据：问过了 / 声明需求本已明确（豁免通道，ADR-0032）
 BASIS_CLARIFIED = "clarified"

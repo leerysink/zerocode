@@ -24,6 +24,22 @@ APP_NAMES = ["preview_status", "preview_logs", "preview_restart",
              "release_preflight", "db_schema", "sqlchange_status", "run_check"]
 
 
+def test_sandbox_tools_are_exempt_from_clarify_gate():
+    """ADR-0097：澄清门禁豁免只给沙箱执行面（run_python/run_shell），写盘工具一律仍受门禁。
+
+    豁免位挂在注册表而非 loop 的 if 链：将来新增执行类工具要显式声明，漏声明即默认受门禁。
+    """
+    assert registry.spec_of("run_python").clarify_gate is False
+    assert registry.spec_of("run_shell").clarify_gate is False
+    # 写盘面必须留在触发集里——豁免面一旦扩大到这些工具，门禁就形同虚设
+    for name in ("write_file", "edit_file", "delete_file", "move_file",
+                 "revert_change", "import_artifact", "web_download"):
+        assert registry.spec_of(name).clarify_gate is True, name
+    # 豁免只免门禁，不免确认卡：确认档仍是 write
+    for name in ("run_python", "run_shell"):
+        assert registry.spec_of(name).confirm == registry.CONFIRM_WRITE, name
+
+
 def _names(app=False, clarify=False):
     return [t["function"]["name"] for t in registry.build_tools(app=app, clarify=clarify)]
 

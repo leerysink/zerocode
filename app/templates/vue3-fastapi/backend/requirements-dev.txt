@@ -1,0 +1,5 @@
+# 测试依赖：只由 run_check(preset=backend_test) 装上，不进运行期镜像（requirements.txt 才是运行期真相）。
+# 加依赖的判据是「用例真会用到」，不要在这里放只是看着顺手的库。
+pytest==8.3.4
+pytest-asyncio==0.24.0
+httpx==0.27.2

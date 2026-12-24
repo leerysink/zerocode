@@ -1,29 +1,32 @@
-// 示例业务路由：demo_notes 的列表与新增（表结构见 ../schema/schema.sql）。
-// 它是给 AI 的写法样板：SQL 一律走 $1/$2 占位符参数化，绝不拼接字符串。
+// HTTP 边界：入参归一、状态码、调 service。SQL 在 ../repositories/，业务规则在 ../services/。
+//
+// 它是给 AI 的写法样板：
+// - 边界只收**形状**：把 unknown 归一成 string、把路径参数验成合法 id；语义校验（trim/列宽/存在性）
+//   一概不做，那是 service 的职责——同一份校验抄两处，早晚改漏一处；
+// - 业务错误不在这里捕获：service 抛 AppError，index.ts 的统一错误出口把它翻译成状态码与
+//   {"error": ...}（Express 5 会把 async handler 的 rejection 自动转给错误中间件）；
+// - 本文件里不许出现 SQL：需要新查询时去 repositories/ 加，路由只消费它的结果。
 import { Router } from 'express'
-import { requireDb } from '../db.js'
-
-interface Note {
-  id: string
-  title: string
-  created_at: Date
-}
+import { AppError } from '../errors.js'
+import * as notes from '../services/notes.js'
 
 export const notesRouter = Router()
 
 notesRouter.get('/', async (_req, res) => {
-  const rows = await requireDb().any<Note>(
-    'SELECT id, title, created_at FROM demo_notes ORDER BY id DESC LIMIT 100')
-  res.json(rows)
+  res.json(await notes.listNotes())
+})
+
+notesRouter.get('/:id', async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id) || id <= 0) {
+    // 路径参数的形状在边界挡：放过去只会变成 PG 的 22P02，再被兜成 500
+    throw new AppError(400, 'id 必须是正整数')
+  }
+  res.json(await notes.getNote(String(id)))
 })
 
 notesRouter.post('/', async (req, res) => {
-  const title = String((req.body as { title?: unknown } | undefined)?.title ?? '').trim()
-  if (!title) {
-    res.status(400).json({ error: 'title 不能为空' })
-    return
-  }
-  const rows = await requireDb().any<Note>(
-    'INSERT INTO demo_notes (title) VALUES ($1) RETURNING id, title, created_at', [title])
-  res.status(201).json(rows[0])
+  const body = req.body as { title?: unknown } | undefined
+  const title = typeof body?.title === 'string' ? body.title : ''
+  res.status(201).json(await notes.createNote(title))
 })

@@ -79,6 +79,10 @@ class ToolContext:
     # preview_page 跳过诊断并明确告知，不影响其余结果（既有构造点与单测零改动）。
     model_cfg: dict | None = None
     llm: Any = None
+    # 本轮实际挂载的工具名集合（与发给模型的 schema 同源，由 loop/subrun 从 build_*_tools 派生）。
+    # 分派入口据此拦下未挂载工具的点名调用（ADR-0097 后果项）。None = 不启用该闸（handler 级
+    # 单测直连 execute_tool 时的缺省，不受影响）。
+    mounted_tools: frozenset[str] | None = None
 
 def _unified_diff(path: str, before: str, after: str) -> str:
     return "".join(difflib.unified_diff(

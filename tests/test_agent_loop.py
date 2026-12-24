@@ -3,6 +3,7 @@ from sqlalchemy import text as sql
 from app.db import make_session_factory
 from app.agent.llm import ScriptedLLM
 from app.agent.loop import AgentRunner
+from app.agent import python_tools
 from app.services.message_service import add_message
 from tests.prompt_asserts import has_skills_block
 
@@ -2201,6 +2202,85 @@ async def test_already_clear_basis_exempts_asking(test_engine, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_gate_exempts_sandbox_run_python(test_engine, tmp_path, monkeypatch):
+    """ADR-0097：沙箱执行类豁免澄清门禁——收口前就能读附件/做分析（只读+离线，不构成写盘）。"""
+    calls = []
+
+    async def fake_run_python(ctx, args, *, confirmed=False):
+        calls.append(args)
+        return {"ok": True, "exit_code": 0}
+
+    monkeypatch.setattr(python_tools, "run_python_tool", fake_run_python)
+    turns = [done(None, [tool_call("c1", "run_python", code="print(1)")]), done("分析完了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, clarify=True)
+    assert status == "idle"
+    tr = results_of(evs)[0]
+    assert tr["result"].get("blocked_by") is None
+    assert calls and calls[0]["code"] == "print(1)"
+
+
+@pytest.mark.asyncio
+async def test_gate_exempt_sandbox_still_confirm_card(test_engine, tmp_path, monkeypatch):
+    """豁免只免门禁、不免确认卡：agent.write_confirm 开着时 run_python 仍发 confirm_request。"""
+    async def fake_run_python(ctx, args, *, confirmed=False):
+        return {"ok": True, "exit_code": 0, "confirmed": confirmed}
+
+    monkeypatch.setattr(python_tools, "run_python_tool", fake_run_python)
+    turns = [done(None, [tool_call("c1", "run_python", code="print(1)")]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns,
+                                          confirm=approved_confirm(),
+                                          clarify=True, write_confirm=True)
+    assert any(e["type"] == "confirm_request" and e["tool"] == "run_python" for e in evs)
+    tr = results_of(evs)[0]
+    assert tr["result"].get("blocked_by") is None
+    assert tr["result"]["confirmed"] is True
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_unmounted_qa_executor(test_engine, tmp_path, monkeypatch):
+    """ADR-0097 后果项：主 run 分派硬闸拦下未挂载的 scope=qa 执行器——看不见即调不动。"""
+    called = []
+
+    async def fake_qa(ctx, args, *, confirmed=False):
+        called.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(python_tools, "qa_run_python_tool", fake_qa)
+    turns = [done(None, [tool_call("c1", "qa_run_python", code="print(1)")]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns)
+    tr = results_of(evs)[0]
+    assert tr["result"].get("blocked_by") == "not_mounted"
+    assert called == []                       # 绝不落到 handler
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_clarify_done_when_gate_off(test_engine, tmp_path):
+    """关掉澄清开关的会话既不该看见 clarify_done，也不该让它被点名生效（同生同灭）。"""
+    turns = [done(None, [tool_call("c1", "clarify_done", understanding="x")]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, clarify=False)
+    tr = results_of(evs)[0]
+    assert tr["result"].get("blocked_by") == "not_mounted"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_app_tool_without_app(test_engine, tmp_path, monkeypatch):
+    """非应用工作区：应用级工具未挂载，点名也不执行（此前靠 handler 自查，现分派入口即拒）。"""
+    from app.agent import db_tools
+    called = []
+
+    async def fake_db(ctx, args, *, confirmed=False):
+        called.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(db_tools, "run_db_tool", fake_db)
+    turns = [done(None, [tool_call("c1", "db_query", sql="select 1")]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns)
+    tr = results_of(evs)[0]
+    assert tr["result"].get("blocked_by") == "not_mounted"
+    assert called == []
+
+
+@pytest.mark.asyncio
 async def test_clarify_done_requires_understanding(test_engine, tmp_path):
     """豁免的可审计性全在 understanding 上——缺它就退回「模型说了算」，必须拒。"""
     turns = [done(None, [tool_call("c1", "clarify_done", basis="already_clear")]), done("补问")]
@@ -2426,3 +2506,120 @@ async def test_run_close_cleans_sandbox_scratch_on_all_three_exits(test_engine, 
         runner._inner = fake_inner
         await runner.run(sid, "开始", asyncio.Event())
         assert not Path(scratch).exists(), label
+
+
+# ---- 收口前的可观测验证补催（与基础规则 12、run_check(backend_test) 同批） ----
+
+def _platform_nudges(llm) -> list[str]:
+    """各轮收到的最后一条 user 文本里的平台验证补催（平台注入的那几句都以「（平台提示）」开头）。"""
+    out = []
+    for msgs in llm.received:
+        users = [m["content"] for m in msgs
+                 if m["role"] == "user" and isinstance(m["content"], str)]
+        if users and users[-1].startswith("（平台提示）") and "可观测验证" in users[-1]:
+            out.append(users[-1])
+    return out
+
+
+@pytest.mark.asyncio
+async def test_backend_write_without_any_verification_gets_nudged_once(test_engine, tmp_path):
+    """正文写全了、没建清单也无所谓，但整轮只有写工具——这正是「编译过就当行为对」的形状。
+
+    催满即放行（_VERIFY_NUDGE_RETRIES=1）：模型仍坚持收尾就让它收，不把软停变硬报错。
+    """
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/app/main.py", content="x = 1\n")]),
+        done("接口改好了"),
+        done("这轮确实没跑验证，按现状交付"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "改后端", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    assert len(_platform_nudges(llm)) == 1, "补催只该一次：每催一轮是一趟分钟级容器，代价与清单补催不同形"
+    assert len(llm.received) == 3
+
+
+@pytest.mark.asyncio
+async def test_verification_after_write_silences_the_nudge(test_engine, tmp_path, monkeypatch):
+    from app.agent import check_tools
+
+    async def fake_check(ctx, name, args, *, confirmed=False):
+        return {"ok": True, "preset": args.get("preset"), "passed": True, "output": "4 passed"}
+
+    monkeypatch.setattr(check_tools, "run_check_tool", fake_check)
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/app/main.py", content="x = 1\n")]),
+        done(None, [tool_call("c2", "run_check", preset="backend_test")]),
+        done("改完并跑过 backend_test，4 passed"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "改后端", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    assert _platform_nudges(llm) == []
+    assert len(llm.received) == 3, "验过就不该再多烧一轮"
+
+
+@pytest.mark.asyncio
+async def test_the_nudge_tracks_write_after_verify(test_engine, tmp_path, monkeypatch):
+    """先验证再改文件 = 那次验证已经作废。按调用次数记账会在这里放行一个没验过的收尾。"""
+    from app.agent import check_tools
+
+    async def fake_check(ctx, name, args, *, confirmed=False):
+        return {"ok": True, "preset": args.get("preset"), "passed": True, "output": "ok"}
+
+    monkeypatch.setattr(check_tools, "run_check_tool", fake_check)
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "run_check", preset="backend_compile")]),
+        done(None, [tool_call("c2", "write_file", path="backend/app/main.py", content="y = 2\n")]),
+        done("顺手又改了一处"),
+        done("改的是同一函数，按刚才的编译结果判断即可"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "改后端", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    assert len(_platform_nudges(llm)) == 1
+
+
+@pytest.mark.asyncio
+async def test_plan_only_turn_and_non_app_workspace_are_not_nudged(test_engine, tmp_path):
+    """两条不该催的形状：只读代码后交付方案（用户要的就是方案）；非应用工作区没有 run_check 可叫。"""
+    (tmp_path / "a.py").write_text("print(1)\n", encoding="utf-8")
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "read_file", path="a.py")]),
+        done("我的判断是……要不要我动手？"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "先看看", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    assert _platform_nudges(llm) == [] and len(llm.received) == 2
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    sid2 = await mk_session(test_engine, plain)
+    llm2 = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="b.py", content="b = 1\n")]),
+        done("写好了"),
+    ])
+    await mk_runner(sf, llm2, Recorder()).run(sid2, "随便建个文件", asyncio.Event())
+    assert _platform_nudges(llm2) == [] and len(llm2.received) == 2
+
+
+@pytest.mark.asyncio
+async def test_refused_write_does_not_owe_a_verification(test_engine, tmp_path):
+    """写被平台拦下（app.json 保护）时不该欠下一笔验证账：文件根本没动。"""
+    # is_protected 只在盘上真有 app.json 时才生效（普通工作区零影响），夹具必须落这个文件
+    (tmp_path / "app.json").write_text('{"schema": "zc-app/1", "slug": "pvloop"}', encoding="utf-8")
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="app.json", content="{}")]),
+        done("那条写被平台拦了，我没改任何东西"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "别改清单", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    assert _platform_nudges(llm) == []
+    assert len(llm.received) == 2

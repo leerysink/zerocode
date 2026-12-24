@@ -231,3 +231,202 @@ async def test_timeout_is_reported_as_error_not_as_failed_check(wired, monkeypat
     monkeypatch.setattr(engine, "docker", slow)
     r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_compile"})
     assert r["ok"] is False and "超时" in r["error"]
+
+
+# ---- backend_test（2026-12-24）：把「行为」接进验收面 ----
+# 这一档存在的理由就是旧形状只能证明「编译过」：mvn -DskipTests、python -m compileall、
+# tsc --noEmit 三者都看不见一条断言。于是测试档最容易自暴自弃的地方——空跑成一个绿——
+# 全部钉在下面，宁可拒跑并给出缺哪一样，也不回一个 passed=True。
+
+def _py_project(root, *, dev=True, cases=True):
+    _backend(root)
+    if dev:
+        (root / "backend" / "requirements-dev.txt").write_text("pytest\n", encoding="utf-8")
+    if cases:
+        (root / "backend" / "tests").mkdir(exist_ok=True)
+        (root / "backend" / "tests" / "test_notes_api.py").write_text(
+            "def test_ok():\n    assert True\n", encoding="utf-8")
+
+
+def _sb_project(root, *, cases=True):
+    _backend(root, "maven")
+    if cases:
+        d = root / "backend" / "src" / "test" / "java" / "com" / "zerocode" / "app"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "DemoTest.java").write_text("class DemoTest {}\n", encoding="utf-8")
+
+
+def _node_project(root, *, script=True):
+    import json
+    _backend(root, "node")
+    scripts = {"dev": "tsx watch src/index.ts", "build": "tsc", "typecheck": "tsc --noEmit"}
+    if script:
+        scripts["test"] = "vitest run"
+    (root / "backend" / "package.json").write_text(json.dumps({"scripts": scripts}),
+                                                   encoding="utf-8")
+
+
+async def _use_stack(monkeypatch, stack):
+    async def app_ctx(ctx):
+        return {**APP, "stack": stack}
+
+    monkeypatch.setattr("app.agent.preview_tools.fetch_app", app_ctx)
+
+
+@pytest.mark.asyncio
+async def test_backend_test_fastapi_runs_real_suite_with_migrated_db(wired, monkeypatch):
+    """不带 --no-deps 是这一档的核心：compose run 会先把 migrate 跑到完成，测试面对的是真实建好表的库。"""
+    from app.agent.check_tools import RUN_TIMEOUT, TEST_TIMEOUT
+
+    _py_project(wired)
+    spy = DockerSpy(0, "4 passed in 1.20s")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    args, kwargs = _run_args(spy)
+    joined = " ".join(args)
+    assert "--rm" in args and "--no-deps" not in args
+    assert "backend" in args
+    assert "requirements-dev.txt" in joined and "python -m pytest -q" in joined
+    assert kwargs["timeout"] == TEST_TIMEOUT and kwargs["timeout"] > RUN_TIMEOUT
+    assert r["ok"] is True and r["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_backend_test_keeps_no_deps_for_compile_and_typecheck(wired, monkeypatch):
+    """反向钉：带依赖只属测试档。编译档一旦继承，每次自检都要空等一轮 migrate。"""
+    _backend(wired)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_compile"})
+    assert "--no-deps" in _run_args(spy)[0]
+
+
+@pytest.mark.asyncio
+async def test_backend_test_springboot_does_not_inherit_skip_tests(wired, monkeypatch):
+    """mvn test 必须不带 -DskipTests：从 backend_compile 复制命令时最容易漏这一处。"""
+    await _use_stack(monkeypatch, "vue3-springboot")
+    _sb_project(wired)
+    spy = DockerSpy(1, "[ERROR] Tests run: 3, Failures: 1")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    joined = " ".join(_run_args(spy)[0])
+    assert "mvn -B test" in joined and "-DskipTests" not in joined
+    assert r["ok"] is True and r["passed"] is False and "Failures: 1" in r["output"]
+
+
+@pytest.mark.asyncio
+async def test_backend_test_springboot_refuses_vacuous_surefire_run(wired, monkeypatch):
+    """surefire 在零用例时是 BUILD SUCCESS——最阴的假绿，必须在起容器之前挡掉。"""
+    await _use_stack(monkeypatch, "vue3-springboot")
+    _sb_project(wired, cases=False)
+    spy = DockerSpy(0, "BUILD SUCCESS")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    assert r["ok"] is False and "src/test" in r["error"]
+    assert spy.calls == []                       # 一个容器都不该起
+
+
+@pytest.mark.asyncio
+async def test_backend_test_fastapi_without_dev_deps_says_what_to_add(wired, monkeypatch):
+    _py_project(wired, dev=False)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    assert r["ok"] is False and "requirements-dev.txt" in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_backend_test_fastapi_without_cases_is_refused(wired, monkeypatch):
+    _py_project(wired, cases=False)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    assert r["ok"] is False and "test_*.py" in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_backend_test_node_uses_the_projects_own_test_script(wired, monkeypatch):
+    await _use_stack(monkeypatch, "vue3-node")
+    _node_project(wired)
+    spy = DockerSpy(0, "Test Files  3 passed")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    joined = " ".join(_run_args(spy)[0])
+    assert "npm test" in joined and "vitest" not in joined.split("npm test")[1]
+    assert r["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_backend_test_node_without_test_script_says_what_to_add(wired, monkeypatch):
+    await _use_stack(monkeypatch, "vue3-node")
+    _node_project(wired, script=False)
+    spy = DockerSpy()
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+    assert r["ok"] is False and "test 脚本" in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_backend_test_is_not_offered_for_stacks_without_a_backend(wired, monkeypatch):
+    """static 没有后端、imported 的命令平台无从写死：两者都拒跑，而不是猜一条命令。"""
+    for stack in ("static", "imported"):
+        await _use_stack(monkeypatch, stack)
+        spy = DockerSpy()
+        monkeypatch.setattr(engine, "docker", spy)
+        r = await execute_tool(make_ctx(wired), "run_check", {"preset": "backend_test"})
+        assert r["ok"] is False and stack in r["error"], stack
+        assert spy.calls == []
+
+
+def test_check_prompt_and_registry_stay_in_sync_with_presets():
+    """三处同源：schema 枚举 / 运行时白名单 / 提示词。漏任何一处就是一扇假门或一道看不见的闸。"""
+    from app.agent import check_tools, registry
+
+    schema = registry.spec_of("run_check").schema["function"]["parameters"]
+    assert schema["properties"]["preset"]["enum"] == list(check_tools.PRESETS)
+    text = check_tools.build_check_prompt()
+    for preset in check_tools.PRESETS:
+        assert preset in text, preset
+
+
+def test_check_prompt_now_carries_backend_test_runtimes():
+    """测试档的三条运行时都要在提示里点名：只写「跑测试」模型不知道各栈补什么。"""
+    from app.agent import check_tools
+
+    text = check_tools.build_check_prompt()
+    for kw in ("python -m pytest", "npm test", "mvn -B test", "requirements-dev.txt"):
+        assert kw in text, kw
+
+
+
+def test_templates_ship_what_backend_test_needs():
+    """新铺的应用第一次跑 backend_test 就不该被拒：三栈的测试基建随模板一起交付。
+
+    这条钉的是 preset 与模板之间的隐式契约——任何一侧被删，另一侧只会退化成「模型每次都被
+    提示去补一个本来该有的东西」，全量里没人会红，所以必须在这里对账。
+    """
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "app" / "templates"
+
+    be = root / "vue3-fastapi" / "backend"
+    dev = (be / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "pytest" in dev and "httpx" in dev
+    assert list((be / "tests").glob("test_*.py"))
+    assert "asyncio_mode = auto" in (be / "pytest.ini").read_text(encoding="utf-8")
+
+    nb = root / "vue3-node" / "backend"
+    pkg = json.loads((nb / "package.json").read_text(encoding="utf-8"))
+    assert pkg["scripts"]["test"] == "vitest run"     # run 才会在 CI 式一次性容器里退出
+    assert pkg["devDependencies"]["vitest"].startswith("^2")   # node:20-alpine 装不了 vitest 5
+    assert list((nb / "src").glob("*.test.ts"))
+
+    sb = root / "vue3-springboot" / "backend"
+    assert list((sb / "src" / "test").rglob("*Test.java"))
+    assert "spring-boot-starter-test" in (sb / "pom.xml").read_text(encoding="utf-8")
+    # 用例属自检档，不进 prod 构建：烘一次镜像不该等一轮测试
+    assert "-DskipTests package" in (sb / "Dockerfile").read_text(encoding="utf-8")

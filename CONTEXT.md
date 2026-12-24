@@ -685,6 +685,10 @@ Agent 通过 `ask_user` 向用户提问、通过 `confirm_request` 请求放行�
 本轮没有发生过澄清则挡回工具调用，提示 Agent 先提问；澄清发生过之后同一任务内不再拦。
 它是硬约束（模型绕不过），区别于系统提示词里的提问规则（软约束，靠模型自觉）。
 代价是必须定义「算澄清过了」的判据并保留逃生口，否则小改动与连续对话会被误伤。
+触发集不等于「所有需要确认的工具」：由注册表 `ToolSpec.clarify_gate` 位钉定（ADR-0097），
+只有会写盘的 `write_file`/`edit_file`/`delete_file`/`move_file`/`revert_change`/
+`import_artifact`/`web_download` 受门禁；`run_python`/`run_shell` 这类只读、离线的沙箱执行
+**豁免门禁但仍走写入确认卡**——「收口前可读可算、不可落盘」。
 
 ## 需求澄清模式（clarify mode）
 

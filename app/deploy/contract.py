@@ -68,7 +68,23 @@ _NODE_EXTRA = (
         "10) Express 5 的路由写法与 4.x 不兼容：通配用 `/{*path}`（旧 `'*'` 在 5.x 启动期直接抛 "
         "TypeError，整个后端容器起不来）；错误中间件必须是四参数 `(err, req, res, next)` 且"
         "`app.use` 注册在所有路由之后。异步处理函数不用 try/catch 包——5.x 会转发 rejected promise "
-        "给错误中间件。")
+        "给错误中间件。\n"
+        "11) 后端分三层，加接口照 demo_notes 的形状走：`src/routes/` 只做边界（把 unknown 归一成"
+        "字符串、校验路径参数形状、定状态码，只调 service）；`src/services/` 放业务规则与语义校验"
+        "（trim、列宽、把「查不到」翻成 404）；`src/repositories/` 放 SQL——参数化红线不因搬家松动。"
+        "业务错误抛 `src/errors.ts` 的 AppError(status, message)，形状映射 toHttpError 全工程只有一份，"
+        "别在路由里再写第二套 try/catch。")
+
+# fastapi 栈的分层样板（ADR-0095 之后模板自带 routes/services/repositories 三层，契约只负责点名职责）。
+# 刻意不编号：基座 1)–7) 与大型栈续段 8)–11) 的编号被测试钉死（fastapi 不得长出 "8)"），
+# 这段作为 1) 目录条款的无编号续段落地。
+_FASTAPI_LAYER_TEXT = (
+    "   后端分三层，加接口照 demo_notes 的形状走：`app/routes/` 只做边界——pydantic 入参模型、"
+    "路径参数类型、状态码，只调 service；`app/services/` 放业务规则与语义校验（trim 后是否为空、"
+    "把「查不到」翻成 404），不 import FastAPI 也不写 SQL；`app/repositories/` 放 SQL"
+    "（具名参数，表结构以 schema/schema.sql 为权威）。业务错误一律抛 `app/core/errors.py` 的 "
+    "BizError(status, message)：main.py 的全局翻译是它唯一的出口，路由里不要再 try/except；"
+    "连接只从 `app/core/db.py` 拿，别处不得再 create_async_engine。\n")
 
 STACK_EXTRA = {
     "vue3-springboot": _SPRINGBOOT_EXTRA,
@@ -90,6 +106,23 @@ _STATIC_DATA_TEXT = (
 _STATIC_ENV_TEXT = (
     "4) 本栈没有后端环境变量，也没有 `/api` 前缀与 health 接口的义务；"
     "dev 与 prod 都只有一层静态站点（prod 是纯 nginx 容器，没有反代 upstream）。\n")
+
+# 4) 的后端验证口径（不另起编号：8)–11) 的栈专属段跟着基座 1)–7) 排，插一个新号会全线错位）。
+# 判据是「就地补齐」而不是「跳过」：backend_test 缺前置时是拒跑（ok=False），没有这一段，
+# 模型只会退回去拿 run_shell 硬跑——那个工作区只读的沙箱根本跑不出真实结果。
+_BACKEND_TEST_TEXT = (
+    "   后端改动要有能跑的用例兜底：动 `backend/` 之前先 `run_check(preset=backend_test)` 取一次"
+    "基线，改完再跑一次对比；该预设会先重放结构轨与数据轨，测的是真实库上的真实行为。"
+    "工程缺测试基建时就地补齐，不要改用 run_shell 硬跑：vue3-fastapi 加 "
+    "`backend/requirements-dev.txt`（pytest、pytest-asyncio、httpx）与 `backend/tests/test_*.py`；"
+    "vue3-node 在 `backend/package.json` 加 vitest 与 `\"test\": \"vitest run\"`；"
+    "vue3-springboot 加 `backend/src/test/java/…`（pom 已带 spring-boot-starter-test，"
+    "写不依赖容器的单测即可，别起 Spring 上下文等库）。用例断言业务行为——返回值、落库结果、错误码、"
+    "越权与重复提交被拒——不要只测 getter，也不要断言实现细节。\n")
+
+_STATIC_TEST_TEXT = (
+    "   本栈没有后端，也没有 `backend_test` 预设：改完用 `run_check(preset=frontend_typecheck)` "
+    "自检，并打开预览页确认渲染无报错、控制台无异常。\n")
 
 # 1) 的目录清单跟着栈走：写出来的目录就是模型会去摸的目录，多列一个 schema/ 它就多建一个。
 _STATIC_DIR_TEXT = (
@@ -206,6 +239,12 @@ def _build_imported_contract(meta: dict) -> str:
         f"6) 后端必须保持清单声明的健康路径可用（入口服务 {entry_name}：{health_txt}），"
         "否则预览与发布体检都不会通过。\n"
         "7) deploy/ 与 app.json 由平台管理，禁止读写。\n"
+        "   验证口径：`run_check` 的预设（含 backend_test）按平台三栈写死，**导入工程不在覆盖范围内**，"
+        "调用只会拿到「该技术栈没有…预设」。改完后端走预览 + `preview_logs` 看真实日志 + `db_query` "
+        "查落库结果这条链。不要为了跑测试往别人工程里新增平台约定（改 package.json 的 scripts、"
+        "加 pytest 配置都算改动用户资产）；项目本来就带测试脚本时平台也跑不了它"
+        "（预设是白名单，run_shell 的工作区只读）——如实说明这一层没验到、请用户在本地跑，"
+        "不要把「读着应该没问题」当行为已验证。\n"
         "8) 完成功能后告知用户：可点「预览」查看效果，正式使用请点「发布」。")
 
 
@@ -245,7 +284,8 @@ def build_app_contract(root: Path) -> str | None:
             (_STATIC_DIR_TEXT if no_db else
              "1) 目录：frontend/（Vue3+ant-design-vue）、backend/（后端工程，static 栈无）、"
              "schema/（结构真相）、sqlchange/（数据轨：顶层公共段 + dev/ 与 prod/ 两个环境段）、deploy/、"
-             "docs/（应用过程文档：adr/ 存需求决策、specs/ 存计划，不进市场包）。\n") +
+             "docs/（应用过程文档：adr/ 存需求决策、specs/ 存计划，不进市场包）。\n"
+             + (_FASTAPI_LAYER_TEXT if stack == "vue3-fastapi" else "")) +
             "2) 技术栈与版本以现有脚手架为准，只能追加依赖，不得替换或降级已锁定版本。\n"
             + (_STATIC_DATA_TEXT if no_db else
                "3) 数据库变更走双轨："
@@ -283,6 +323,7 @@ def build_app_contract(root: Path) -> str | None:
             + (_STATIC_ENV_TEXT if no_db else
                f"4) 后端从环境变量读取 {ENV_HINT.get(stack, '平台注入的环境变量')}；必须保持 /api 前缀与 health 接口"
                f"（{health.get('backend', '')}）可用。\n")
+            + (_STATIC_TEST_TEXT if no_db else _BACKEND_TEST_TEXT)
             + "5) 前端页面用 ant-design-vue，中文界面，表格用 columns+bodyCell 模式，弹窗表单 label 宽 120px 右对齐。\n"
             "6) deploy/ 与 app.json 由平台管理，禁止读写。\n"
             "7) 完成功能后告知用户：可点「预览」查看效果，正式使用请点「发布」。"

@@ -76,6 +76,8 @@ def test_node_template_shape(tmp_path):
     """关键件在位：TS 工程 + 双轨目录 + 前端五件套，且没有 Python 栈的遗留形状。"""
     for rel in ("backend/package.json", "backend/tsconfig.json", "backend/Dockerfile",
                 "backend/src/index.ts", "backend/src/db.ts", "backend/src/routes/notes.ts",
+                "backend/src/services/notes.ts", "backend/src/repositories/notes.ts",
+                "backend/src/errors.ts", "backend/src/notes.test.ts",
                 "frontend/package.json", "frontend/vite.config.js", "frontend/nginx.conf",
                 "frontend/Dockerfile", "frontend/index.html", "frontend/src/main.js",
                 "frontend/src/App.vue", "schema/schema.sql", "README.md"):
@@ -145,11 +147,15 @@ def test_node_template_wires_compose_service_names():
 def test_node_template_carries_the_two_stack_redlines():
     """两条栈专属红线在样板代码里就得是真的（US-18）：参数化 SQL 与 Express 5 通配写法。
 
-    红线只写在 README 里等于没写——AI 抄的是 `routes/notes.ts` 那个样板。所以断言打在样板上。
+    红线只写在 README 里等于没写——AI 抄的是分层样板。参数化断言打在 `repositories/`：
+    ADR-0095 之后 SQL 唯一的居所从路由搬进了数据访问层，钉子跟着代码走；拼接形态的禁令
+    则扫整棵 backend 树——任何一层长出 `VALUES ('…')` 都是同一种事故。
     """
-    notes = (NODE / "backend" / "src" / "routes" / "notes.ts").read_text(encoding="utf-8")
-    assert "$1" in notes
-    assert not re.search(r"VALUES\s*\(\s*'", notes), notes        # 字面量拼接形态不许出现在样板里
+    repo = (NODE / "backend" / "src" / "repositories" / "notes.ts").read_text(encoding="utf-8")
+    assert "$1" in repo
+    backend = "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                        for p in (NODE / "backend" / "src").rglob("*.ts"))
+    assert not re.search(r"VALUES\s*\(\s*'", backend), "字面量拼接形态不许出现在任何一层样板里"
     index = (NODE / "backend" / "src" / "index.ts").read_text(encoding="utf-8")
     assert "/{*path}" in index
     assert not re.search(r"app\.use\(['\"]\*['\"]", index), "Express 5 里 '*' 会在启动期抛 PathError"

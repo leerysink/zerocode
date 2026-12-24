@@ -221,3 +221,24 @@ def test_prompt_teaches_delegation():
     assert "串行依赖" in p and "确认" in p and "写盘" in p
     assert "看不到本会话聊天历史" in p
     assert "合并回执" in p
+
+
+def test_prompt_carries_backend_depth_rules():
+    """A 票：规则 5 从「完整可运行」一句扩成后端深浅要求。
+
+    钉的是可判定的动作，不是形容词——追调用链、定位到产生点、分层落位、边界与失败路径、
+    按证据抽象。只断言「深度」「认真」这类词会绿得没有信息量。
+    """
+    p = build_system_prompt("/ws", "2026-12-24")
+    for anchor in ("调用链", "search(content)", "产生它的那一层", "服务层", "数据访问层",
+                   "越权", "唯一约束冲突", "重复到三处"):
+        assert anchor in p, anchor
+    assert "完整可运行只是底线" in p          # 旧的单句质量线不该再是唯一一条
+
+
+def test_prompt_requires_observation_before_closing():
+    """规则 12：改过后端要留一次可观测证据；补不了就说清没验到什么，而不是静默收尾。"""
+    p = build_system_prompt("/ws", "2026-12-24")
+    assert "run_check(backend_test)" in p
+    assert "编译过" in p and "行为对" in p
+    assert "不要静默收尾" in p

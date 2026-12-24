@@ -54,6 +54,9 @@ class ToolSpec:
     group: str
     scope: str = SCOPE_ALWAYS
     confirm: str = CONFIRM_NONE
+    # 是否参与澄清门禁触发集（ADR-0097）：仅对 CONFIRM_WRITE 档有意义。门禁钉的是「写盘」，
+    # 沙箱执行类（工作区只读、离线、产物落盘另有闸）豁免门禁但仍走写入确认卡。
+    clarify_gate: bool = True
     handler_ref: tuple[str, str] | None = None
     pass_name: bool = False
     pass_confirmed: bool = False
@@ -229,8 +232,9 @@ _DIAG_SQLCHANGE = _fn(
 _RUN_CHECK = _fn(
     "run_check",
     "在一次性容器里跑平台写死的自检项（只报告，不阻断发布）："
-    "frontend_typecheck 前端类型/编译检查；backend_compile 后端编译。不能传命令或参数",
-    {"preset": {"type": "string", "enum": ["frontend_typecheck", "backend_compile"],
+    "frontend_typecheck 前端类型/编译检查；backend_compile 后端编译；"
+    "backend_test 跑工程自己的后端测试（会先重放迁移，测的是真实库上的行为）。不能传命令或参数",
+    {"preset": {"type": "string", "enum": ["frontend_typecheck", "backend_compile", "backend_test"],
                 "description": "检查项（平台写死的白名单，见 ADR-0046）"}},
     ["preset"])
 
@@ -424,13 +428,17 @@ SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("delegate", _DELEGATE, "chat", result_policy=DELEGATE_POLICY),
     # Python 沙箱（ADR-0056）：红线改写后的第二个执行载体。基础面恒挂载（不依赖应用身份）；
     # 确认沿 write_file 档；不收录子 run 只读白名单（执行能力，非只读语义）。
+    # 澄清门禁豁免（ADR-0097）：工作区只读 + 离线，产物落盘走 import_artifact 仍被门禁拦，
+    # 收口前放行「读附件/分析」不构成写盘；确认卡保留。
     ToolSpec("run_python", _RUN_PYTHON, "python", scope=SCOPE_ALWAYS, confirm=CONFIRM_WRITE,
+             clarify_gate=False,
              handler_ref=("app.agent.python_tools", "run_python_tool"),
              pass_confirmed=True, result_policy=CHECK_POLICY,
              input_artifacts=("shot", "upload"), output_artifacts=("artifact",)),
     # 沙箱命令面（ADR-0066）：与 run_python 同镜像同围栏，接任意命令行。组 id 沿用 python
-    # 不改名——改组 id 会牵动前端分组与 llm 名单的同名同序钉法。
+    # 不改名——改组 id 会牵动前端分组与 llm 名单的同名同序钉法。门禁豁免同 run_python（ADR-0097）。
     ToolSpec("run_shell", _RUN_SHELL, "python", scope=SCOPE_ALWAYS, confirm=CONFIRM_WRITE,
+             clarify_gate=False,
              handler_ref=("app.agent.python_tools", "run_shell_tool"),
              pass_confirmed=True, result_policy=CHECK_POLICY,
              input_artifacts=("shot", "upload"), output_artifacts=("artifact",)),
@@ -500,6 +508,15 @@ def schemas(group: str | None = None, scope: str | None = None) -> list[dict]:
 
 def names(group: str) -> tuple[str, ...]:
     return tuple(spec.name for spec in SPECS if spec.group == group)
+
+
+def tool_names(schemas: list[dict]) -> frozenset[str]:
+    """从本轮实际挂载的 schema 清单派生名字集合——分派硬闸与发给模型的 schema 同源。
+
+    判据直接读 build_*_tools 的产出而非另抄一份名单：将来挂载条件怎么改，闸门都跟着走，
+    不会出现「schema 没给但调得动」或「给了却被闸拦」的叉开。
+    """
+    return frozenset(t["function"]["name"] for t in schemas)
 
 
 def build_tools(*, app: bool = False, clarify: bool = False) -> list[dict]:

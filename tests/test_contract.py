@@ -372,3 +372,33 @@ def test_manifest_write_guard_covers_an_imported_workspace(tmp_path):
     # 读面只禁 deploy（凭据），app.json 可读——契约里也说了清单在哪
     assert guard.is_secret_read(tmp_path, "app.json") is False
     assert guard.is_secret_read(tmp_path, "deploy/.env") is True
+
+
+def test_contract_carries_backend_test_infra_clause(tmp_path):
+    """B 票（存量回填走契约）：三栈各自补什么都要点名到文件级。
+
+    「工程没有测试基建」是绝大多数存量应用的真实现状——模板改动只惠及新建应用，
+    这一条是让 Agent 在被改的那个应用里就地补齐的唯一出口。
+    """
+    for stack, kw in (("vue3-fastapi", "requirements-dev.txt"),
+                      ("vue3-node", "vitest"),
+                      ("vue3-springboot", "src/test/java")):
+        c = _contract(tmp_path, {**VALID_META, "stack": stack})
+        assert "backend_test" in c, stack
+        assert kw in c, (stack, kw)
+        assert "run_shell 硬跑" in c, stack          # 反向钉：不许退回那个只读工作区的沙箱
+        assert "migrate" in c or "结构轨" in c, stack  # 说清测的是真实库
+
+
+def test_static_contract_keeps_verification_but_not_backend_obligation(tmp_path):
+    c = _contract(tmp_path, META_STATIC)
+    assert "backend_test" in c and "没有后端" in c
+    assert "requirements-dev.txt" not in c and "src/test/java" not in c
+
+
+def test_imported_contract_says_backend_test_does_not_cover_it(tmp_path):
+    """导入工程：预设不覆盖，且不许为了跑测试改用户资产（工程文件是用户的）。"""
+    c = _contract(tmp_path, IMPORTED)
+    assert "导入工程不在覆盖范围" in c
+    assert "不要为了跑测试往别人工程里新增平台约定" in c
+    assert "requirements-dev.txt" not in c and "vitest" not in c

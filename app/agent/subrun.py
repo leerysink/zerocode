@@ -179,7 +179,8 @@ async def _execute(runner, ctx, cfg, index: int, brief: str, max_rounds: int,
         root=ctx.root, session_id=ctx.session_id, session_factory=ctx.session_factory,
         send=_attributed_send(ctx.send, index), skills_root=ctx.skills_root,
         app=ctx.app, cfg=cfg, cancel=ctx.cancel, deploy_hub=None, deploy_tasks={},
-        run_state={}, model_cfg=ctx.model_cfg, llm=llm)
+        run_state={}, model_cfg=ctx.model_cfg, llm=llm,
+        mounted_tools=_registry.tool_names(tools))
     empty_retries = 0
     # <=0 = 不限轮数（与主循环 agent.max_tool_rounds 同口径）
     rounds = itertools.count() if max_rounds <= 0 else range(max_rounds)
@@ -224,14 +225,20 @@ async def _execute(runner, ctx, cfg, index: int, brief: str, max_rounds: int,
                 exec_args = _parse_args(exec_tc)
                 await ctx.send({"type": "subrun_tool_call", "index": index,
                                 "name": name, "args": _parse_args(push_tc)})
-                try:
-                    result = await execute_tool(sub_ctx, name, exec_args)
-                except ToolError as e:
-                    result = {"ok": False, "error": str(e)}
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    result = {"ok": False, "error": f"工具执行异常: {e}"}
+                # 子 run 只读由**分派**兜底（ADR-0052 的「工具面保证」此前只控 schema）：
+                # 被注入的 tool_call 点名写盘/交互/递归类工具也在此拒执行，绝不落到 handler。
+                if name not in sub_ctx.mounted_tools:
+                    result = {"ok": False, "error": f"子任务未挂载该工具: {name}",
+                              "blocked_by": "not_mounted"}
+                else:
+                    try:
+                        result = await execute_tool(sub_ctx, name, exec_args)
+                    except ToolError as e:
+                        result = {"ok": False, "error": str(e)}
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        result = {"ok": False, "error": f"工具执行异常: {e}"}
                 stats["tool_calls"] += 1
                 sanitized_result = redact_tool_result(result)
                 await add_message(ctx.session_factory, ctx.session_id, "tool",

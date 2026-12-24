@@ -1,4 +1,6 @@
-"""{{APP_NAME}} 后端骨架：/api 前缀 + health + demo_notes 示例；数据库连接从环境变量读取。
+"""{{APP_NAME}} 后端骨架：装配层。业务代码不写在这里——
+routes/（HTTP 边界）→ services/（业务规则）→ repositories/（SQL）三层各自只有一个职责，
+分层约定见各目录模块的注释。本文件只做四件事：装配路由、health、启动 banner、BizError 的统一翻译。
 
 启动日志：进程一起来就往 **stdout** 打一段 banner（应用、环境、端口、数据库与连通性、就绪耗时），
 `docker compose logs` 与 zerocode 预览日志流采集的都是 stdout，容器起不来时第一眼看这里。
@@ -10,17 +12,16 @@ import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+
+from app.core.db import DATABASE_URL, Session, engine
+from app.core.errors import BizError
+from app.routes import notes as notes_routes
 
 APP_NAME = "{{APP_NAME}}"
 APP_SLUG = "{{SLUG}}"
-
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
-engine = create_async_engine(DATABASE_URL) if DATABASE_URL else None
-Session = async_sessionmaker(engine, expire_on_commit=False) if engine else None
 
 
 def _setup_logging() -> None:
@@ -89,6 +90,14 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="{{APP_NAME}}", lifespan=lifespan)
 
+
+# BizError 的唯一翻译点：service 抛业务错误，这里统一变状态码与 {"error": ...}。
+# 只写这一处——路由里再 try/except 就是第二套口径，改错误形状时会漏改。
+@app.exception_handler(BizError)
+async def _biz_error_handler(_: Request, exc: BizError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"error": exc.message})
+
+
 @app.get("/api/health")
 async def health():
     db = False
@@ -101,25 +110,7 @@ async def health():
             db = False
     return {"status": "ok", "db": db}
 
-class NoteIn(BaseModel):
-    title: str
 
-@app.get("/api/notes")
-async def list_notes():
-    if not Session:
-        raise HTTPException(500, "DATABASE_URL 未配置")
-    async with Session() as s:
-        rows = (await s.execute(text(
-            "SELECT id, title, created_at FROM demo_notes ORDER BY id DESC LIMIT 100"))).mappings().all()
-    return [dict(r) for r in rows]
-
-@app.post("/api/notes")
-async def add_note(body: NoteIn):
-    if not Session:
-        raise HTTPException(500, "DATABASE_URL 未配置")
-    async with Session() as s:
-        row = (await s.execute(text(
-            "INSERT INTO demo_notes (title) VALUES (:t) RETURNING id, title, created_at"),
-            {"t": body.title})).mappings().first()
-        await s.commit()
-    return dict(row)
+# 路由全部挂在 /api 前缀下（与 vite/nginx 的反代约定一致）；
+# 接口自己的路径写在 routes/ 的装饰器里，这里不做第二个清单。
+app.include_router(notes_routes.router, prefix="/api")

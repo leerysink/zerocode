@@ -9,6 +9,7 @@
 import express from 'express'
 import type { NextFunction, Request, Response } from 'express'
 import { db } from './db.js'
+import { toHttpError } from './errors.js'
 import { notesRouter } from './routes/notes.js'
 
 const APP_NAME = "{{APP_NAME}}"
@@ -85,12 +86,12 @@ app.use('/{*path}', (_req: Request, res: Response) => {
 
 // 统一错误出口。Express 5 把 async handler 的 rejection 自动转来这里，
 // 所以新增路由不需要自己 try/catch——漏 try/catch 就崩进程是 Express 4 的老坑。
+// 形状映射只有一份（errors.ts 的 toHttpError）：AppError 照自己的 status 回，
+// 其余一律 500 且不向客户端泄漏内部细节。
 app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-  const detail = err as { status?: number; statusCode?: number; message?: string }
-  const status = detail.status ?? detail.statusCode ?? 500
-  const safe = status >= 400 && status < 600 ? status : 500
+  const { status, body } = toHttpError(err)
   console.error(`[${APP_SLUG}] ${req.method} ${req.originalUrl} 失败:`, err)
-  res.status(safe).json({ error: safe < 500 ? (detail.message ?? '请求不合法') : '服务器内部错误' })
+  res.status(status).json(body)
 })
 
 const started = Date.now()
