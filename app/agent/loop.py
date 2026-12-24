@@ -87,18 +87,37 @@ def _verify_nudge() -> str:
     )
 
 
+def _decode_options_json(text: str):
+    """把模型写成字符串的 options 解成值；数组后拖着兄弟键时也只取数组本体。
+
+    实测两种畸形（2026-11-01 / 2026-12-24）：模型把整个数组塞进字符串，还想给数组挂
+    recommended / multi_select，写成 `[...], "recommended": true}]`——严格 loads 报 Extra data。
+    直接按「解不开就丢」处理的话，提问卡会静默退化成纯输入框。从第一个 `[` 起用 raw_decode
+    取数组本体，后面的尾巴丢掉；前端 messageModel.optionsOf 是同一口径。
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    start = text.find("[")
+    if start < 0:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError:
+        return None
+    return value
+
+
 def _options_of(raw) -> list:
-    """把 options 规整成列表，容忍模型把它**双重编码成 JSON 字符串**。
+    """把 options 规整成列表，容忍模型把它**双重编码成 JSON 字符串**（含数组后拖兄弟键的畸形）。
 
     实测有模型写成 `"options": "[{\\"label\\":...}]"`（字符串里装 JSON）。直接按「非 list 就丢」
     处理的话，提问卡会静默退化成纯输入框——选项凭空消失比报错难查得多，用户看不出是模型
     的锅还是平台的锅。解不出来才回落空列表（= 自由回答）。
     """
     if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            return []
+        raw = _decode_options_json(raw)
     if isinstance(raw, list):
         return [opt for opt in (_option_of(o) for o in raw) if opt]
     return []

@@ -167,6 +167,23 @@ describe('askQuestionsOf 提问载荷整形', () => {
     expect(askQuestionsOf({ question: '选哪个', options: raw }))
       .toEqual([{ question: '选哪个', options: [{ label: '甲' }, { label: '乙' }] }])
   })
+  it('options 字符串的数组后拖着兄弟键时，截出数组本体解回来（实跑形状）', () => {
+    // 2026-12-24 实跑：模型想把 recommended 挂在数组外面，写成
+    // '\n[{"label":"甲"},{"label":"乙"}], "recommended": true}]\n' ——严格 JSON.parse 报错，
+    // 旧实现回落空选项，整张提问卡静默退化成纯输入框（与后端 _options_of 同口径）。
+    const raw = '\n[{"label":"甲","description":"A"},{"label":"乙"}], "recommended": true}]\n'
+    expect(askQuestionsOf({ question: '选哪个', options: raw }))
+      .toEqual([{ question: '选哪个', options: [{ label: '甲', description: 'A' }, { label: '乙' }] }])
+  })
+  it('截取数组时跳过 label 里的 ] 与转义引号，不提前截断', () => {
+    const raw = '\n[{"label":"方案 A] 含\\"引号\\""},{"label":"乙"}], "recommended": true}'
+    expect(askQuestionsOf({ question: '选哪个', options: raw }))
+      .toEqual([{ question: '选哪个', options: [{ label: '方案 A] 含"引号"' }, { label: '乙' }] }])
+  })
+  it('options 字符串的数组不完整（截断）时按无选项处理，不抛错', () => {
+    expect(askQuestionsOf({ question: '选哪个', options: '[{"label":"甲"},{"label":' }))
+      .toEqual([{ question: '选哪个' }])
+  })
   it('解不出合法 JSON 的 options 按无选项处理（落回自由回答，不画假选项）', () => {
     expect(askQuestionsOf({ question: '选哪个', options: '不是 JSON' }))
       .toEqual([{ question: '选哪个' }])

@@ -2419,6 +2419,30 @@ async def test_ask_user_options_survive_double_encoding(test_engine, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ['"recommended": true}]', '"multi_select": false}'])
+async def test_ask_user_options_survive_trailing_sibling_key(test_engine, tmp_path, tail):
+    """模型把 options 写成字符串、数组后面还拖着兄弟键时（实跑撞到的形状），数组本体必须解回来。
+
+    2026-12-24 会话 8687 连续 9 题全是 `[\\n[{...}, ...], "recommended": true}]`：模型想把
+    recommended 挂到数组外面却整段塞进字符串。严格 json.loads 报 Extra data 后被按「非 list
+    就丢」处理，整张提问卡静默退化成纯文本输入框——选项连同推荐项一起凭空消失。
+    """
+    captured = {}
+
+    async def spy_ask(session_id, questions, timeout):
+        captured["questions"] = questions
+        return {"answers": [{"answer": "甲"}]}
+
+    opts = '\n[{"label": "甲", "description": "A", "recommended": true}, {"label": "乙"}], ' + tail + '\n'
+    turns = [done(None, [tool_call("c1", "ask_user", question="选哪个", options=opts)]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, ask=spy_ask)
+    assert status == "idle"
+    q = captured["questions"][0]
+    assert [o["label"] for o in q["options"]] == ["甲", "乙"]
+    assert q["options"][0].get("recommended") is True
+
+
+@pytest.mark.asyncio
 async def test_ask_user_option_without_label_falls_back_to_description(test_engine, tmp_path):
     """模型把选项正文写进 description、漏了 label 时，label 必须从 description 顶上。
 

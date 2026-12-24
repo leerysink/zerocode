@@ -263,14 +263,41 @@ export function askQuestionsOf(args) {
     })
 }
 
-// options 的双重编码容错：模型有时把选项数组当字符串发（"options": "[{...}]"），
-// 后端已按同一口径解一次，但调用行里存的仍是原始 args——已答态从消息行重建时得再解一次，
-// 否则实时流有选项、刷新后只剩输入框，破掉 ADR-0029 的「实时 ≡ 历史」。
+// options 的二次编码容错：模型有时把选项数组当字符串发（"options": "[{...}]"），后端已按同一
+// 口径解一次，但调用行里存的仍是原始 args——已答态从消息行重建时得再解一次，否则实时流有
+// 选项、刷新后只剩输入框，破掉 ADR-0029 的「实时 ≡ 历史」。
+// 2026-12-24 实跑：模型还想给数组挂 recommended/multi_select，写成 `[...], "recommended": true}]`
+// 整段塞在字符串里——严格 JSON.parse 报错，得从第一个 `[` 扫到配对的 `]` 只取数组本体再解。
+function decodeOptionsJson(s) {
+  try { return JSON.parse(s) } catch { /* 走截取数组本体的容错分支 */ }
+  const start = s.indexOf('[')
+  if (start < 0) return null
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+    } else if (ch === '"') {
+      inStr = true
+    } else if (ch === '[' || ch === '{') {
+      depth++
+    } else if (ch === ']' || ch === '}') {
+      depth--
+      if (depth === 0) {
+        try { return JSON.parse(s.slice(start, i + 1)) } catch { return null }
+      }
+    }
+  }
+  return null
+}
+
 function optionsOf(raw) {
   let v = raw
-  if (typeof v === 'string') {
-    try { v = JSON.parse(v) } catch { return [] }
-  }
+  if (typeof v === 'string') v = decodeOptionsJson(v)
   if (!Array.isArray(v)) return []
   return v.map(optionOf).filter(Boolean)
 }
