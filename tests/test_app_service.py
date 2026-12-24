@@ -1,5 +1,6 @@
 # tests/test_app_service.py
 import json
+import os
 import shutil
 import pytest
 from pathlib import Path
@@ -12,10 +13,13 @@ from app.services import app_service
 pytestmark = pytest.mark.asyncio
 
 SLUG = "zctask5"
-ROOT = Path(f"D:/__zc_task5__/{SLUG}")   # 隔离目录：不落仓库 apps/（裁定 R-B：create 调用一律显式传 root）
-ROOT2 = Path(f"D:/__zc_task5_b__/{SLUG}")  # 同 slug 的另一个空目录：用于绕过目录预检、精确命中 _insert_rows 分支
+# 隔离目录按进程 PID 分段：同一工作区可能有并行会话同时跑 pytest，固定路径会互踩成
+# 「目录已存在且非空」的假红（2026-12-25 全量实测 12 例）。PID 不同的两次运行各用各的目录。
+_PID = os.getpid()
+ROOT = Path(f"D:/__zc_task5_{_PID}__/{SLUG}")   # 隔离目录：不落仓库 apps/（裁定 R-B：create 调用一律显式传 root）
+ROOT2 = Path(f"D:/__zc_task5_b_{_PID}__/{SLUG}")  # 同 slug 的另一个空目录：用于绕过目录预检、精确命中 _insert_rows 分支
 SEED_SLUG = "zctask5seed"                # 端口竞态用例的占位应用（本文件自己的产物，收尾/起手都清）
-SEED_ROOT = "D:/__zc_task5__seed"
+SEED_ROOT = f"D:/__zc_task5_{_PID}__seed"
 
 async def _wipe():
     """清本文件自己的产物（含上一次崩溃残留的占位行）。

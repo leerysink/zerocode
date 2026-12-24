@@ -558,7 +558,14 @@ def test_templates_ship_what_frontend_test_needs():
         assert fe, stack
         pkg = json.loads(fe.joinpath("package.json").read_text(encoding="utf-8"))
         assert pkg["scripts"].get("test") == "vitest run", stack
+        dev = pkg["devDependencies"]
+        # 版本基线同一条理由：4 份 frontend Dockerfile 都是 node:20-alpine，vitest 5.x 要 Node 22+
+        assert dev.get("vitest", "").startswith("^2"), (stack, dev.get("vitest"))
+        assert dev.get("@vue/test-utils", "").startswith("^2"), (stack, dev.get("@vue/test-utils"))
+        assert "happy-dom" in dev, (stack, sorted(dev))
         vite = fe / "vite.config.ts"
         assert vite.is_file() or (fe / "vite.config.js").is_file(), stack
         specs = list((fe / "src").rglob("*.spec.*"))
         assert specs, stack
+        # 至少一条是「真挂载」的组件样板（纯逻辑单测不算：它证不了 happy-dom/@vue/test-utils 能跑）
+        assert any("mount(" in p.read_text(encoding="utf-8") for p in specs), stack

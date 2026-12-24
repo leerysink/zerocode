@@ -21,6 +21,8 @@ zerocode 应用（小型 · 纯前端静态页）。
 
 - `frontend/` —— Vue3 + ant-design-vue（Vite）。dev 起 vite，发布时先 `vite build` 再把 `dist` 烘进 nginx 镜像。
   - `src/App.vue` —— 首页与 localStorage 读写示例（AI 从这里起步改造）。
+  - 前端用例在 `src/*.spec.js`（vitest + happy-dom，`App.spec.js` 是样板）：
+    `run_check(preset=frontend_test)` 跑 `npm test`；本栈没有后端，界面行为全靠这一层兜住。
   - `nginx.conf` —— 生产站点配置。**不要**加 `/api` 反代：本栈没有可指向的 upstream，
     nginx 启动期解析不到主机名会直接起不来。
 - `app.json` —— 平台读的元数据（端口、栈、健康路径），勿手改。

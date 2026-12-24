@@ -2680,6 +2680,7 @@ async def test_frontend_write_names_frontend_test_in_the_nudge(test_engine, tmp_
     nudges = _platform_nudges(llm)
     assert len(nudges) == 1
     assert "frontend_test" in nudges[0] and "frontend/src" in nudges[0]
+    assert "前端" in nudges[0], "催词要点名缺的是哪一栈"
     assert "backend_test" not in nudges[0], "没改后端就不该点名后端档"
 
 
@@ -2787,3 +2788,52 @@ async def test_imported_app_is_not_nudged(test_engine, tmp_path):
     ])
     await mk_runner(sf, llm, Recorder()).run(sid, "导入工程", asyncio.Event())
     assert _platform_nudges(llm) == []
+
+
+@pytest.mark.asyncio
+async def test_a_red_test_run_still_counts_as_observed(test_engine, tmp_path, monkeypatch):
+    """`passed=False` 也算跑过：判据只看 `ok`（真执行了），不看 `passed`。
+
+    把 `result.get("ok")` 写成 `result.get("passed")` 会让「跑了但红了」的收尾再被催一次——
+    这条用例专门钉那一行（假 run_check 返回 passed=False 时不该出现催词）。
+    """
+    _fake_checks(monkeypatch, {"frontend_test": {"ok": True, "preset": "frontend_test",
+                                                 "passed": False, "output": "1 failed"}})
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvredrun")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="frontend/src/App.vue",
+                              content="<template>a</template>\n")]),
+        done(None, [tool_call("c2", "run_check", preset="frontend_test")]),
+        done("用例红了一条，已按输出修过"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "改前端", asyncio.Event())
+    assert _platform_nudges(llm) == []
+
+
+@pytest.mark.asyncio
+async def test_test_run_before_a_later_behavior_write_is_voided(test_engine, tmp_path, monkeypatch):
+    """先跑过该栈测试档、后来又改了该栈行为文件 → 那次结果作废（写后作废按栈生效）。
+
+    删掉 `tested_after_write.discard(arm)` 这一行时，这条会变红——它专门钉那一行。
+    """
+    _fake_checks(monkeypatch)
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvvoid")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "run_check", preset="backend_test")]),
+        done(None, [tool_call("c2", "write_file", path="backend/app/main.py", content="x = 2\n")]),
+        done("又改了一处后端逻辑"),
+        done("没再跑测试，按现状交付"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "改后端", asyncio.Event())
+    assert len(_platform_nudges(llm)) == 1
+
+
+def test_obligation_nudge_names_the_missing_stack():
+    """催词必须点名缺的是哪一栈：只说「去验一下」模型不知道该跑哪一档。"""
+    from app.agent import loop
+    back = loop._test_obligation_nudge(["backend"])
+    front = loop._test_obligation_nudge(["frontend"])
+    assert "后端" in back and "backend_test" in back
+    assert "前端" not in back
+    assert "前端" in front and "frontend_test" in front
+    assert "后端" not in front

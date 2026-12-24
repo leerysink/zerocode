@@ -54,9 +54,13 @@
   4 个前端 `Dockerfile` 实测都是 `node:20-alpine`，故 vitest/happy-dom 一律取 Node 20 能装的版本，
   具体小版本以真容器 `npm install` + 跑通为准（fastapi 栈验收时确认，不在纸面钉死）。
 - `frontend/vite.config.{js,ts}` 增加 `test: { environment: 'happy-dom' }`（vitest 直接读 vite 配置）。
-- 每栈一条组件样板 `frontend/src/App.spec.{js,ts}`：
-  - fastapi / node / springboot：`vi.mock('axios')` 挡住首页 `/api/*`，mount 首页断言标题与一条基础交互；
-  - static：首页纯 localStorage，直接 mount 断言「添加一条记录后列表出现该项」；
+- 每栈一条真组件样板（必须 `mount` + 真断言，不许空断言）：
+  - fastapi / node：`App.spec.js` —— `vi.mock('axios')` 挡住首页 `/api/*`，mount 首页断言标题与一条基础交互；
+  - static：`App.spec.js` —— 首页纯 localStorage，直接 mount 断言「添加一条记录后列表出现该项」；
+  - springboot / 移动栈：`views/403/index.spec.ts` —— 本栈首页 `App.vue` 只有 `router-view`，
+    拿它当样板只会得到空断言，故组件样板钉在 403 页（mount + `vi.mock('vue-router')` 断言跳转）；
+    另附一条纯逻辑样板 `utils/menuPath.spec.ts`（菜单路径拼接红线，被 `vue-tsc` 覆盖）。
+    模板体检要求**两条都在**：只剩逻辑那条就把「前端组件用例能否跑」重新变成未验；
   - 移动栈：模板层 = `vue3-springboot` + `uniapp-overlay`，样板跟随 springboot 层；
     `frontend/mobile/`（uni-app 工程）本轮不覆盖，契约注明。
 - 各栈模板 README 补一行前端测试说明；新增依赖后首次 `frontend_test` 的 `npm install` 冷启动与
@@ -107,7 +111,7 @@ CREATE TABLE IF NOT EXISTS app_test_result (
     exit_code INT,
     duration_seconds DOUBLE PRECISION,
     tested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    fingerprint VARCHAR(64) NOT NULL,
+    fingerprint VARCHAR(64) NOT NULL DEFAULT '',
     output_tail TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_app_test_result_app_preset
@@ -143,7 +147,8 @@ CREATE INDEX IF NOT EXISTS ix_app_test_result_app_preset
 - 卡片标题栏（栈标签之后）新增一颗测试 tag，仅非 `imported` 应用显示；前后端分列，static 栈只有前端。
 - 四态文案：通过 / 失败 / 未跑 / 已过期（`stale=true` 显示「已过期」并在 hover 保留上次结果）。
 - hover 逐栈一行：`后端：通过 · 12-24 10:20`、`前端：已过期（上次通过 · 12-24 10:20）`、`未跑`。
-- 颜色沿用现有 tag 语义（通过 success、失败 error、未跑 default、过期 warning）。
+- 颜色沿用现有 tag 语义（通过 success/green、失败 error/red、未跑 neutral（a-tag 默认色）、
+  过期 warning/orange）。
 - 「共享给我」列表卡片同形渲染（`list_shared` 同样带 `test_status`）。不新增页面、弹框或触发按钮。
 
 ## 3. 用户故事
@@ -156,7 +161,8 @@ CREATE INDEX IF NOT EXISTS ix_app_test_result_app_preset
 3. US-03：缺 `frontend/package.json` / 缺 `scripts.test` / `frontend/src` 无 `*.{test,spec}.*` 时拒跑
    （`ok=False`，一个容器都不起），文案点名缺什么、怎么补。
 4. US-04：新建的 5 栈脚手架自带 vitest 2.x + `@vue/test-utils` + happy-dom、`"test": "vitest run"`、
-   vitest environment `happy-dom`、一条能跑过的组件 spec 样板。
+   vitest environment `happy-dom`、一条能跑过的**真组件** spec 样板（须 `mount` + 真断言；
+   TS 栈为 `views/403/index.spec.ts`，并另附 `utils/menuPath.spec.ts` 纯逻辑样板，见 §2.3）。
 5. US-05：`run_check` 的 schema enum 列出四档且与 `check_tools.PRESETS` 同源；工具描述与
    `<app_checks>` 都说明 `frontend_test` 及其拒跑条件。
 6. US-06：模板体检测试断言上述依赖/脚本/样板存在（`test_small_stacks_template.py`、
@@ -167,7 +173,7 @@ CREATE INDEX IF NOT EXISTS ix_app_test_result_app_preset
 **B. 用例义务软催**
 
 8. US-08：本轮只写过 `frontend/src/App.vue` 就收尾、没跑 `frontend_test`、没动前端用例 → 注入一次催词，
-   点名「前端」、`run_check(preset=frontend_test)` 与 `frontend/src/**/*.spec.js`。
+   点名「前端」、`run_check(preset=frontend_test)` 与 `frontend/src` 下的 `*.spec.js`。
 9. US-09：同形场景写的是 `backend/app/main.py` → 点名「后端」与 `backend_test`。
 10. US-10：满足二选一即不催——本轮该栈测试档返回过 `ok=True`（含 `passed=False`），或该栈用例文件有增改；
     另一档测试不算数（按栈独立）。
@@ -226,12 +232,12 @@ CREATE INDEX IF NOT EXISTS ix_app_test_result_app_preset
 |---|---|---|
 | `execute_tool(ctx, "run_check", …)` | `tests/test_agent_check_tools.py` | `frontend_test` 选路/命令/三类拒跑/`--no-deps`；enum 与 `PRESETS` 同源；`<app_checks>` 文本；模板带前端测试基建 |
 | `run_check_tool` 记账旁路 | 同上 | 真执行落行、拒跑与故障不落、记账抛错不改变返回 |
-| `AgentRunner.run` 收口门 | `tests/test_agent_loop.py` | US-08 ~ US-13 矩阵（按栈、写后作废、用例增量满足、排除面）；更新既有 5 条 verify 用例（`tests/test_agent_loop.py:2525` 起）与 `_platform_nudges` 锚 |
+| `AgentRunner.run` 收口门 | `tests/test_agent_loop.py` | US-08 ~ US-13 矩阵（按栈、写后作废、用例增量满足、排除面）；判别性变异钉：先测后写作废、`passed=False` 也算跑过、催词点名栈中文；更新既有 5 条 verify 用例（`tests/test_agent_loop.py:2525` 起）与 `_platform_nudges` 锚 |
 | 契约文本 | `tests/test_contract.py` | 前端条款、static 双档、移动例外、导入条款不变 |
 | 规则文本 | `tests/test_prompts.py` | 规则 12 含 `frontend_test` 与用例义务 |
-| 账本服务 + 迁移 | `tests/test_test_ledger.py`（新） | record/latest/history、`ON DELETE CASCADE`、指纹稳定性（同内容同值 / 改一字节变值 / POSIX 相对路径 / 忽略目录生效）、stale 判定 |
-| 应用 API | `tests/test_apps_api.py` | `test_status` 四态、`imported` 为 `null`、历史端点权限/过滤/limit/非法 preset |
-| 模板本体 | `tests/test_small_stacks_template.py`、`test_springboot_template.py`、`test_mobile_template.py` | 前端 package.json 依赖与 `test` 脚本、vite 配置 test 环境、样板 spec 存在且占位符已渲染 |
+| 账本服务 + 迁移 | `tests/test_test_ledger.py`（新） | record/latest/history（含默认 20 / 上限 100 区分性断言）、`ON DELETE CASCADE`、指纹稳定性（同内容同值 / 改一字节变值 / POSIX 相对路径 / 忽略隐藏缓存目录生效）、stale 判定 |
+| 应用 API | `tests/test_test_ledger.py` 的 API 段（实施修订：原定 `test_apps_api.py`，账本接口与其测试同文件更内聚；未动 `test_apps_api.py`） | `test_status` 四态、`imported` 为 `null`、共享列表同形、被共享者可读历史、历史端点权限/过滤/limit/非法 preset |
+| 模板本体 | `tests/test_small_stacks_template.py`、`test_springboot_template.py`、`test_mobile_template.py`、`test_agent_check_tools.py`（5 栈 preset↔模板对账） | 前端 package.json 依赖版本与 `test` 脚本、vite 配置 test 环境、样板 spec 存在且至少一条是真挂载（`mount(`）样板、占位符已渲染 |
 | 卡片 UI | `frontend/src/views/AppsView.test.js` | 四态 tag 文案/颜色、hover 逐栈文案、static 只前端、imported 不显、共享列表同形 |
 
 **完成长这样**：上表全绿 + 前端全量 vitest 绿 + 后端全量 pytest 绿 + `frontend build` 绿，并有一次

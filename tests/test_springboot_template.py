@@ -224,15 +224,30 @@ def test_springboot_frontend_ships_vitest_infra():
     assert "environment: 'happy-dom'" in vite
 
 
-def test_springboot_sample_spec_is_a_real_unit_and_typechecks():
-    """TS 栈的样板走纯逻辑单元（菜单路径拼接）：不挂路由/pinia，模型改一处就能跑。
+def test_springboot_ships_both_sample_specs():
+    """TS 栈随模板交付两条样板，缺一不可，各钉一件事（spec §2.3 / US-04）。
 
-    它同时被 `vue-tsc` 覆盖（tsconfig include 了 `src/**/*.ts`），所以类型必须是真类型——
-    写 `any` 会让 frontend_typecheck 与 frontend_test 给出互相矛盾的结论。
+    - `views/403/index.spec.ts`：真挂载 + mock `vue-router` + 断言跳转——证明 happy-dom 与
+      `@vue/test-utils` 在本栈可用。本栈首页 `App.vue` 只有 `router-view`，拿它当样板只会
+      产出一条空断言，所以样板钉在 403 页上。
+    - `utils/menuPath.spec.ts`：纯逻辑红线（菜单路径拼接是侧边栏与守卫的同一口径），
+      且被 `vue-tsc` 覆盖——类型必须是真类型，写 `any` 会让 frontend_typecheck 与
+      frontend_test 给出互相矛盾的结论。
+
+    判据刻意「两条都要」：只留逻辑那条，等于把「前端组件用例能不能跑」这件事重新变成未验。
     """
-    spec = TEMPLATE / "frontend" / "src" / "utils" / "menuPath.spec.ts"
-    src = spec.read_text(encoding="utf-8")
-    assert spec.is_file()
-    assert "import type { MenuItem } from '@/store/user'" in src
-    assert ": MenuItem" in src and "any" not in src
-    assert "expect(" in src and "not.toThrow" in src
+    fe = TEMPLATE / "frontend" / "src"
+
+    comp = fe / "views" / "403" / "index.spec.ts"
+    assert comp.is_file()
+    csrc = comp.read_text(encoding="utf-8")
+    for anchor in ("mount(Forbidden", "vi.mock('vue-router'", "expect(w.text()).toContain(",
+                   "expect(push).toHaveBeenCalledWith('/dashboard')"):
+        assert anchor in csrc, anchor
+
+    logic = fe / "utils" / "menuPath.spec.ts"
+    assert logic.is_file()
+    lsrc = logic.read_text(encoding="utf-8")
+    assert "import type { MenuItem } from '@/store/user'" in lsrc
+    assert ": MenuItem" in lsrc and "any" not in lsrc
+    assert "expect(" in lsrc and "not.toThrow" in lsrc

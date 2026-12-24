@@ -234,8 +234,8 @@ async def test_confirm_sent_to_dm_and_dm_reply_resolves(client, tmp_path, monkey
         done(None, [{"id": "c1", "function": {
             "name": "write_file",
             "arguments": json.dumps({"path": "src/fix.py", "content": secret_body})}}]),
-        # 收口补催（ADR-0095）：写过文件且没验过会先被催一轮，剧本要多一轮才收口
-        done("文件已落盘，再核对一遍改动面"),
+        # 新判据（ADR-0098）：`src/fix.py` 既不在 backend/ 也不在 frontend/src/，不欠用例义务、
+        # 不会触发收口补催（旧判据 ADR-0095 是「写过任何文件就催」），剧本两轮即收口。
         done("写好了"),
     ])
     await im_service.handle_inbound(app.state, app.state.hub, mgr,

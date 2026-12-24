@@ -539,3 +539,43 @@ async def test_history_permission_matches_the_detail(client, tmp_path):
     async with AsyncClient(transport=ASGITransport(app=client.app), base_url="http://t") as bare:
         assert (await bare.get(f"/api/apps/{aid}/test-results")).status_code == 401
     assert (await client.get("/api/apps/999999/test-results")).status_code == 404
+
+
+async def test_history_defaults_to_twenty_and_caps_at_hundred(client, tmp_path):
+    """默认 20、上限 100 都要有区分性断言：只种 3 行时删掉 `min(n, HISTORY_MAX)` 也照样绿。"""
+    sf = await _owner_sf(client)
+    aid = await _plant_app(sf, tmp_path, slug="ledgercap")
+    for _ in range(105):
+        await ledger.record_result(sf, app_id=aid, preset="backend_test", passed=True,
+                                  exit_code=0, duration_seconds=0.1)
+    default = (await client.get(f"/api/apps/{aid}/test-results")).json()["items"]
+    assert len(default) == 20, "缺省 limit 必须是 20"
+    capped = (await client.get(f"/api/apps/{aid}/test-results?limit=999")).json()["items"]
+    assert len(capped) == 100, "上限必须是 100（多一行都不行）"
+
+
+async def test_shared_list_carries_test_status_and_collaborator_reads_history(
+        two_auth_clients, tmp_path):
+    """US-16/US-17 的两个「有代码无断言」缺口：共享列表带 test_status、被共享者可读历史。"""
+    alice, bob = two_auth_clients
+    sf = alice.app.state.session_factory
+    aid = await _plant_app(sf, tmp_path, slug="ledgershared")
+    async with sf() as s:
+        bob_id = (await s.execute(text("SELECT id FROM actor WHERE nickname='bob'"))).scalar()
+        alice_id = (await s.execute(text("SELECT id FROM actor WHERE nickname='alice'"))).scalar()
+        await s.execute(text(
+            "INSERT INTO app_share (app_id, user_id, created_by) VALUES (:a, :u, :o)"),
+            {"a": aid, "u": bob_id, "o": alice_id})
+        await s.commit()
+    await ledger.record_result(sf, app_id=aid, preset="backend_test", passed=True,
+                              exit_code=0, duration_seconds=1)
+
+    shared = await bob.get("/api/apps/shared")
+    assert shared.status_code == 200, shared.text
+    item = next(a for a in shared.json() if a["id"] == aid)
+    assert item["test_status"]["backend"]["passed"] is True
+    assert item["test_status"]["frontend"]["passed"] is None
+
+    hist = await bob.get(f"/api/apps/{aid}/test-results")
+    assert hist.status_code == 200, hist.text
+    assert [x["preset"] for x in hist.json()["items"]] == ["backend_test"]
