@@ -28,7 +28,7 @@ from app.deploy.provision import read_cred
 from app.deploy.slugs import suggest_slug, validate_slug
 from app.importer import create as importer_create
 from app.importer import probe as import_probe
-from app.services import app_service
+from app.services import app_service, test_result_service
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +252,7 @@ async def list_all(request: Request):
         a["role"] = "owner"
         # 待审角标（S3）按应用算：存在任何成员的 pending 申请，所有者卡片就亮角标
         a["pending_publish"] = a["id"] in pending
+    await test_result_service.attach_status(sf, items)
     return items
 
 
@@ -272,6 +273,7 @@ async def list_shared(request: Request):
         req = latest.get(a["id"])
         a["publish_request"] = req
         a["pending_publish"] = bool(req and req["status"] == "pending")
+    await test_result_service.attach_status(sf, items)
     return items
 
 
@@ -424,7 +426,25 @@ async def detail(request: Request, app_id: int):
     try:
         app, role = await _require_app(request, app_id)
         app["role"] = role
+        await test_result_service.attach_status(request.app.state.session_factory, [app])
         return app
+    except DeployError as e:
+        raise _http(e)
+
+
+@router.get("/{app_id}/test-results")
+async def app_test_results(request: Request, app_id: int, preset: str | None = None,
+                           limit: str = "20"):
+    """测试历史（只读，规格 2026-12-24 §2.5）：判权与详情同一个入口，无 UI 只有 API。
+
+    `limit` 收成字符串再交给服务层校验：FastAPI 的 int 注解会把非法值变成 422，
+    而本应用其余 4xx 一律走 DeployError → 400 这条转译面。
+    """
+    try:
+        await _require_app(request, app_id)
+        items = await test_result_service.history(request.app.state.session_factory, app_id,
+                                                  preset=preset, limit=limit)
+        return {"items": items}
     except DeployError as e:
         raise _http(e)
 

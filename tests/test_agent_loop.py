@@ -2647,3 +2647,143 @@ async def test_refused_write_does_not_owe_a_verification(test_engine, tmp_path):
     assert status == "idle", [e for e in rec.events if e["type"] == "error"]
     assert _platform_nudges(llm) == []
     assert len(llm.received) == 2
+
+
+# ---- 按栈的用例义务软催（票 006，规格 2026-12-24 / ADR-0098）----
+# 旧判据是「写过任何文件而没做任何观测」：写 README 也催，改了业务逻辑跑一条 db_query 就不催。
+# 新判据按栈钉「行为面 → 对应用例」，催词点名缺哪一栈、该跑哪个 preset、该往哪补文件。
+
+def _fake_checks(monkeypatch, results=None):
+    from app.agent import check_tools
+
+    async def fake_check(ctx, name, args, *, confirmed=False):
+        preset = args.get("preset")
+        if results and preset in results:
+            return results[preset]
+        return {"ok": True, "preset": preset, "passed": True, "output": "ok"}
+
+    monkeypatch.setattr(check_tools, "run_check_tool", fake_check)
+
+
+@pytest.mark.asyncio
+async def test_frontend_write_names_frontend_test_in_the_nudge(test_engine, tmp_path):
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path)
+    rec = Recorder()
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="frontend/src/App.vue",
+                              content="<template>a</template>\n")]),
+        done("页面改好了"),
+        done("这轮没跑前端用例，按现状交付"),
+    ])
+    status = await mk_runner(sf, llm, rec).run(sid, "改前端", asyncio.Event())
+    assert status == "idle", [e for e in rec.events if e["type"] == "error"]
+    nudges = _platform_nudges(llm)
+    assert len(nudges) == 1
+    assert "frontend_test" in nudges[0] and "frontend/src" in nudges[0]
+    assert "backend_test" not in nudges[0], "没改后端就不该点名后端档"
+
+
+@pytest.mark.asyncio
+async def test_both_stacks_changed_are_named_together(test_engine, tmp_path):
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvboth")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/app/main.py", content="x = 1\n")]),
+        done(None, [tool_call("c2", "write_file", path="frontend/src/App.vue",
+                              content="<template>a</template>\n")]),
+        done("两头都改好了"),
+        done("按现状交付"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "两头改", asyncio.Event())
+    nudge = _platform_nudges(llm)[-1]
+    assert "backend_test" in nudge and "frontend_test" in nudge
+
+
+@pytest.mark.asyncio
+async def test_a_new_spec_file_satisfies_the_obligation_without_running_it(test_engine, tmp_path):
+    """补了用例就算数（已定口径：跑过测试档 或 用例有增改，二者取一）。"""
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvspeconly")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="frontend/src/App.vue",
+                              content="<template>a</template>\n")]),
+        done(None, [tool_call("c2", "write_file", path="frontend/src/App.spec.js",
+                              content="it('ok', () => {})\n")]),
+        done("改了首页并补了用例"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "改前端", asyncio.Event())
+    assert _platform_nudges(llm) == []
+
+
+@pytest.mark.asyncio
+async def test_other_stacks_test_run_does_not_silence_this_one(test_engine, tmp_path, monkeypatch):
+    """按栈独立：跑过后端档不能替前端改动作证——那正是「绿了一个面、另一个面没看过」。"""
+    _fake_checks(monkeypatch)
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvcross")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="frontend/src/App.vue",
+                              content="<template>a</template>\n")]),
+        done(None, [tool_call("c2", "run_check", preset="backend_test")]),
+        done("后端测过了"),
+        done("前端这次没跑用例"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "改前端", asyncio.Event())
+    assert len(_platform_nudges(llm)) == 1
+
+
+@pytest.mark.asyncio
+async def test_observation_tools_alone_no_longer_silence_it(test_engine, tmp_path, monkeypatch):
+    """只 db_query 看一眼不再算「验过行为」：旧口径下这条会放行，正是表层交付的形状。"""
+    from app.agent import db_tools
+
+    async def fake_query(ctx, name, args, *, confirmed=False):
+        return {"ok": True, "rows": []}
+
+    monkeypatch.setattr(db_tools, "run_db_tool", fake_query)
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvdbonly")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/app/services/notes.py",
+                              content="x = 1\n")]),
+        done(None, [tool_call("c2", "db_query", sql="SELECT 1")]),
+        done("查过了，数据没问题"),
+        done("按现状交付"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "改后端", asyncio.Event())
+    assert len(_platform_nudges(llm)) == 1
+
+
+@pytest.mark.asyncio
+async def test_docs_and_mobile_paths_owe_nothing(test_engine, tmp_path):
+    """只写文档、只改移动 uni-app 工程（frontend/mobile/）都不该欠一轮分钟级容器。"""
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, slug="pvdocs")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="README.md", content="说明\n")]),
+        done(None, [tool_call("c2", "write_file", path="frontend/mobile/src/pages/index/index.vue",
+                              content="<template>a</template>\n")]),
+        done("文档与移动端页都更新了"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "写文档", asyncio.Event())
+    # 两笔写 + 一次收尾 = 3 次模型调用；若被催会多出一轮
+    assert _platform_nudges(llm) == [] and len(llm.received) == 3
+
+
+@pytest.mark.asyncio
+async def test_stack_without_that_arm_owes_nothing(test_engine, tmp_path):
+    """static 栈没有后端测试档：写进 backend/ 也不该催一个跑不起来的面。"""
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, stack="static", slug="pvstatic")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/whatever.py", content="x = 1\n")]),
+        done("放了个文件"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "static 栈", asyncio.Event())
+    assert _platform_nudges(llm) == []
+
+
+@pytest.mark.asyncio
+async def test_imported_app_is_not_nudged(test_engine, tmp_path):
+    """导入工程不在 run_check 覆盖内（ADR-0095）：催它等于逼它烧一轮无果的调用。"""
+    sid, aid, sf = await mk_app_session(test_engine, tmp_path, stack="imported", slug="pvimp")
+    llm = ScriptedLLM([
+        done(None, [tool_call("c1", "write_file", path="backend/app.py", content="x = 1\n")]),
+        done("改完了"),
+    ])
+    await mk_runner(sf, llm, Recorder()).run(sid, "导入工程", asyncio.Event())
+    assert _platform_nudges(llm) == []

@@ -137,6 +137,9 @@ async def test_engine():
             # 外部直连的迁移台账（ADR-0083 决策 4）。app_id 外键带 CASCADE，级联本来会清掉它，
             # 写进名单的理由同 invite_code：让「台账每轮从零开始」在名单上可读，而不是靠外键图。
             "app_sqlchange_ledger, "
+            # 测试账本（规格 2026-12-24，ADR-0098）：同样靠 app_project 级联，仍写进名单——
+            # 账本用例断的是「最近一次」，漏一轮泄漏就会让上一轮的通过给这一轮背书。
+            "app_test_result, "
             # IM 渠道四表（规格 2026-12-16）：im_channel 没有外键、CASCADE 带不到它，
             # 其余三张虽被 actor/app_project 级联，仍写进名单让「每轮从零开始」可读。
             "im_user_binding, im_group_binding, im_bind_code, im_channel, "

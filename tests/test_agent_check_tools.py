@@ -430,3 +430,135 @@ def test_templates_ship_what_backend_test_needs():
     assert "spring-boot-starter-test" in (sb / "pom.xml").read_text(encoding="utf-8")
     # 用例属自检档，不进 prod 构建：烘一次镜像不该等一轮测试
     assert "-DskipTests package" in (sb / "Dockerfile").read_text(encoding="utf-8")
+
+
+# ---- frontend_test（2026-12-24，ADR-0098）：把「界面改动」也接进可观测验证面 ----
+# 此前前端只有 vue-tsc / vite build，界面类改动的验收面实际只剩「打开预览页看渲染」。
+# 这一档与 backend_test 同构：跑工程自己的用例、缺基建拒跑不空跑，但不连库（保持 --no-deps）。
+
+def _fe_project(root, *, script=True, specs=True):
+    scripts = {"dev": "vite", "build": "vite build"}
+    if script:
+        scripts["test"] = "vitest run"
+    _frontend(root, scripts=scripts)
+    if specs:
+        d = root / "frontend" / "src"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "App.spec.js").write_text("it('ok', () => {})\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_runs_the_projects_own_vitest(wired, monkeypatch):
+    from app.agent.check_tools import RUN_TIMEOUT
+
+    _fe_project(wired)
+    spy = DockerSpy(0, "Test Files 1 passed")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    args, kwargs = _run_args(spy)
+    joined = " ".join(args)
+    assert "--rm" in args and "--no-deps" in args and "frontend" in args
+    assert "npm test" in joined and "vitest run" not in joined   # 跑工程自己的 test 脚本，不替它挑命令
+    assert kwargs["timeout"] == RUN_TIMEOUT
+    assert r["ok"] is True and r["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_stays_off_the_database(wired, monkeypatch):
+    """反向钉：前端档不带 with_deps。带上就要等 migrate 跑完，白烧几分钟换一个跟库无关的结论。"""
+    from app.agent.check_tools import RUN_TIMEOUT, TEST_TIMEOUT
+
+    _fe_project(wired)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    args, kwargs = _run_args(spy)
+    assert "--no-deps" in args and kwargs["timeout"] == RUN_TIMEOUT < TEST_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_refuses_without_a_frontend_package(wired, monkeypatch):
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    assert r["ok"] is False and "frontend/package.json" in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_refuses_without_a_test_script_and_says_what_to_add(wired, monkeypatch):
+    _fe_project(wired, script=False)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    assert r["ok"] is False
+    assert "vitest" in r["error"] and '"test": "vitest run"' in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_refuses_when_there_is_no_spec_file(wired, monkeypatch):
+    """没有用例的 vitest run 会直接报错，但更阴的是「补一个空文件」蒙过去——判据点名目录。"""
+    _fe_project(wired, specs=False)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    assert r["ok"] is False and "frontend/src" in r["error"]
+    assert spy.calls == []
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_reports_a_red_suite_as_a_report(wired, monkeypatch):
+    _fe_project(wired)
+    monkeypatch.setattr(engine, "docker", DockerSpy(1, "src/App.spec.js:4:1 FAIL expected 1 to be 2"))
+    r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+    assert r["ok"] is True and r["passed"] is False and r["exit_code"] == 1
+    assert "App.spec.js" in r["output"]
+
+
+@pytest.mark.asyncio
+async def test_frontend_test_is_offered_for_every_web_stack(wired, monkeypatch):
+    """5 个栈都有 frontend/ 服务：漏一个栈就是那条红线（模型被提示去跑一个不存在的档）。"""
+    _fe_project(wired)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    for stack in ("vue3-fastapi", "vue3-node", "vue3-springboot", "vue3-springboot-mobile", "static"):
+        await _use_stack(monkeypatch, stack)
+        r = await execute_tool(make_ctx(wired), "run_check", {"preset": "frontend_test"})
+        assert r["ok"] is True and r["service"] == "frontend", stack
+    assert len(spy.calls) == 5
+
+
+def test_frontend_test_carries_in_the_description_and_prompt():
+    from app.agent import check_tools, registry
+
+    spec = registry.spec_of("run_check")
+    assert "frontend_test" in spec.schema["function"]["description"]
+    assert "frontend_test" in spec.schema["function"]["parameters"]["properties"]["preset"]["enum"]
+    text = check_tools.build_check_prompt()
+    assert "frontend_test" in text and "frontend/src" in text
+
+
+def test_templates_ship_what_frontend_test_needs():
+    """preset 与模板的隐式契约对账：任一栈的 `frontend/` 缺 test 脚本或样板用例，
+    新建应用第一次跑 frontend_test 就被拒——全量里没人红，只有这条会。"""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "app" / "templates"
+    layers = {"vue3-fastapi": ("vue3-fastapi",), "vue3-node": ("vue3-node",),
+              "vue3-springboot": ("vue3-springboot",), "vue3-springboot-mobile": ("vue3-springboot",),
+              "static": ("static",)}
+    for stack, dirs in layers.items():
+        fe = None
+        for d in dirs:
+            cand = root / d / "frontend"
+            if (cand / "package.json").is_file():
+                fe = cand
+        assert fe, stack
+        pkg = json.loads(fe.joinpath("package.json").read_text(encoding="utf-8"))
+        assert pkg["scripts"].get("test") == "vitest run", stack
+        vite = fe / "vite.config.ts"
+        assert vite.is_file() or (fe / "vite.config.js").is_file(), stack
+        specs = list((fe / "src").rglob("*.spec.*"))
+        assert specs, stack

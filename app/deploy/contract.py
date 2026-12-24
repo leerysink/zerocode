@@ -118,11 +118,19 @@ _BACKEND_TEST_TEXT = (
     "vue3-node 在 `backend/package.json` 加 vitest 与 `\"test\": \"vitest run\"`；"
     "vue3-springboot 加 `backend/src/test/java/…`（pom 已带 spring-boot-starter-test，"
     "写不依赖容器的单测即可，别起 Spring 上下文等库）。用例断言业务行为——返回值、落库结果、错误码、"
-    "越权与重复提交被拒——不要只测 getter，也不要断言实现细节。\n")
+    "越权与重复提交被拒——不要只测 getter，也不要断言实现细节。"
+    "前端改动同理：改过 `frontend/src/` 就跑 `run_check(preset=frontend_test)`（vitest + happy-dom，"
+    "接口在用例里 mock，不连库）；缺前端测试基建时就地补齐——`frontend/package.json` 加 vitest 与 "
+    "`\"test\": \"vitest run\"`，`frontend/src/` 下补 `*.spec.js` 用例（`App.spec.js` 是样板）。"
+    "「本轮跑过该栈测试档」或「该栈用例文件有增改」二选一即算验过，只看预览页不算。"
+    "移动栈的 `frontend/mobile/`（uni-app 工程）不在 `run_check` 覆盖内。\n")
 
 _STATIC_TEST_TEXT = (
     "   本栈没有后端，也没有 `backend_test` 预设：改完用 `run_check(preset=frontend_typecheck)` "
-    "自检，并打开预览页确认渲染无报错、控制台无异常。\n")
+    "做编译自检、`run_check(preset=frontend_test)` 跑前端用例（vitest + happy-dom），"
+    "并打开预览页确认渲染无报错、控制台无异常。缺前端测试基建时就地补齐："
+    "`frontend/package.json` 加 vitest 与 `\"test\": \"vitest run\"`，`frontend/src/` 下补 "
+    "`*.spec.js` 用例；只改 `frontend/src/` 的行为却没跑测试档也没补用例，会被平台提示补上。\n")
 
 # 1) 的目录清单跟着栈走：写出来的目录就是模型会去摸的目录，多列一个 schema/ 它就多建一个。
 _STATIC_DIR_TEXT = (

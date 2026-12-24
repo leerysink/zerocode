@@ -416,3 +416,14 @@ def test_mobile_package_json_and_lock_agree(tmp_path):
     # 移动端与大栈的管理端是两套依赖树，不得共用同一个包名（缓存/卷会串味）
     fe = json.loads((_render(tmp_path) / "frontend" / "package.json").read_text(encoding="utf-8"))
     assert fe["name"] != pkg["name"]
+
+
+def test_mobile_frontend_keeps_the_vitest_env(tmp_path):
+    """覆盖层的 `frontend/vite.config.ts` 顶替基底那一份：test 段只在基底写一次就会静默丢掉。
+
+    丢掉的形状是 `run_check(preset=frontend_test)` 在容器里报环境找不到，而管理端 dev 一切正常——
+    两份文件都要有这一句，基底改了覆盖层没跟就红在这里。
+    """
+    for p in (OVERLAY / "frontend" / "vite.config.ts",
+              _render(tmp_path) / "frontend" / "vite.config.ts"):
+        assert "environment: 'happy-dom'" in p.read_text(encoding="utf-8"), p

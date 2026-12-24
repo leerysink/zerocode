@@ -37,6 +37,7 @@ import { openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFold
 import { DEFAULT_STORE_CATEGORY } from '../utils/storeCategories'
 import { canPublish } from '../utils/publishableStacks'
 import { isImported, cardStackTag } from '../utils/importForm'
+import { testBadge } from '../utils/testBadge'
 import { isMobileApp } from '../utils/mobileApp'
 import { useConfigStore } from '../stores/config'
 import { useCategoryStore } from '../stores/categories'
@@ -768,6 +769,9 @@ function openUninstall(a) {
             {{ a.store.channel === 'detached' ? '已定制' : `来自商店 ${a.store.release_version || ''}` }}
           </a-tag>
           <a-tag class="zc-card-tag">{{ cardStackTag(a) }}</a-tag>
+          <!-- 测试徽章（ADR-0098）：只读账本，跑没跑过/最近一次/是否过期都在 hover 里 -->
+          <a-tag v-if="testBadge(a)" class="zc-card-tag zc-test-tag" :color="testBadge(a).color"
+                 :title="testBadge(a).title">{{ testBadge(a).text }}</a-tag>
         </template>
         <template #extra>
           <!-- S3 待审角标：有 pending 发布申请就在 ☰ 上点一颗红点；随 5s 轮询消失于批准/驳回/撤回之后 -->
@@ -935,6 +939,9 @@ function openUninstall(a) {
             <span class="zc-card-name">{{ a.name }}</span>
             <a-tag class="zc-share-owner-tag">所有者：{{ a.owner_nickname }}</a-tag>
             <a-tag class="zc-card-tag">{{ cardStackTag(a) }}</a-tag>
+            <!-- 共享卡同形：协作方也要看得见这应用测没测过（test_status 由同一份判定挂上） -->
+            <a-tag v-if="testBadge(a)" class="zc-card-tag zc-test-tag" :color="testBadge(a).color"
+                   :title="testBadge(a).title">{{ testBadge(a).text }}</a-tag>
           </template>
           <template #extra>
             <!-- 共享卡 ☰ 只有「退出共享」一个动作（S13）：协作方唯一的离开方式，不删任何数据 -->

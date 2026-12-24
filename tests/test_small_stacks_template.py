@@ -80,7 +80,7 @@ def test_node_template_shape(tmp_path):
                 "backend/src/errors.ts", "backend/src/notes.test.ts",
                 "frontend/package.json", "frontend/vite.config.js", "frontend/nginx.conf",
                 "frontend/Dockerfile", "frontend/index.html", "frontend/src/main.js",
-                "frontend/src/App.vue", "schema/schema.sql", "README.md"):
+                "frontend/src/App.vue", "frontend/src/App.spec.js", "schema/schema.sql", "README.md"):
         assert (NODE / rel).is_file(), rel
     for env in ("dev", "prod"):                  # 数据轨环境段（ADR-0040）
         assert (NODE / "sqlchange" / env).is_dir(), env
@@ -112,6 +112,35 @@ def test_node_template_locks_adr_0047_baseline():
                  if ln.strip().upper().startswith("FROM")]
         assert froms and all("node:20-alpine" in ln or "nginx:1.27-alpine" in ln for ln in froms), \
             (dockerfile, froms)
+
+
+# ---------- 前端用例基建（run_check 的 frontend_test 档，规格 2026-12-24 / ADR-0098）----------
+
+@pytest.mark.parametrize("tpl", (NODE, STATIC), ids=("vue3-node", "static"))
+def test_small_stack_frontends_ship_vitest_infra(tpl):
+    """preset 与模板之间的隐式契约：`frontend_test` 要求 `test` 脚本 + 至少一条用例文件。
+
+    缺任何一侧都不会红测试，症状只是模型每轮都被提示去补一个本来该随模板交付的东西。
+    """
+    pkg = json.loads((tpl / "frontend" / "package.json").read_text(encoding="utf-8"))
+    assert pkg["scripts"]["test"] == "vitest run"
+    dev = pkg["devDependencies"]
+    # vitest 钉 2.x：dev 容器是 node:20-alpine，5.x 要 Node 22+（ADR-0095 踩过同一条）
+    assert dev["vitest"].startswith("^2"), dev["vitest"]
+    assert dev["@vue/test-utils"].startswith("^2"), dev["@vue/test-utils"]
+    assert "happy-dom" in dev, sorted(dev)
+    vite = (tpl / "frontend" / "vite.config.js").read_text(encoding="utf-8")
+    assert "environment: 'happy-dom'" in vite
+    assert list((tpl / "frontend" / "src").glob("*.spec.js")), "样板用例文件缺失"
+
+
+@pytest.mark.parametrize("tpl", (NODE, STATIC), ids=("vue3-node", "static"))
+def test_small_stack_sample_specs_are_not_vacuous(tpl):
+    """样板不许是 `expect(true)` 那种自欺用例：要真的挂载组件并断言渲染/落库结果。"""
+    src = (tpl / "frontend" / "src" / "App.spec.js").read_text(encoding="utf-8")
+    assert "mount(" in src and "expect(" in src
+    for vacuous in ("expect(true).toBe(true)", "assert True"):
+        assert vacuous not in src, vacuous
 
 
 def test_node_template_declares_mirror_arg():
@@ -180,7 +209,7 @@ def test_static_template_shape(tmp_path):
     """
     for rel in ("frontend/package.json", "frontend/vite.config.js", "frontend/nginx.conf",
                 "frontend/Dockerfile", "frontend/index.html", "frontend/src/main.js",
-                "frontend/src/App.vue", "README.md"):
+                "frontend/src/App.vue", "frontend/src/App.spec.js", "README.md"):
         assert (STATIC / rel).is_file(), rel
     for gone in ("backend", "schema", "sqlchange"):
         assert not (STATIC / gone).exists(), gone

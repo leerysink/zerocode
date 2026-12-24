@@ -15,7 +15,7 @@ import time
 
 logger = logging.getLogger(__name__)
 
-PRESETS = ("frontend_typecheck", "backend_compile", "backend_test")
+PRESETS = ("frontend_typecheck", "backend_compile", "backend_test", "frontend_test")
 OUTPUT_CHARS = 8_000
 RUN_TIMEOUT = 900        # 冷启动 + npm install / mvn 首次下载都可能上分钟
 # 测试档另给一档：compose run 要先把 migrate 跑到 service_completed_successfully（重放结构轨 +
@@ -58,6 +58,30 @@ def _frontend_check(root) -> dict:
     if has_tsc:
         return {"service": "frontend", "argv": ["sh", "-c", _TS_CHECK]}
     return {"service": "frontend", "argv": ["sh", "-c", _FE_BUILD], "note": _FALLBACK_NOTE}
+
+
+def _frontend_test(root) -> dict:
+    """`frontend_test` 的选路：纪律与 `backend_test` 同一条——缺前置拒跑，不把空跑报成一个绿。
+
+    vitest 没有用例文件时自己会报错，但「补一个空 spec」就能骗过它；判据提前挡在起容器之前，
+    并点名该往哪个目录补。这一档不连库（组件用例的接口一律 mock），所以保持 `--no-deps`。
+    """
+    from app.services.test_result_service import has_specs
+
+    pkg = root / "frontend" / "package.json"
+    if not pkg.is_file():
+        raise _CheckError("frontend/package.json 不存在，无法跑前端测试")
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8"))
+    except ValueError:
+        data = {}
+    if not (data.get("scripts") or {}).get("test"):
+        raise _CheckError('frontend/package.json 没有 test 脚本：先加 vitest 与 '
+                          '"test": "vitest run"（见应用契约的测试基建条款）')
+    if not has_specs(root / "frontend" / "src"):
+        raise _CheckError("frontend/src 下没有任何 *.spec.* / *.test.* 用例：vitest 会空跑报错。"
+                          "先补一条真挂载、真断言的组件用例（样板见模板的 App.spec.js）")
+    return {"service": "frontend", "argv": ["sh", "-c", _BE_VITEST]}
 
 
 def _backend_check(root, stack: str) -> dict:
@@ -122,6 +146,8 @@ def _backend_test(root, stack: str) -> dict:
 def _build(preset: str, root, stack: str) -> dict:
     if preset == "frontend_typecheck":
         return _frontend_check(root)
+    if preset == "frontend_test":
+        return _frontend_test(root)
     if preset == "backend_test":
         return _backend_test(root, stack)
     return _backend_check(root, stack)
@@ -171,6 +197,15 @@ async def run_check_tool(ctx, name: str, args: dict, *, confirmed: bool = False)
            "output": (log or "")[-OUTPUT_CHARS:]}
     if spec.get("note"):
         out["note"] = spec["note"]
+    # 记账只给两个测试档，且只在**真跑过**时记：拒跑与平台故障落一条账，卡片就会为用户没发生过的
+    # 运行亮徽章。写账本身是旁路（test_result_service 吞异常），不影响上面这份返回。
+    from app.services import test_result_service as _ledger
+    if preset in _ledger.TEST_PRESETS:
+        await _ledger.record_result(ctx.session_factory, app_id=int(app["id"]), preset=preset,
+                                    passed=out["passed"], exit_code=code,
+                                    duration_seconds=out["duration_seconds"],
+                                    fingerprint=_ledger.refresh_fingerprint(root),
+                                    output_tail=out["output"])
     return out
 
 
@@ -185,8 +220,12 @@ def build_check_prompt() -> str:
         "Java `mvn -B test`）。它**会先起 migrate 重放结构轨与数据轨**，所以测的是真实库上的真实行为；"
         "工程缺测试基建时这个 preset 直接拒跑并告诉你缺哪一样（requirements-dev.txt / test 脚本 / "
         "src/test 用例），不会把一个空跑报成绿。",
+        "- frontend_test：跑工程自己的前端用例（`npm test`，vitest + happy-dom），不连库——"
+        "组件用例的接口一律 `vi.mock` 挡住。缺 test 脚本或 `frontend/src` 下没有 `*.spec.*` 用例时"
+        "同样拒跑并点名补哪里。",
         "改完后端必须有至少一次可观测验证再收尾：优先 backend_test，工程确实没有测试基建时"
         "先补最小 runner 与一个用例，补不动才退到 backend_compile + 预览/日志。"
+        "改过前端界面同理：优先 frontend_test，别只用预览页看一眼就算验过。"
         "冷启动几十秒到几分钟；按输出里的 file:line 自己修，不要反复跑同一个检查。"
         "结果只作参考，不是发布闸门。",
         "</app_checks>",

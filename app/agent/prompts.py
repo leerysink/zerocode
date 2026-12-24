@@ -66,11 +66,14 @@ def build_system_prompt(root: str, date: str, app_contract: str | None = None,
         "每项任务给 title（≤40 字短名）与 brief（完整任务书：目标/范围/验收），"
         "子 agent 看不到本会话聊天历史，背景与约束必须写进任务书；它们只读，"
         "不能提问、不能改文件。全部子任务落定后返回合并回执，失败逐个计入、不影响其余。\n"
-        "12. 收口前要有可观测验证（本轮改过后端文件时）：至少拿到一次真实信号——"
-        "run_check(backend_test) 跑工程自己的用例，或 run_check(backend_compile) 加起预览后看 "
-        "preview_logs / db_query 的实际结果。「编译过」不等于「行为对」。工程没有测试基建时，"
-        "先补最小 runner 与一个能断言真实行为的用例再验证；确实补不了，就在最终答复里写清"
-        "用了哪种验证、还有什么没验到——不要静默收尾。")
+        "12. 改了行为面就要留下对应用例（按栈）：改过 backend/ 就要求 run_check(preset=backend_test) "
+        "跑工程自己的后端用例（会先重放结构轨与数据轨，测的是真实库上的行为）；改过 frontend/src/ "
+        "就要求 run_check(preset=frontend_test) 跑前端组件用例（vitest + happy-dom，接口在用例里 mock）。"
+        "「本轮跑过该栈测试档」或「该栈用例文件有增改」二选一即可；只跑编译/类型检查、只看预览页或 "
+        "db_query 不算验过行为。「编译过」不等于「行为对」。工程缺测试基建时就地补齐（frontend 加 vitest 与 "
+        "\"test\": \"vitest run\" 及 *.spec.js；后端按契约的测试基建条款），不要用 run_shell 硬跑；"
+        "用例断言业务行为（返回值、落库结果、错误码、越权与重复提交被拒），不测 getter、不测实现细节。"
+        "真补不了，就在最终答复里写清用了哪种验证、还有什么没验到——不要静默收尾。")
     # 澄清段紧跟基础规则：它就是规则 4 的展开形态，隔太远会被当成另一件事。
     if clarify:
         text += clarify

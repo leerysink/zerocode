@@ -28,7 +28,9 @@ from app.agent.redact import redact_tool_calls_args, redact_tool_result
 from app.services import attachment_service as _att
 from app.services import compaction_service as _comp
 from app.services import memory_service as _mem
+from app.services import test_result_service as _test_ledger
 from app.services import tool_metric_service as _tool_metric
+from app.deploy.manifest import IMPORTED_STACK
 from app.services.message_service import add_message
 from app.services.session_title_service import ensure_session_title
 from sqlalchemy import text
@@ -63,28 +65,59 @@ def _stop_reply_nudge(unfinished: list[dict]) -> str:
         "每完成一步立即 todo_write 更新状态；若确实就此结束，请先在正文里说明原因。"
     )
 
-# 「改了后端却一次都没看过它跑起来」的收尾补催（与基础规则 5.x / 12 同源）。清单勾完、正文也写全了，
-# 但整个 run 只有写工具调用、没有任何观测行为的调用——这是表层交付最常见的形状：编译过不等于行为对。
-# 只催一次：与 _STOP_REPLY_RETRIES=2 不同形，这里每催一次的代价是一轮分钟级容器（run_check 冷启动），
-# 而补催本身不设硬闸——用户要「先给方案别动手」时把软停变硬报错更糟。
+# 「改了行为面却没留下对应用例」的收尾补催（与基础规则 12 同源，ADR-0098 改写旧判据）。
+# 旧判据是「写过任何文件而没做任何观测」：写 README 也催，改了业务逻辑跑一条 db_query 就不催。
+# 新判据按栈钉「行为面 → 对应用例」：改过该栈行为文件，就要求本轮**跑过该栈测试档**或**增改过
+# 该栈用例文件**（二选一）。只催一次：每催一轮是一趟分钟级容器，软停变硬报错更糟。
 _VERIFY_NUDGE_RETRIES = 1
-# 落盘面：写过才要求验过。revert_change 也算——它把文件改回了另一个版本，同样需要看一眼结果。
+# 落盘面：写过才欠账。revert_change 也算——它把文件改回了另一个版本，同样要看一眼结果。
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "move_file", "revert_change"})
-# 观测面：跑过测试/自检、查过库、起过预览看过日志或打开过页面，都算拿到过真实信号。
-# 不含 preview_status：它只答"容器在不在跑"，证明不了业务行为。
-_VERIFY_TOOLS = frozenset({"run_check", "db_query", "db_schema", "preview_logs",
-                           "preview_page", "browser_step"})
+# 各栈有哪几臂可测：static 没有后端（也没有 backend_test 档），其余栈前后端都算。
+# imported 栈整体不判（run_check 预设不覆盖导入工程，ADR-0095）。
+_ARMS_BY_STACK = {"static": frozenset({"frontend"})}
+_DEFAULT_ARMS = frozenset({"backend", "frontend"})
+_ARM_LABEL = {"backend": "后端", "frontend": "前端"}
+_ARM_FIX = {
+    "backend": "run_check(preset=backend_test) 跑工程自己的后端用例（它会先重放结构轨与数据轨，"
+               "测的是真实库上的真实行为）；被拒跑时按提示补最小测试基建"
+               "（requirements-dev.txt / test 脚本 / src/test 用例）",
+    "frontend": "run_check(preset=frontend_test) 跑工程自己的前端用例（vitest + happy-dom，"
+                "接口在用例里 mock）；被拒跑时按提示补 frontend/package.json 的 "
+                "\"test\": \"vitest run\" 与 frontend/src 下的 *.spec.js",
+}
 
 
-def _verify_nudge() -> str:
+def _write_paths(name: str, args: dict) -> list[str]:
+    """从一次成功的写工具调用里取出它碰过的路径（move 两头都算）。"""
+    if not isinstance(args, dict):
+        return []
+    if name == "move_file":
+        return [p for p in (args.get("old_path"), args.get("new_path")) if isinstance(p, str)]
+    p = args.get("path")
+    return [p] if isinstance(p, str) else []
+
+
+def _test_obligation_nudge(missing: list[str]) -> str:
+    """按缺失栈生成催词；保留「可观测验证」字样（既有测试的识别锚）。"""
+    verbs = "、".join(f"{_ARM_LABEL[a]}" for a in missing)
+    how = "；".join(f"{_ARM_LABEL[a]}改动 → {_ARM_FIX[a]}" for a in missing)
     return (
-        "（平台提示）本轮改了工作区文件，但收尾前没有拿到任何一次可观测验证"
-        "（run_check / db_query / preview_logs / preview_page / browser_step 都没调过）。"
-        "请至少做一次再收口：优先 run_check(preset=backend_test) 跑工程自己的用例——它会先重放"
-        "结构轨与数据轨，测的是真实库上的真实行为；被拒跑时按它给的提示补最小测试基建"
-        "（requirements-dev.txt / test 脚本 / src/test 用例）。"
-        "确实验证不了，就在最终答复里写清用了哪种验证、还有什么没验到，不要静默收尾。"
+        f"（平台提示）本轮改了{verbs}的行为代码，但收尾前没有拿到对应的可观测验证："
+        f"既没跑过该栈的测试档，也没新增/修改该栈的用例文件。"
+        f"请至少做一次再收口：{how}。"
+        "改行为就要补对应用例（断言返回值、落库结果、错误码、越权与重复提交被拒——不测 getter、"
+        "不测实现细节）。确实验证不了，就在最终答复里写清用了哪种验证、还有什么没验到，不要静默收尾。"
     )
+
+
+def _arms_of(app: dict | None) -> frozenset[str]:
+    """该应用有哪几臂受测：无应用 / 导入工程为 ∅，static 只有前端，其余栈两臂。"""
+    if not app:
+        return frozenset()
+    stack = app.get("stack")
+    if stack == IMPORTED_STACK:
+        return frozenset()
+    return _ARMS_BY_STACK.get(stack, _DEFAULT_ARMS)
 
 
 def _decode_options_json(text: str):
@@ -665,10 +698,14 @@ class AgentRunner:
         empty_retries = 0
         stop_retries = 0
         work_seen = False   # 本次 run 是否动过非 todo 工具（读过/改过 = 真的在执行任务）
-        # 落盘与验证的先后关系只用**本次 run** 的事实：写盘把 verified 清零，验证类调用置真。
+        # 用例义务的账只用**本次 run** 的事实，且按栈拆开（ADR-0098）：
+        #   changed_arms      写过该栈的行为文件（欠账）
+        #   test_touched      写过该栈的用例文件（可抵账，写进文件就是事实、不清零）
+        #   tested_after_write 该栈测试档返回过 ok=True（可抵账；该栈之后再写行为文件即作废）
         # 跨 run 累积会让上一轮的自检给这一轮的改动背书，正是补催要防的那类假绿。
-        write_seen = False
-        verified_after_write = False
+        changed_arms: set[str] = set()
+        test_touched: set[str] = set()
+        tested_after_write: set[str] = set()
         verify_retries = 0
         for _round in rounds:
             if cancel.is_set():
@@ -797,14 +834,23 @@ class AgentRunner:
                     await self._note_tool_metric(session_id, name, result,
                                                  int((time.perf_counter() - started) * 1000),
                                                  _round)
-                    # 落盘/验证记账：只在工具**没有失败**时改状态（ToolError 会变成 ok=False 的
-                    # 正常结果，写失败的文件不该欠下一笔验证账）。
+                    # 用例义务记账（ADR-0098）：只在工具**没有失败**时改状态（ToolError 会变成
+                    # ok=False 的正常结果，写失败的文件不该欠下一笔用例账）。
                     if isinstance(result, dict) and result.get("ok") is not False:
                         if name in _WRITE_TOOLS:
-                            write_seen = True
-                            verified_after_write = False
-                        elif name in _VERIFY_TOOLS:
-                            verified_after_write = True
+                            for p in _write_paths(name, exec_args):
+                                arm, is_spec = _test_ledger.classify_write(p)
+                                if arm is None:
+                                    continue
+                                if is_spec:
+                                    test_touched.add(arm)      # 补了用例：写进文件就是事实，不清零
+                                else:
+                                    changed_arms.add(arm)      # 改了行为：欠账，且该栈的已验作废
+                                    tested_after_write.discard(arm)
+                        elif name == "run_check":
+                            arm = _test_ledger.arm_of(result.get("preset"))
+                            if arm is not None and result.get("ok"):
+                                tested_after_write.add(arm)    # 被拒跑 ok=False 不算跑过
                     # 凭据遮断（Ticket 010 第五出口）：tool_result 落库 / WS 推送走净化版，
                     # 但**当轮回注模型仍用原文**——read_file 的真实内容必须进 messages，
                     # 否则模型看不到文件、edit_file 构造不出 old_string。平台侧库/事件不留
@@ -849,15 +895,21 @@ class AgentRunner:
                                session_id, len(unfinished), stop_retries, _STOP_REPLY_RETRIES)
                 messages.append({"role": "user", "content": _stop_reply_nudge(unfinished)})
                 continue
-            # 清单勾完、正文也齐了，但整个 run 没验过：补催一次让它去看真实结果。
+            # 清单勾完、正文也齐了，但改过行为面却没留下对应用例：补催一次点名缺哪一栈。
             # 门只在应用工作区生效——非应用工作区压根没挂 run_check，催它等于逼它烧一轮无果的调用；
-            # read_only（群问答）的名单里没有写工具，天然走不到这里。催满即放行，不做硬闸。
-            if (app and not self.read_only and work_seen and write_seen
-                    and not verified_after_write and verify_retries < _VERIFY_NUDGE_RETRIES):
+            # read_only（群问答）的名单里没有写工具，天然走不到这里；导入工程不在预设覆盖内
+            # （ADR-0095），催它同样是空转。催满即放行，不做硬闸。
+            arms = _arms_of(app)
+            missing = [a for a in ("backend", "frontend")
+                       if a in changed_arms and a in arms
+                       and a not in tested_after_write and a not in test_touched]
+            if (app and not self.read_only and work_seen and missing
+                    and verify_retries < _VERIFY_NUDGE_RETRIES):
                 verify_retries += 1
-                logger.warning("会话 %s：本轮落盘改过文件却无任何可观测验证，补催 %s/%s",
-                               session_id, verify_retries, _VERIFY_NUDGE_RETRIES)
-                messages.append({"role": "user", "content": _verify_nudge()})
+                logger.warning("会话 %s：本轮改过行为面（%s）却无用例/测试档兜底，补催 %s/%s",
+                               session_id, "/".join(missing), verify_retries,
+                               _VERIFY_NUDGE_RETRIES)
+                messages.append({"role": "user", "content": _test_obligation_nudge(missing)})
                 continue
             return
         raise RuntimeError(f"已达到最大工具轮数（{max_rounds}）")

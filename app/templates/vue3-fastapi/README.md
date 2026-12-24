@@ -16,6 +16,8 @@ zerocode 应用（小型 · Vue3 + FastAPI）。
 测试在 `backend/tests/`：`run_check(preset=backend_test)` 跑的就是它——先重放结构轨与数据轨，
 测的是真实库上的真实行为。`tests/test_notes_api.py` 走完整 HTTP 入口，`tests/test_notes_service.py`
 只验规则本身（repository 替成探针，不连库）。
+前端在 `frontend/src/`（`*.spec.js`，vitest + happy-dom，接口用 `vi.mock` 挡住）：
+`run_check(preset=frontend_test)` 跑的就是它（与 `npm test` 同一条命令）；`App.spec.js` 是样板。
 
 ## 变更纪律
 

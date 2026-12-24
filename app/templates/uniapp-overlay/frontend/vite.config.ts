@@ -16,6 +16,10 @@ export default defineConfig({
       ],
     }),
   ],
+  // 前端用例（run_check 的 frontend_test 档跑的就是这一层）：happy-dom 给 DOM，
+  // 不连后端也不起浏览器。本文件对移动栈**后置覆盖** springboot 层同名文件，
+  // 两处都要带 test 段，漏一处移动栈渲染产物就静默丢配置。
+  test: { environment: 'happy-dom' },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),

@@ -237,8 +237,11 @@ def test_prompt_carries_backend_depth_rules():
 
 
 def test_prompt_requires_observation_before_closing():
-    """规则 12：改过后端要留一次可观测证据；补不了就说清没验到什么，而不是静默收尾。"""
+    """规则 12：改过行为面就要留对应用例（按栈，ADR-0098）；补不了就说清没验到什么，
+    而不是静默收尾。"""
     p = build_system_prompt("/ws", "2026-12-24")
-    assert "run_check(backend_test)" in p
+    assert "run_check(preset=backend_test)" in p
+    assert "run_check(preset=frontend_test)" in p
+    assert "改了行为面就要留下对应用例" in p
     assert "编译过" in p and "行为对" in p
     assert "不要静默收尾" in p

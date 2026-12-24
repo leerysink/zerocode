@@ -16,7 +16,8 @@ zerocode 应用（小型 · Vue3 + Express 5 + TypeScript）。
   `node dist/index.js`，容器内监听 8000。测试 `npm test`（vitest）——
   `run_check(preset=backend_test)` 跑的就是它。
 - `frontend/` —— Vue3 + ant-design-vue（Vite）。dev 代理 `/api → http://backend:8000`，
-  发布后由 `nginx.conf` 反代同一个 upstream。
+  发布后由 `nginx.conf` 反代同一个 upstream。前端用例在 `frontend/src/*.spec.js`
+  （vitest + happy-dom，接口 `vi.mock` 挡住），`run_check(preset=frontend_test)` 跑 `npm test`。
 - `schema/schema.sql` —— 表结构的**唯一真相**（声明式、幂等、可重放）。
 - `sqlchange/` —— 数据轨（仅种子/回填/刷值）：顶层公共段 + `dev/` + `prod/` 两个环境段。
 

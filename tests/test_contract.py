@@ -402,3 +402,31 @@ def test_imported_contract_says_backend_test_does_not_cover_it(tmp_path):
     assert "导入工程不在覆盖范围" in c
     assert "不要为了跑测试往别人工程里新增平台约定" in c
     assert "requirements-dev.txt" not in c and "vitest" not in c
+
+
+# ==== 前端测试档与用例义务条款（规格 2026-12-24 US-22，ADR-0098）====
+
+def test_contract_carries_the_frontend_test_clause_and_mobile_exception(tmp_path):
+    """后端栈的契约 4) 段：前端改动跑 frontend_test、缺基建怎么补、移动 uni-app 不在覆盖内。
+
+    这三句是模型决定「改完前端该做什么」的唯一来源——漏一句就会出现「界面改了只开预览页
+    看一眼」的旧形状（软催只在收口前兜一次，补不回来契约没教它的事）。
+    """
+    c = _contract(tmp_path, META_NODE)
+    assert "frontend_test" in c and "frontend/src/" in c and "vitest" in c
+    assert "frontend/mobile/" in c and "不在 `run_check` 覆盖内" in c
+    assert "二选一即算验过" in c
+
+
+def test_static_contract_carries_both_frontend_presets(tmp_path):
+    """static 栈没有 backend_test：契约要把 typecheck + frontend_test 双档讲全并给补基建指引。"""
+    c = _contract(tmp_path, META_STATIC)
+    assert "frontend_typecheck" in c and "frontend_test" in c
+    assert "vitest" in c and "*.spec.js" in c
+    assert "backend_test" not in c.replace("没有 `backend_test` 预设", "")
+
+
+def test_imported_contract_still_says_presets_do_not_cover_imported(tmp_path):
+    """导入工程的豁免口径不变：预设按平台栈写死，导入工程不在覆盖范围内。"""
+    got = _imported(tmp_path)
+    assert "导入工程不在覆盖范围内" in got

@@ -25,7 +25,9 @@ zerocode 大型应用（Vue3 + Spring Boot 3.2.5 管理后台），自带登录 
 
 ## 目录
 
-- `frontend/` — Vue3 + TS + ant-design-vue；开发期由 vite 代理 `/api` → 后端容器
+- `frontend/` — Vue3 + TS + ant-design-vue；开发期由 vite 代理 `/api` → 后端容器。
+  前端用例在 `frontend/src/**/*.spec.ts`（vitest + happy-dom），`run_check(preset=frontend_test)`
+  跑 `npm test`；样板见 `frontend/src/utils/menuPath.spec.ts`。
 - `backend/` — Spring Boot 3.2.5，包名固定 `com.zerocode.app`
 - `schema/schema.sql` — **结构真相**（声明式目标态，每次预览/发布前全量重放）→ 细则见 `schema/README.md`
 - `sqlchange/` — **数据轨**（幂等种子与回填，一经应用不得回改）→ 细则见 `sqlchange/README.md`

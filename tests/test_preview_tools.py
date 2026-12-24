@@ -1202,7 +1202,7 @@ async def test_no_command_execution_tool_exists(tmp_path):
     check = registry.spec_of("run_check").schema["function"]["parameters"]
     assert set(check["properties"]) == {"preset"}
     assert check["properties"]["preset"]["enum"] == [
-        "frontend_typecheck", "backend_compile", "backend_test"]
+        "frontend_typecheck", "backend_compile", "backend_test", "frontend_test"]
     ctx = ToolContext(root=tmp_path, session_id=1, session_factory=None, send=None)
     for forbidden in ("exec", "terminal", "run_command", "preview_stop"):
         with pytest.raises(ToolError):

@@ -233,8 +233,10 @@ _RUN_CHECK = _fn(
     "run_check",
     "在一次性容器里跑平台写死的自检项（只报告，不阻断发布）："
     "frontend_typecheck 前端类型/编译检查；backend_compile 后端编译；"
-    "backend_test 跑工程自己的后端测试（会先重放迁移，测的是真实库上的行为）。不能传命令或参数",
-    {"preset": {"type": "string", "enum": ["frontend_typecheck", "backend_compile", "backend_test"],
+    "backend_test 跑工程自己的后端测试（会先重放迁移，测的是真实库上的行为）；"
+    "frontend_test 跑工程自己的前端用例（vitest，不连库）。不能传命令或参数",
+    {"preset": {"type": "string", "enum": ["frontend_typecheck", "backend_compile",
+                                           "backend_test", "frontend_test"],
                 "description": "检查项（平台写死的白名单，见 ADR-0046）"}},
     ["preset"])
 

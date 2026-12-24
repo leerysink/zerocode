@@ -132,8 +132,8 @@ const STUBS = {
 // 仪表卡批量取数的默认桩：空 items（数据带走进「未采集」路径），单条用例传 summaryOf 覆盖。
 const summaryOf = (items, win = '1h') => ({ data: { window: win, items } })
 
-async function mountView(summary) {
-  mocks.api.listApps.mockResolvedValue({ data: APPS })
+async function mountView(summary, apps = APPS) {
+  mocks.api.listApps.mockResolvedValue({ data: apps })
   mocks.api.appMetricsSummary.mockResolvedValue(summary || summaryOf([]))
   const wrapper = mount(AppsView, { global: { stubs: STUBS } })
   await flushPromises()
@@ -1538,5 +1538,54 @@ describe('导入现有项目入口（票 003）', () => {
     await flushPromises()
     expect(mocks.antd.message.error).toHaveBeenCalledWith(expect.stringContaining('入口服务'))
     expect(w.findComponent(ImportWizard).exists()).toBe(true)
+  })
+})
+
+// 测试徽章（规格 2026-12-24 §2.6，ADR-0098）：卡片只渲染，判定全在 utils/testBadge。
+// 这里钉的是「接线」——四态文案上卡、hover 带明细、导入应用不亮。四态本身由 testBadge.test.js 覆盖。
+describe('AppsView 测试徽章', () => {
+  const arm = (over = {}) => ({ passed: null, exit_code: null, tested_at: null, stale: false, ...over })
+  const withStatus = (over) => [{
+    id: 1, name: '甲', slug: 'aaa', stack: 'vue3-fastapi', scale: 'small', dev_port: 8301,
+    prod_port: 8401, status_dev: 'stopped', status_prod: 'running', current_version: null,
+    preview_url: 'http://10.0.1.25:8301', workspace_id: 11, ...over,
+  }]
+
+  const tags = (w) => w.findAll('.stub-a-tag').filter((t) => t.text().startsWith('测试'))
+
+  it('跑过测试档时卡片标题栏亮出前后端两臂', async () => {
+    const w = await mountView(null, withStatus({
+      test_status: { backend: arm({ passed: true, exit_code: 0 }), frontend: arm({ passed: false, exit_code: 1 }) },
+    }))
+    const badge = tags(w)[0]
+    expect(badge.text()).toContain('后端✓')
+    expect(badge.text()).toContain('前端✗')
+    expect(badge.attributes('color')).toBe('red')
+  })
+
+  it('hover 逐栈给出状态与时间，过期说明保留上次结果', async () => {
+    const w = await mountView(null, withStatus({
+      test_status: {
+        backend: arm({ passed: true, stale: true, tested_at: '2026-12-24T02:00:00+00:00' }),
+        frontend: arm(),
+      },
+    }))
+    const title = tags(w)[0].attributes('title')
+    expect(title).toContain('后端：已过期（上次通过')
+    expect(title).toContain('前端：未跑')
+  })
+
+  it('导入应用没有 test_status，不亮徽章', async () => {
+    const w = await mountView(null, withStatus({ stack: 'imported', origin: 'imported', test_status: null }))
+    expect(tags(w)).toHaveLength(0)
+  })
+
+  it('共享列表卡片同形渲染', async () => {
+    // 默认自有列表 APPS 全都没有 test_status（不亮徽章），所以页面上出现徽章就只可能来自共享卡
+    mocks.api.listSharedApps.mockResolvedValue({ data: withStatus({
+      name: '共享甲', test_status: { backend: arm({ passed: true }), frontend: arm() },
+    }) })
+    const w = await mountView()
+    expect(w.text()).toContain('测试 后端✓')
   })
 })

@@ -201,3 +201,38 @@ def test_template_files_are_strict_utf8_or_known_resource():
             elif b"{{" in raw:
                 offenders.append(f"{rel}：资源件里含 {{{{ 字节，渲染器不会替换它")
     assert offenders == []
+
+
+# ---------- 前端用例基建（run_check 的 frontend_test 档，规格 2026-12-24 / ADR-0098）----------
+
+def test_springboot_frontend_ships_vitest_infra():
+    """`frontend_test` 的三条前置随模板交付：test 脚本、vitest 2.x 依赖、一条真断言的样板。
+
+    `frontend/Dockerfile` 用的是 `npm ci`，所以锁文件必须同步带上这几个 devDeps——否则 prod 镜像
+    构建当场红在「package.json 与 package-lock.json 不匹配」，而自检档根本跑不到那一步。
+    """
+    pkg = json.loads((TEMPLATE / "frontend" / "package.json").read_text(encoding="utf-8"))
+    assert pkg["scripts"]["test"] == "vitest run"
+    dev = pkg["devDependencies"]
+    assert dev["vitest"].startswith("^2"), dev["vitest"]          # Node 20 装得上（ADR-0095 同条）
+    assert dev["@vue/test-utils"].startswith("^2"), dev["@vue/test-utils"]
+    assert "happy-dom" in dev, sorted(dev)
+    lock = json.loads((TEMPLATE / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
+    for dep in ("vitest", "@vue/test-utils", "happy-dom"):
+        assert f"node_modules/{dep}" in lock["packages"], dep
+    vite = (TEMPLATE / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+    assert "environment: 'happy-dom'" in vite
+
+
+def test_springboot_sample_spec_is_a_real_unit_and_typechecks():
+    """TS 栈的样板走纯逻辑单元（菜单路径拼接）：不挂路由/pinia，模型改一处就能跑。
+
+    它同时被 `vue-tsc` 覆盖（tsconfig include 了 `src/**/*.ts`），所以类型必须是真类型——
+    写 `any` 会让 frontend_typecheck 与 frontend_test 给出互相矛盾的结论。
+    """
+    spec = TEMPLATE / "frontend" / "src" / "utils" / "menuPath.spec.ts"
+    src = spec.read_text(encoding="utf-8")
+    assert spec.is_file()
+    assert "import type { MenuItem } from '@/store/user'" in src
+    assert ": MenuItem" in src and "any" not in src
+    assert "expect(" in src and "not.toThrow" in src

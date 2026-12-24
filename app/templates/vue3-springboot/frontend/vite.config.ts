@@ -16,6 +16,9 @@ export default defineConfig({
       ],
     }),
   ],
+  // 前端用例（run_check 的 frontend_test 档跑的就是这一层）：happy-dom 给 DOM，
+  // 不连后端也不起浏览器——接口一律在用例里 mock。
+  test: { environment: 'happy-dom' },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
