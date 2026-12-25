@@ -25,7 +25,10 @@ def app_tree(tmp_path):
                 # 裁定（B1c 后）：上传件算运行时数据，不进包也不进指纹
                 "backend/uploads/2026/09/avatar.png",
                 # HBuilderX 的打包产物：可重新生成，不该进包或参与 source_hash
-                "frontend/mobile/unpackage/dist/build/app-plus/app.apk"):
+                "frontend/mobile/unpackage/dist/build/app-plus/app.apk",
+                # 工作区版本线（ADR-0099）：对象库既不该进包，也不该参与指纹
+                ".git/HEAD", ".git/config", ".git/index", ".git/objects/ab/cdef1234567890",
+                ".git/logs/HEAD", ".git/refs/heads/master"):
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"# {rel}\n", encoding="utf-8", newline="")
@@ -192,6 +195,38 @@ def test_docs_are_process_artifacts_and_stay_out_of_the_package(app_tree):
     h = packages.source_hash(app_tree)
     (app_tree / "docs" / "adr" / "0002-more.md").write_text("# 又一版\n", encoding="utf-8", newline="")
     assert packages.source_hash(app_tree) == h, "补一份文档不该被判成分叉"
+
+
+def test_git_objects_never_enter_the_package(app_tree):
+    """工作区版本线（ADR-0099）：`.git/` 整棵是平台写的版本对象，不是应用内容。
+
+    漏掉它的后果不是「包大了点」：`_iter_src` 用 `rglob("*")` 逐文件判定，而每轮自动提交都会
+    写新对象与 reflog，于是 `source_hash` 每轮都变——下一次发布平白报「源码分叉」。
+    """
+    rels = [rel for rel, _ in packages._iter_src(app_tree)]
+    assert not any(r.startswith(".git/") for r in rels), "包里有版本线对象库"
+
+
+def test_source_hash_ignores_git_churn(app_tree):
+    """自动提交前后指纹逐字相等——这才是「不误报分叉」的真判据。"""
+    h = packages.source_hash(app_tree)
+    git = app_tree / ".git"
+    (git / "objects" / "cd" / "e789").parent.mkdir(parents=True, exist_ok=True)
+    (git / "objects" / "cd" / "e789").write_text("# new commit\n", encoding="utf-8", newline="")
+    (git / "logs" / "HEAD").write_text("# appended reflog\n", encoding="utf-8", newline="")
+    (git / "index").write_text("# rewritten index\n", encoding="utf-8", newline="")
+    assert packages.source_hash(app_tree) == h, "版本线自身的变化不该算作源码分叉"
+    # 反向锚：源码变化仍要算数，否则上面那条是被「整体不指纹」蒙过去的假绿
+    (app_tree / "backend" / "app" / "main.py").write_text("# changed\n", encoding="utf-8", newline="")
+    assert packages.source_hash(app_tree) != h
+
+
+def test_dotgit_lookalikes_stay_in_the_package(app_tree):
+    """按名屏蔽只吃恰好 `.git`：`.gitlab-ci.yml`、`.gitkeep` 是作者文件，不能顺手藏掉。"""
+    for rel in (".gitlab-ci.yml", "frontend/.gitkeep"):
+        (app_tree / rel).write_text("# author file\n", encoding="utf-8", newline="")
+    rels = [rel for rel, _ in packages._iter_src(app_tree)]
+    assert ".gitlab-ci.yml" in rels and "frontend/.gitkeep" in rels
 
 
 def _md5(p):

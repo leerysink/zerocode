@@ -1161,6 +1161,20 @@ def test_backend_dockerfile_workdir_follows_the_deploy_root_arg(fake_repo):
     assert "/opt/zerocode" not in dockerfile
 
 
+def test_backend_image_carries_git_for_the_workspace_version_line(fake_repo):
+    """工作区版本线（ADR-0099）要求后端容器里有 git 二进制。
+
+    漏装的表现很阴：单测在宿主跑（宿主本来有 git）全绿，装到客户机上每次自动提交都静默降级，
+    用户直到想回滚那天才发现根本没有历史。因此这里钉两件事：装了，且没有为它新开 apt 层
+    （新开一层会把已经 rm 掉的 lists 再拉回来，白增镜像体积）。
+    """
+    dockerfile = _build(fake_repo)["out"] / "backend/Dockerfile"
+    text = dockerfile.read_text(encoding="utf-8")
+    assert re.search(r"apt-get install -y --no-install-recommends [^\n]*\bgit\b", text), \
+        "后端镜像没装 git：版本线在交付形态下会全程降级"
+    assert text.count("apt-get update") == 2, "git 应与 docker CLI 复用同一次 apt 安装，别新开层"
+
+
 def test_deploy_root_is_overridable_at_runtime_but_single_sourced(fake_repo):
     """边界（ADR-0034 推翻 ADR-0013 的取值时机）：部署根可由运行期 .env 换，但只能有一个来源。
 

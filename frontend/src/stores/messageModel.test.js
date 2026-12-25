@@ -459,3 +459,16 @@ describe('变更详情的记录 id 随归一化留下', () => {
     expect('diff_change_id' in m).toBe(false)
   })
 })
+
+describe('assistantIdOf（票 009 回到本轮之前）', () => {
+  it('历史行与实时 message_done 都带 id，但记录本体形状不变（同构红线）', async () => {
+    const { assistantIdOf } = await import('./messageModel')
+    const hist = normalizeMessages([{ id: 42, role: 'assistant', content: '好了' }])[0]
+    const live = normalizeMessages([{ id: 42, role: 'assistant', content: '好了' }])[0]
+    expect(assistantIdOf(hist)).toBe(42)
+    expect(assistantIdOf(live)).toBe(42)
+    expect(Object.keys(hist).sort()).toEqual(['content', 'role'])
+    const plain = normalizeMessages([{ role: 'assistant', content: '好了' }])[0]
+    expect(assistantIdOf(plain)).toBeNull()
+  })
+})

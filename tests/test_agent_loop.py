@@ -813,11 +813,13 @@ async def test_preview_tools_mounted_only_for_app_workspace(test_engine, tmp_pat
     sid, aid, sf = await mk_app_session(test_engine, tmp_path)
     llm = ScriptedLLM([[delta("好"), *done("好了")]])
     await mk_runner(sf, llm, Recorder()).run(sid, "起个预览", asyncio.Event())
-    assert tool_names(llm)[-13:] == ["preview_status", "preview_logs", "preview_restart",
+    assert tool_names(llm)[-15:] == ["preview_status", "preview_logs", "preview_restart",
                                      "db_query", "db_write", "preview_page",
                                      "browser_open", "browser_step", "browser_close",
                                      "release_preflight", "db_schema", "sqlchange_status",
-                                     "run_check"]
+                                     "run_check",
+                                     # 版本线写侧（ADR-0099）与其余应用级工具同闸同尾
+                                     "git_checkpoint", "git_revert"]
     assert "<app_diagnostics>" in llm.received[0][0]["content"]
     assert "<app_checks>" in llm.received[0][0]["content"]
     assert "<preview>" in llm.received[0][0]["content"]
@@ -840,6 +842,7 @@ async def test_no_preview_tools_without_app_row(test_engine, tmp_path):
     assert "web_fetch" in names and "web_open" in names        # 公网工具不依赖应用身份
     assert "release_preflight" not in names and "sqlchange_status" not in names
     assert "run_check" not in names
+    assert "git_checkpoint" not in names and "git_revert" not in names   # 版本线同样只随应用挂载
     assert "<preview>" not in llm.received[0][0]["content"]
     assert "<app_diagnostics>" not in llm.received[0][0]["content"]
     assert "<app_checks>" not in llm.received[0][0]["content"]

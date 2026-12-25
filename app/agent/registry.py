@@ -111,6 +111,18 @@ _REVERT_CHANGE = _fn(
     ("回滚某路径在本会话内最近一次改动（把当时的原文写回）。"
      "磁盘当前内容与该记录不符时拒绝，避免覆盖之后的改动；撤销新建会把文件删掉"),
     {"path": {"type": "string", "description": "要回滚的文件相对路径"}}, ["path"])
+# 版本线写侧（ADR-0099）：只暴露语义与提交号，命令面与 argv 一律不进模型视野。
+_GIT_CHECKPOINT = _fn(
+    "git_checkpoint",
+    "把工作区当前状态存进版本线（动手前先存一版）。平台执行 git，你只给说明文字。",
+    {"label": {"type": "string", "description": "这一版的说明（如「改登录之前」）"}})
+_GIT_REVERT = _fn(
+    "git_revert",
+    ("把工作区回滚到指定提交（整仓或单个文件）。平台执行，生成一条新提交、不删历史；"
+     "不影响数据库，prod 需重新发布才变化。提交号用 run_shell 跑只读 git 命令查。"),
+    {"sha": {"type": "string", "description": "目标提交号（git log 里的短/长 sha）"},
+     "path": {"type": "string", "description": "可选：只回滚这一个文件（工作区相对路径）"}},
+    ["sha"])
 _ASK_USER = _fn(
     "ask_user",
     ("当需求不明确、有多种实现方案或信息缺失时，向用户提一个问题；"
@@ -492,6 +504,14 @@ SPECS: tuple[ToolSpec, ...] = (
     ToolSpec("run_check", _RUN_CHECK, "check", scope=SCOPE_APP,
              handler_ref=("app.agent.check_tools", "run_check_tool"),
              pass_name=True, result_policy=CHECK_POLICY),
+    # 版本线写侧（ADR-0099）：语义化工具、与写盘面同确认档；只挂应用工作区，
+    # 不进子 run 白名单与 IM 问答名单——那两条通道没有确认交互，群成员消息属不可信输入（ADR-0091）。
+    ToolSpec("git_checkpoint", _GIT_CHECKPOINT, "git", scope=SCOPE_APP, confirm=CONFIRM_WRITE,
+             handler_ref=("app.agent.git_tools", "git_checkpoint_tool"),
+             result_policy=SMALL_POLICY),
+    ToolSpec("git_revert", _GIT_REVERT, "git", scope=SCOPE_APP, confirm=CONFIRM_WRITE,
+             handler_ref=("app.agent.git_tools", "git_revert_tool"),
+             result_policy=SMALL_POLICY),
 )
 
 SPEC_BY_NAME: dict[str, ToolSpec] = {spec.name: spec for spec in SPECS}

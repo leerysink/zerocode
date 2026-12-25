@@ -34,7 +34,8 @@ frontend/              Vue 3 单页应用（views：ChatView / AppsView / StoreV
 gateway/               中央 OpenResty 网关：通配域名 HTTPS 终止 + routes.json 动态路由
   lua/                 按 mtime 刷新路由缓存的 lua 脚本
   certs/               自签通配证书（gitignore 排除，不入库）
-apps/                  AI 生成的应用工作区（每台机器各自生成，已 gitignore，不入库）
+apps/                  AI 生成的应用工作区（每台机器各自生成，已 gitignore，不入库；
+                       每个工作区自带 git 版本线，见 ADR-0099）
 changelog/             平台自身 DDL/DML，V<YYYYMMDD>_<序号>_<说明>.sql，启动时自动迁移
 docs/superpowers/
   plans/               施工计划
@@ -226,7 +227,8 @@ origin  https://gitee.com/leerys/zerocode.git
 - 端口：后端 `8100`，前端 Vite dev `8082`，PG 宿主 `5433`；数据库可用环境变量 `ZEROCODE_DATABASE_URL` 覆盖。
 - DDL/DML 一律走 `changelog/V<YYYYMMDD>_<序号>_<说明>.sql`，应用启动时自动迁移。
 - 测试：`.venv\Scripts\python.exe -m pytest tests -v`（测试库 `zerocode_test`）；前端 `npx vitest run`（在 `frontend/` 下）。
-- `apps/` 与 `frontend/dist/` 是生成物，已在 `.gitignore`，不入库。
+- `apps/` 与 `frontend/dist/` 是生成物，已在 `.gitignore`，不入库；但 `apps/<slug>` 内部各有自己的
+  `.git` 版本线（平台自动提交，ADR-0099），宿主上可直接 `git log` 查看。
 - 提交只显式列文件（`git add <路径>`），不用 `git add -A`；提交前确认目标文件 `git diff HEAD` 为空，避免把无关的在途改动混进同一个提交。
 
 ## 领域术语

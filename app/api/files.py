@@ -325,6 +325,58 @@ async def files_save(request: Request, body: SaveIn):
             return JSONResponse(status_code=409, content={
                 "detail": "文件已被其他改动，请重新加载后再保存", "mtime_ns": str(current)})
     f.parent.mkdir(parents=True, exist_ok=True)
+    # 工作区版本线（ADR-0099 / 票 012）：存量应用首次写盘前补建仓库与基线——
+    # 必须在写盘**之前**建库，基线才能等于改动前的磁盘状态。旁路，失败不阻断保存。
+    try:
+        from app.services import workspace_git as _ws_git
+        await _ws_git.ensure_repo(root)
+    except Exception:
+        pass
     # newline='' 字节保真，避免 Windows 行尾翻转污染目标文件
     f.write_text(body.content, encoding="utf-8", newline="")
+    # 手动保存也进版本线，debounce 合并成一条「手动保存」提交。旁路：登记失败不许把保存打成 500。
+    try:
+        from app.services import workspace_git as _ws_git
+        _ws_git.mark_save(root, actor=(request.state.actor or {}).get("nickname"))
+    except Exception:
+        pass
     return {"ok": True, "mtime_ns": str(f.stat().st_mtime_ns)}
+
+
+class GitRevertIn(BaseModel):
+    workspace_id: int
+    sha: str
+    path: str | None = None
+
+
+@router.get("/fs/git/log")
+async def fs_git_log(request: Request, workspace_id: int, limit: int = 50, offset: int = 0):
+    """工作区版本线（ADR-0099）：读面放行被共享者（与文件浏览同口径）。"""
+    from app.services import workspace_git as _ws_git
+    root = await _root_of(request, workspace_id)
+    return await _ws_git.history(root, limit=limit, offset=offset)
+
+
+@router.get("/fs/git/diff")
+async def fs_git_diff(request: Request, workspace_id: int, sha: str, path: str | None = None):
+    from app.services import workspace_git as _ws_git
+    root = await _root_of(request, workspace_id)
+    res = await _ws_git.diff(root, sha, path)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("detail") or "读取 diff 失败")
+    return res
+
+
+@router.post("/fs/git/revert")
+async def fs_git_revert(request: Request, body: GitRevertIn):
+    """源码回滚 = revert 式新提交；不影响数据库，prod 需重新发布（ADR-0099）。"""
+    from app.services import workspace_git as _ws_git
+    root = await _root_of(request, body.workspace_id, owner_only=True)
+    if body.path:
+        from app.deploy.guard import is_protected
+        if is_protected(root, body.path):
+            raise HTTPException(403, "app.json 与 deploy/ 由平台管理，不可回滚")
+    res = await _ws_git.revert(root, body.sha, body.path)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("detail") or "回滚失败")
+    return res

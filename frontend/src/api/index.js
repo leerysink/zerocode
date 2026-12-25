@@ -50,6 +50,12 @@ export const tree = (workspaceId) => http.get('/fs/tree', { params: { workspace_
 export const readFile = (workspaceId, path) =>
   http.get('/files/read', { params: { workspace_id: workspaceId, path } })
 export const saveFile = (data) => http.put('/files/save', data) // {workspace_id, path, content}
+// 工作区版本线（ADR-0099）：读面被共享者可用，回滚仅所有者（后端 owner_only 判权）。
+export const gitLog = (workspaceId, params = {}) =>
+  http.get('/fs/git/log', { params: { workspace_id: workspaceId, ...params } })
+export const gitDiff = (workspaceId, sha, path) =>
+  http.get('/fs/git/diff', { params: { workspace_id: workspaceId, sha, ...(path ? { path } : {}) } })
+export const gitRevert = (data) => http.post('/fs/git/revert', data) // {workspace_id, sha, path?}
 // 内置「类桌面」文件管理器：单层列目录（相对 posix 路径，根为空串）与调起后端本机文件管理器。
 // 下载不走 axios，直接拼 <a href>（见 utils/fsNav.downloadUrl）。
 export const listDir = (workspaceId, path) =>

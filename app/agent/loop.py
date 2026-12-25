@@ -30,6 +30,7 @@ from app.services import compaction_service as _comp
 from app.services import memory_service as _mem
 from app.services import test_result_service as _test_ledger
 from app.services import tool_metric_service as _tool_metric
+from app.services import workspace_git as _workspace_git
 from app.deploy.manifest import IMPORTED_STACK
 from app.services.message_service import add_message
 from app.services.session_title_service import ensure_session_title
@@ -72,6 +73,9 @@ def _stop_reply_nudge(unfinished: list[dict]) -> str:
 _VERIFY_NUDGE_RETRIES = 1
 # 落盘面：写过才欠账。revert_change 也算——它把文件改回了另一个版本，同样要看一眼结果。
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "move_file", "revert_change"})
+# 版本线（ADR-0099）要盯的写面：比用例义务那份宽——下载覆盖与沙箱产物落盘同样改了工作区，
+# 只是它们不产生可回填的原文，正因为如此才更需要一个版本点。
+_SNAPSHOT_TOOLS = _WRITE_TOOLS | {"web_download", "import_artifact"}
 # 各栈有哪几臂可测：static 没有后端（也没有 backend_test 档），其余栈前后端都算。
 # imported 栈整体不判（run_check 预设不覆盖导入工程，ADR-0095）。
 _ARMS_BY_STACK = {"static": frozenset({"frontend"})}
@@ -221,6 +225,30 @@ def _normalize_questions(args: dict) -> list[dict]:
         return [_normalize_question(one)]
     raise ToolError("缺少 question")
 
+
+async def snapshot_on_run_close(ctx, *, outcome: str, message_id=None) -> dict | None:
+    """run 收口时给工作区版本线落一条快照（ADR-0099）。
+
+    三条出口（正常 / 取消 / 报错）都走这里，「用户点了停止，已落盘的改动没有版本点」这个老缺口
+    才真的补上。整段吞异常并只记日志：版本线挂了不许影响对话——客户端等的是 status 帧。
+    """
+    if ctx is None or not getattr(ctx, "root", None):
+        return None                      # 非应用会话（技能/记忆类）没有工作区
+    if not (ctx.run_state or {}).get("ws_written"):
+        return None                      # 纯读的一轮不留版本点
+    try:
+        res = await _workspace_git.snapshot(Path(ctx.root), kind="run",
+                                           session_id=ctx.session_id, message_id=message_id,
+                                           outcome=outcome)
+        if not res.get("ok"):
+            logger.warning("工作区版本线未落快照 session=%s：%s",
+                           ctx.session_id, res.get("detail") or res.get("reason"))
+        return res
+    except Exception:
+        logger.exception("工作区版本线收口异常 session=%s", getattr(ctx, "session_id", "?"))
+        return None
+
+
 class AgentRunner:
     def __init__(self, session_factory, llm, config_provider, send, ask, confirm, pop_pending=None,
                  deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None, read_only=False):
@@ -324,6 +352,7 @@ class AgentRunner:
         status = "idle"
         outcome = "completed"
         self._tool_ctx = None      # 每个 run 重新绑定：收口只认本次 run 的会话
+        self._last_msg_id = None   # 本轮最后一条 assistant 消息 id：喂给版本线当 trailer（004）
         try:
             await self._inner(session_id, user_text, cancel, attachment_ids)
         except _Cancelled:
@@ -350,6 +379,9 @@ class AgentRunner:
             # 沙箱产物目录收口（ADR-0066 决策 8）：scratch 活到 run 结束供 import_artifact 取，
             # 三条出口都要清，否则宿主临时目录会攒成泄漏。内部 ignore_errors，不抛。
             cleanup_run_scratch(self._tool_ctx)
+            # 工作区版本线收口（ADR-0099）：三条出口都要落一条，内部全吞。
+            await snapshot_on_run_close(self._tool_ctx, outcome=outcome,
+                                        message_id=self._last_msg_id)
             self.last_outcome = outcome
         return status
 
@@ -772,9 +804,11 @@ class AgentRunner:
                 persisted_calls, _ = redact_sensitive_step_args(
                     sanitized_calls, ctx.run_state.get("browser_refs"))
                 final["tool_calls"] = persisted_calls
-                await add_message(self.sf, session_id, "assistant", content=final.get("content"),
-                                  reasoning=final.get("reasoning"),
-                                  tool_args={"tool_calls": persisted_calls})
+                _row = await add_message(self.sf, session_id, "assistant",
+                                         content=final.get("content"),
+                                         reasoning=final.get("reasoning"),
+                                         tool_args={"tool_calls": persisted_calls})
+                self._last_msg_id = _row.get("id") if isinstance(_row, dict) else None
                 messages.append({"role": "assistant", "content": final.get("content"),
                                  "tool_calls": sanitized_calls})
                 # 轮次收口：本轮的文字必须在派发工具**之前**固化下发。上面那行已经把它存进库了，
@@ -782,7 +816,8 @@ class AgentRunner:
                 # 被直接抹掉，表现为「问答结束后，提问前那段说明消失了」，而刷新页面又回来。
                 # content 为空则不发：发了前端会 push 一条空 assistant 消息，实时与历史条数就此叉开。
                 if final.get("content"):
-                    await self.send({"type": "message_done", "content": final["content"]})
+                    await self.send({"type": "message_done", "content": final["content"],
+                                     "id": self._last_msg_id})
                 # 结构被遮断原样保留（id/type/name 不变、只改 arguments），按位次配对：
                 # exec_tc 供工具真实执行，push_tc 供前端事件展示。等长同序是配对成立的前提，
                 # 加一道廉价护栏：万一将来给遮断加了过滤分支致列表变短，在这里显式炸，
@@ -837,6 +872,8 @@ class AgentRunner:
                     # 用例义务记账（ADR-0098）：只在工具**没有失败**时改状态（ToolError 会变成
                     # ok=False 的正常结果，写失败的文件不该欠下一笔用例账）。
                     if isinstance(result, dict) and result.get("ok") is not False:
+                        if name in _SNAPSHOT_TOOLS:
+                            ctx.run_state["ws_written"] = True   # 版本线：本轮确实写过工作区
                         if name in _WRITE_TOOLS:
                             for p in _write_paths(name, exec_args):
                                 arm, is_spec = _test_ledger.classify_write(p)
@@ -879,9 +916,12 @@ class AgentRunner:
                         "常见原因是输出长度上限耗尽或上游流被提前关闭；可重新发送「继续」重试。")
                 messages.append({"role": "user", "content": _EMPTY_REPLY_NUDGE})
                 continue
-            await add_message(self.sf, session_id, "assistant", content=final.get("content"),
-                              reasoning=final.get("reasoning"))
-            await self.send({"type": "message_done", "content": final.get("content")})
+            _row = await add_message(self.sf, session_id, "assistant",
+                                     content=final.get("content"),
+                                     reasoning=final.get("reasoning"))
+            self._last_msg_id = _row.get("id") if isinstance(_row, dict) else None
+            await self.send({"type": "message_done", "content": final.get("content"),
+                             "id": self._last_msg_id})
             # 答复已出，但期间用户还在说话：不能等下一次提问才被看见 —— 答复先落库/入列，
             # 插话紧随其后，再走一轮让模型回应（队列空了就正常收工）
             messages.append({"role": "assistant", "content": final.get("content")})

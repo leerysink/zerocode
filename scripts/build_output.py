@@ -1244,6 +1244,8 @@ FROM python:3.12-slim
 {apt_block}# docker CLI + compose/buildx plugin：平台在容器内通过挂进来的 docker.sock 起应用 dev/prod 栈（ADR-0013）。
 # buildx 不能省：compose 找不到 buildx 插件会退回 classic builder，而 classic 不支持 RUN --mount=type=cache，
 # SpringBoot 模板的后端 Dockerfile 正是靠 cache mount 复用 m2 依赖，缺它直接构建失败。
+# git 不能省（ADR-0099）：应用工作区的版本线在容器内跑 git。缺它不会报错，只会让每次自动提交
+# 静默走降级分支——装机现场看不出来，直到用户想回滚那天才发现从来没有历史。
 RUN apt-get update \\
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \\
  && install -m 0755 -d /etc/apt/keyrings \\
@@ -1253,7 +1255,7 @@ RUN apt-get update \\
 {docker_repo} $(. /etc/os-release && echo $VERSION_CODENAME) stable" \\
       > /etc/apt/sources.list.d/docker.list \\
  && apt-get update \\
- && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \\
+ && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin git \\
  && rm -rf /var/lib/apt/lists/*
 
 # 部署根由 compose 的 build.args 传入（ADR-0034）；默认值是打包时烘的那个，
