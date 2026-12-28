@@ -552,14 +552,64 @@ async def test_mention_expanded_into_context(test_engine, tmp_path):
     rec = Recorder()
     runner = AgentRunner(sf, llm, cfg_provider(), rec, lambda *a, **k: asyncio.sleep(0, None), lambda *a, **k: True)
     await runner.run(sid, "请看 @a.txt", asyncio.Event())
-    # 模型收到的是展开后的 <file> 块
-    assert '<file path="a.txt">' in llm.received[0][1]["content"]
-    # 落库双份：content 原文、context_content 展开
+    # 模型收到的是「原文 + 展开后的 <file> 块」，原文永不因引用被替换
+    user_content = llm.received[0][1]["content"]
+    assert "请看 @a.txt" in user_content
+    assert '<file path="a.txt">' in user_content
+    # 落库双份：content 原文、context_content = 原文 + 展开块
     async with sf() as s:
         row = (await s.execute(sql(
             "SELECT content, context_content FROM message WHERE session_id=:i AND role='user'"),
             {"i": sid})).first()
-    assert row[0] == "请看 @a.txt" and "文件内容XYZ" in row[1]
+    assert row[0] == "请看 @a.txt"
+    assert row[1].startswith("请看 @a.txt\n\n") and "文件内容XYZ" in row[1]
+
+@pytest.mark.asyncio
+async def test_pasted_build_log_mention_tokens_do_not_eat_message(test_engine, tmp_path):
+    """事故回归：粘贴含 @/utils/request'、@dcloudio/uni-app' 的报错日志，模型必须收到完整原文。"""
+    log = ("发布失败：镜像构建失败:\n"
+           "{ publicRequest } from '@/utils/request'\n"
+           "import { clearToken, logged, bindTable } from '@/utils/store'\n"
+           "import { onLoad } from '@dcloudio/uni-app'\n")
+    llm = ScriptedLLM([done("收到")])
+    sid = await mk_session(test_engine, tmp_path)
+    sf = make_session_factory(test_engine)
+    runner = AgentRunner(sf, llm, cfg_provider(), Recorder(),
+                         lambda *a, **k: asyncio.sleep(0, None), lambda *a, **k: True)
+    await runner.run(sid, log, asyncio.Event())
+    user_content = llm.received[0][1]["content"]
+    assert user_content == log
+    assert "文件不可用" not in user_content
+    async with sf() as s:
+        row = (await s.execute(sql(
+            "SELECT content, context_content FROM message WHERE session_id=:i AND role='user'"),
+            {"i": sid})).first()
+    assert row[0] == log and row[1] is None
+
+@pytest.mark.asyncio
+async def test_steering_mention_keeps_original_and_expands_block(test_engine, tmp_path):
+    """插话同契约：误判日志原文不丢；正常 @ 引用原文 + 展开块一起进模型上下文。"""
+    (tmp_path / "a.txt").write_text("文件内容XYZ", encoding="utf-8")
+    sid = await mk_session(test_engine, tmp_path)
+    sf = make_session_factory(test_engine)
+    log = "构建失败:\nfrom '@/utils/request'\nimport x from '@dcloudio/uni-app'"
+    calls = {"n": 0}
+
+    async def _pop(session_id):
+        calls["n"] += 1
+        if calls["n"] == 2:  # 第 1 次是 _inner 预清理（messages=[] 丢弃），第 2 次是 round 0 边界
+            return [{"content": log, "attachment_ids": [], "client_msg_id": "s-log"},
+                    {"content": "看 @a.txt", "attachment_ids": [], "client_msg_id": "s-file"}]
+        return []
+
+    llm = ScriptedLLM([done("好")])
+    runner = AgentRunner(sf, llm, cfg_provider(), Recorder(),
+                         lambda *a, **k: asyncio.sleep(0, None), lambda *a, **k: True,
+                         pop_pending=_pop)
+    await runner.run(sid, "开始", asyncio.Event())
+    users = [m["content"] for m in llm.received[0] if m["role"] == "user"]
+    assert log in users
+    assert any("看 @a.txt" in c and '<file path="a.txt">' in c for c in users)
 
 @pytest.mark.asyncio
 async def test_auto_compaction_triggers(test_engine, tmp_path):
