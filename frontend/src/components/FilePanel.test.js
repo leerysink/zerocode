@@ -64,6 +64,25 @@ const MemoryPanelStub = {
   props: ['workspaceId'],
   render: () => h('div', { class: 'stub-memory' }),
 }
+// 渲染全部节点（含 children）并把节点对象交给 title 插槽：右键「引用 @」菜单靠它可观测
+const TreeStub = {
+  name: 'a-tree',
+  props: ['treeData', 'expandedKeys'],
+  emits: ['select', 'update:expandedKeys'],
+  render() {
+    const rows = []
+    const walk = (nodes) => {
+      for (const n of nodes || []) {
+        rows.push(h('div', { class: 'stub-fp-tree-node', key: n.key, 'data-key': n.key }, [
+          this.$slots.title ? this.$slots.title({ ...n }) : h('span', n.title),
+        ]))
+        if (n.children) walk(n.children)
+      }
+    }
+    walk(this.treeData)
+    return h('div', { class: 'stub-a-tree' }, rows)
+  },
+}
 const STUBS = {
   'a-layout-sider': SiderStub,
   'a-tabs': slotDiv('a-tabs'),
@@ -71,7 +90,7 @@ const STUBS = {
   'a-button': ButtonStub,
   'a-spin': slotDiv('a-spin'),
   'a-empty': slotDiv('a-empty'),
-  'a-tree': slotDiv('a-tree'),
+  'a-tree': TreeStub,
   'a-alert': AlertStub,
   'a-textarea': slotDiv('a-textarea'),
   'a-modal': slotDiv('a-modal'),
@@ -348,5 +367,67 @@ describe('FilePanel 共享只读（Ticket 007）', () => {
     const labels = wrapper.findAll('.zc-fp-toolbar')[0].findAll('button').map((b) => b.text().trim())
     expect(labels).toEqual(['刷新', '打开文件夹'])
     expect(wrapper.find('.stub-memory').exists()).toBe(true)
+  })
+})
+
+describe('FilePanel 右键引用 @（规格 2026-12-28）', () => {
+  const NODES = [
+    { name: 'src', path: 'src', type: 'dir', children: [{ name: 'a.md', path: 'src/a.md', type: 'file' }] },
+    { name: 'b.txt', path: 'b.txt', type: 'file' },
+  ]
+
+  it('右键文件弹出「引用 @」，点击后把路径交给 chat store 并关闭菜单', async () => {
+    const wrapper = await mountPanel('auto', NODES)
+    const node = () => wrapper.find('.zc-fp-node[data-path="src/a.md"]')
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+
+    await node().trigger('contextmenu')
+    expect(wrapper.find('.zc-fp-node-menu-item').text()).toBe('引用 @')
+    await wrapper.find('.zc-fp-node-menu-item').trigger('click')
+    await flushPromises()
+
+    expect(useChatStore().mentionRequest).toEqual({ path: 'src/a.md' })
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+  })
+
+  it('连续右键两个文件分别写入对应路径', async () => {
+    const wrapper = await mountPanel('auto', NODES)
+    await wrapper.find('.zc-fp-node[data-path="src/a.md"]').trigger('contextmenu')
+    await wrapper.find('.zc-fp-node-menu-item').trigger('click')
+    expect(useChatStore().mentionRequest).toEqual({ path: 'src/a.md' })
+    useChatStore().mentionRequest = null
+
+    await wrapper.find('.zc-fp-node[data-path="b.txt"]').trigger('contextmenu')
+    await wrapper.find('.zc-fp-node-menu-item').trigger('click')
+    expect(useChatStore().mentionRequest).toEqual({ path: 'b.txt' })
+  })
+
+  it('右键目录不出「引用 @」菜单', async () => {
+    const wrapper = await mountPanel('auto', NODES)
+    await wrapper.find('.zc-fp-node[data-path="src"]').trigger('contextmenu')
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+    expect(useChatStore().mentionRequest).toBe(null)
+  })
+
+  it('共享只读旁观（无输入框）：右键不出菜单', async () => {
+    const wrapper = await mountPanel('auto', NODES, { readOnly: true })
+    await wrapper.find('.zc-fp-node[data-path="b.txt"]').trigger('contextmenu')
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+  })
+
+  it('Esc 与点击菜单外关闭菜单且不写入引用', async () => {
+    const wrapper = await mountPanel('auto', NODES)
+    await wrapper.find('.zc-fp-node[data-path="b.txt"]').trigger('contextmenu')
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+
+    await wrapper.find('.zc-fp-node[data-path="b.txt"]').trigger('contextmenu')
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(true)
+    document.body.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
+    expect(useChatStore().mentionRequest).toBe(null)
   })
 })

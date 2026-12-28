@@ -81,7 +81,7 @@ describe('AdminView', () => {
     expect(w.find('[data-test="acct-unban"]').exists()).toBe(true)
   })
 
-  it('两张表各自按 10 条分页，翻页互不影响且统计仍用全量', async () => {
+  it('账号表与邀请码表各按 10 条分页，翻页互不影响且统计仍用全量', async () => {
     const manyAccounts = Array.from({ length: 13 }, (_, i) => ({
       ...accounts[i % accounts.length], id: i + 1, nickname: `账号${i + 1}`,
       banned_at: i === 12 ? '2026-11-23T05:00:00' : null,
@@ -95,30 +95,35 @@ describe('AdminView', () => {
     const w = mountView()
     await flushPromises()
 
-    const accountTable = w.find('[data-test="admin-accounts"]')
-    const inviteTable = w.find('[data-test="invite-table"]')
-    expect(accountTable.findAll('tbody tr[data-row-key]')).toHaveLength(10)
-    expect(inviteTable.findAll('tbody tr[data-row-key]')).toHaveLength(10)
-    expect(accountTable.text()).toContain('账号10')
-    expect(accountTable.text()).not.toContain('账号11')
+    // 默认停在「账号」页签：名册表可见、邀请码表尚未挂载
+    expect(w.find('[data-test="admin-accounts"]').findAll('tbody tr[data-row-key]')).toHaveLength(10)
+    expect(w.find('[data-test="admin-accounts"]').text()).toContain('账号10')
+    expect(w.find('[data-test="admin-accounts"]').text()).not.toContain('账号11')
+    expect(w.find('[data-test="invite-table"]').exists()).toBe(false)
     expect(w.find('[data-test="page-stat-账号"]').text()).toContain('13')
     expect(w.find('[data-test="page-stat-已封禁"]').text()).toContain('1')
 
-    const accountPager = w.find('[data-test="account-pagination"]')
-    const invitePager = w.find('[data-test="invite-pagination"]')
-    await accountPager.find('[title="2"]').trigger('click')
+    await w.find('[data-test="account-pagination"] [title="2"]').trigger('click')
     await flushPromises()
-    expect(accountTable.findAll('tbody tr[data-row-key]')).toHaveLength(3)
-    expect(accountTable.text()).toContain('账号13')
-    expect(accountPager.find('.ant-pagination-item-active').text()).toBe('2')
-    expect(invitePager.find('.ant-pagination-item-active').text()).toBe('1')
+    expect(w.find('[data-test="admin-accounts"]').findAll('tbody tr[data-row-key]')).toHaveLength(3)
+    expect(w.find('[data-test="admin-accounts"]').text()).toContain('账号13')
+    expect(w.find('[data-test="account-pagination"] .ant-pagination-item-active').text()).toBe('2')
 
-    await invitePager.find('[title="2"]').trigger('click')
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
     await flushPromises()
-    expect(inviteTable.findAll('tbody tr[data-row-key]')).toHaveLength(2)
-    expect(inviteTable.text()).toContain('····code12')
-    expect(invitePager.find('.ant-pagination-item-active').text()).toBe('2')
-    expect(accountPager.find('.ant-pagination-item-active').text()).toBe('2')
+    expect(w.find('[data-test="invite-table"]').findAll('tbody tr[data-row-key]')).toHaveLength(10)
+    expect(w.find('[data-test="invite-table"]').text()).toContain('····code10')
+    expect(w.find('[data-test="invite-pagination"] .ant-pagination-item-active').text()).toBe('1')
+
+    await w.find('[data-test="invite-pagination"] [title="2"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="invite-table"]').findAll('tbody tr[data-row-key]')).toHaveLength(2)
+    expect(w.find('[data-test="invite-table"]').text()).toContain('····code12')
+    expect(w.find('[data-test="invite-pagination"] .ant-pagination-item-active').text()).toBe('2')
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '账号').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="account-pagination"] .ant-pagination-item-active').text()).toBe('2')
   })
 
   it('本人那行只给禁用的「本人」，不给封禁按钮（自封 = 锁死平台）', async () => {
@@ -186,6 +191,8 @@ describe('AdminView', () => {
       'llm.base_url': 'https://p.example/v1', 'llm.model': 'p-model', 'llm.api_key': 'sk-***' } })
     api.adminPutConfig.mockResolvedValue({ data: { ok: true } })
     const w = mountView()
+    await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text().includes('平台默认')).trigger('click')
     await flushPromises()
 
     expect(w.find('[data-test="def-save"]').attributes('disabled')).toBeDefined()
@@ -256,6 +263,8 @@ describe('AdminView 邀请码（ADR-0069）', () => {
   it('邀请码：列表只出掩码，明文只在签发弹层里露面一次', async () => {
     const w = mountView()
     await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
+    await flushPromises()
     const panel = w.find('[data-test="admin-invites"]')
     expect(panel.text()).toContain('····a1b2')
     expect(panel.text()).toContain('未使用')
@@ -282,6 +291,8 @@ describe('AdminView 邀请码（ADR-0069）', () => {
     api.adminInvites.mockResolvedValueOnce({ data: older }).mockResolvedValueOnce({ data: [newest, ...older] })
     const w = mountView()
     await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
+    await flushPromises()
     await w.find('[data-test="invite-pagination"] [title="2"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-test="invite-table"]').text()).toContain('····old11')
@@ -294,6 +305,8 @@ describe('AdminView 邀请码（ADR-0069）', () => {
 
   it('邀请码：只有未使用的行给作废按钮，作废后重拉列表', async () => {
     const w = mountView()
+    await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
     await flushPromises()
     expect(w.find('[data-test="invite-revoke-1"]').exists()).toBe(true)
     expect(w.find('[data-test="invite-revoke-2"]').exists()).toBe(false)
@@ -316,6 +329,8 @@ describe('AdminView 邀请码（ADR-0069）', () => {
   it('IM 渠道：三行渲染、secret 只写不读，保存只发改动（secret 留空不发）', async () => {
     const w = mountView()
     await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text().includes('IM 渠道')).trigger('click')
+    await flushPromises()
     expect(w.find('[data-test="admin-im-channels"]').exists()).toBe(true)
     expect(w.find('[data-test="im-row-feishu"]').exists()).toBe(true)
     expect(w.find('[data-test="im-row-dingtalk"]').exists()).toBe(true)
@@ -330,5 +345,35 @@ describe('AdminView 邀请码（ADR-0069）', () => {
     await flushPromises()
     expect(api.adminPutImChannel).toHaveBeenCalledWith('feishu', { enabled: true, client_id: 'cli_1' })
     expect(w.find('[data-test="im-secret-state-feishu"]').text()).toBe('凭据已设置')
+  })
+
+  it('账号 / 邀请码 / IM 渠道 / 平台默认是四个平级 tabs，默认停在账号且名册不随之常驻', async () => {
+    const w = mountView()
+    await flushPromises()
+    expect(w.findAll('.ant-tabs-tab').map((t) => t.text())).toEqual(['账号', '邀请码', 'IM 渠道', '平台默认'])
+    expect(w.find('.ant-tabs-tab-active').text()).toBe('账号')
+    expect(w.find('[data-test="admin-accounts"]').exists()).toBe(true)
+    expect(w.find('[data-test="admin-invites"]').exists()).toBe(false)
+    expect(w.find('[data-test="admin-im-channels"]').exists()).toBe(false)
+    expect(w.find('[data-test="admin-defaults"]').exists()).toBe(false)
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
+    await flushPromises()
+    expect(w.find('.ant-tabs-tab-active').text()).toBe('邀请码')
+    expect(w.find('[data-test="admin-invites"]').exists()).toBe(true)
+    // 名册只在「账号」页签里渲染：留在 DOM 的已访问 pane 是隐藏态，不抢内容区
+    expect(w.find('[data-test="admin-accounts"]').isVisible()).toBe(false)
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === 'IM 渠道').trigger('click')
+    await flushPromises()
+    expect(w.find('.ant-tabs-tab-active').text()).toBe('IM 渠道')
+    expect(w.find('[data-test="admin-im-channels"]').isVisible()).toBe(true)
+    expect(w.find('[data-test="admin-accounts"]').isVisible()).toBe(false)
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '平台默认').trigger('click')
+    await flushPromises()
+    expect(w.find('.ant-tabs-tab-active').text()).toBe('平台默认')
+    expect(w.find('[data-test="admin-defaults"]').exists()).toBe(true)
+    expect(w.find('[data-test="admin-accounts"]').isVisible()).toBe(false)
   })
 })

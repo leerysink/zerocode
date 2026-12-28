@@ -217,6 +217,12 @@ describe('SideBar 分组只显示应用', () => {
     const { wrapper } = await mountSideBar({ appRows: [] })
     expect(wrapper.find('.zc-groups').text()).toContain('应用')
   })
+
+  it('loadAll 把自有应用写进 chat store（创作首页的数据源）', async () => {
+    const appRows = [APP, { ...APP, id: 8, workspace_id: 2, name: '进销存', slug: 'jxc' }]
+    const { store } = await mountSideBar({ appRows })
+    expect(store.apps).toEqual(appRows)
+  })
 })
 
 describe('SideBar 分组行操作：+ 与 ⋯', () => {

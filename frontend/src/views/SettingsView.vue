@@ -283,20 +283,43 @@ async function save() {
               在平台生成一次性绑定码（10 分钟内有效），然后在 IM 里<b>私聊机器人</b>发送「绑定 &lt;码&gt;」。
               只有绑定后的账号在已绑定群里的 @ 才会触发 Agent。
             </p>
-            <div class="zc-im-binds">
-              <div v-for="b in imBindings" :key="b.channel" class="zc-im-bind-row"
+
+            <section class="zc-group">
+              <h3 class="zc-group-title">渠道绑定状态</h3>
+              <div v-for="b in imBindings" :key="b.channel" class="zc-row zc-im-bind-row"
                    :data-test="`im-bind-${b.channel}`">
-                <span>{{ b.label }}</span>
-                <a-tag :color="b.bound ? 'blue' : 'default'" :data-test="`im-bind-state-${b.channel}`">
-                  {{ b.bound ? '已绑定' : '未绑定' }}
-                </a-tag>
+                <div class="zc-row-label">
+                  <span class="zc-im-bind-badge" aria-hidden="true">{{ b.label.slice(0, 1) }}</span>
+                  <span class="zc-row-name">{{ b.label }}</span>
+                </div>
+                <div class="zc-row-control">
+                  <a-tag :color="b.bound ? 'green' : 'default'" :data-test="`im-bind-state-${b.channel}`">
+                    {{ b.bound ? '已绑定' : '未绑定' }}
+                  </a-tag>
+                </div>
               </div>
-            </div>
-            <a-button type="primary" :loading="bindCodeLoading" data-test="im-bind-code-btn"
-                      @click="genBindCode">生成绑定码</a-button>
-            <p v-if="bindCode" class="zc-set-note" data-test="im-bind-code">
-              绑定码：<b>{{ bindCode }}</b>（10 分钟内有效，过期请重新生成）
-            </p>
+            </section>
+
+            <section class="zc-group">
+              <h3 class="zc-group-title">绑定码</h3>
+              <div class="zc-row">
+                <div class="zc-row-label">
+                  <span class="zc-row-name">生成一次性绑定码</span>
+                  <span class="zc-row-desc">在 IM 中私聊机器人发送「绑定 &lt;码&gt;」完成绑定，过期后重新生成即可。</span>
+                </div>
+                <div class="zc-row-control">
+                  <a-button type="primary" :loading="bindCodeLoading" data-test="im-bind-code-btn"
+                            @click="genBindCode">生成绑定码</a-button>
+                </div>
+              </div>
+              <div v-if="bindCode" class="zc-im-code" data-test="im-bind-code">
+                <div class="zc-im-code-head">
+                  <span class="zc-im-code-label">本次绑定码</span>
+                  <span class="zc-im-code-hint">10 分钟内有效，过期请重新生成</span>
+                </div>
+                <b class="zc-im-code-value">{{ bindCode }}</b>
+              </div>
+            </section>
           </div>
         </template>
 
@@ -438,6 +461,12 @@ async function save() {
 /* 页体两栏：左窄导航 + 右内容区。整体宽度比旧版放宽——导航占了 168px，
    内容区再挤在 720px 里会让长说明换行成三段 */
 .zc-settings {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  /* 壳层账户栏占 40px（App.vue/AccountBar）：整页定高占满视口，滚动收进右侧内容区 */
+  height: calc(100vh - 40px);
+  overflow: hidden;
   width: 86%;
   max-width: 1080px;
   min-width: 320px;
@@ -445,11 +474,12 @@ async function save() {
   padding: var(--zc-space-5) 0 var(--zc-space-4);
 }
 /* 正文整块住进面卡（外壳由全局 .zc-panel 给）：左导航与右分区同卡，两栏之间一条细分隔线 */
-.zc-set-body { display: flex; align-items: flex-start; gap: var(--zc-space-5);
-  padding: var(--zc-space-4); }
+.zc-set-body { flex: 1; min-height: 0; display: flex; align-items: stretch;
+  gap: var(--zc-space-5); padding: var(--zc-space-4); }
+/* 导航列撑满卡高让分隔线到底；分区多到放不下时导航自身滚动 */
 .zc-set-nav { display: flex; flex-direction: column; gap: var(--zc-space-1);
-  flex: 0 0 168px; position: sticky; top: var(--zc-space-4);
-  padding-right: var(--zc-space-3); border-right: 1px solid var(--zc-border-soft); }
+  flex: 0 0 168px; padding-right: var(--zc-space-3); overflow-y: auto;
+  border-right: 1px solid var(--zc-border-soft); }
 .zc-set-nav-item { text-align: left; border: none; cursor: pointer; padding: 6px 12px;
   border-radius: var(--zc-radius-inner); background: transparent;
   color: var(--zc-text-sub); font-size: var(--zc-font-sm);
@@ -457,7 +487,7 @@ async function save() {
 .zc-set-nav-item:hover { background: var(--zc-bg-inset); color: var(--zc-text); }
 .zc-set-nav-item.on { background: rgba(var(--zc-primary-rgb), 0.12);
   color: var(--zc-primary); font-weight: 500; }
-.zc-set-main { flex: 1; min-width: 0; }
+.zc-set-main { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
 .zc-sec-title { margin: 0; font-size: var(--zc-font-lg); font-weight: 600; color: var(--zc-text); }
 .zc-sec-desc { margin: var(--zc-space-1) 0 var(--zc-space-4); font-size: var(--zc-font-sm);
   color: var(--zc-text-sub); }
@@ -513,10 +543,34 @@ async function save() {
 .zc-set-menu-item:hover { background: rgba(var(--zc-primary-rgb), 0.08); }
 .zc-set-menu-item.danger { color: var(--zc-danger); }
 .zc-set-menu-item.danger:hover { background: var(--zc-danger-bg-alt); }
+.zc-im-bind-row { align-items: center; }
+.zc-im-bind-row .zc-row-label { flex-direction: row; align-items: center; gap: var(--zc-space-3); }
+.zc-im-bind-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: 28px; height: 28px;
+  border-radius: var(--zc-radius-inner);
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  color: var(--zc-primary);
+  font-size: var(--zc-font-xs); font-weight: 600;
+}
+.zc-im-code {
+  display: flex; flex-direction: column; gap: var(--zc-space-1);
+  margin-top: var(--zc-space-2); padding: var(--zc-space-3) var(--zc-space-4);
+  background: var(--zc-bg-info);
+  border: 1px solid rgba(var(--zc-primary-rgb), 0.28);
+  border-radius: var(--zc-radius-inner);
+}
+.zc-im-code-head { display: flex; align-items: baseline; justify-content: space-between;
+  flex-wrap: wrap; gap: var(--zc-space-2); }
+.zc-im-code-label { font-size: var(--zc-font-xs); font-weight: 500; color: var(--zc-text); }
+.zc-im-code-hint { font-size: var(--zc-font-xs); color: var(--zc-text-sub); }
+.zc-im-code-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--zc-font-lg); font-weight: 600; letter-spacing: 0.12em;
+  line-height: 1.5; color: var(--zc-primary); user-select: all; }
 @media (max-width: 900px) {
   .zc-set-body { flex-direction: column; }
   /* 堆叠后分隔线从两栏之间挪到两栏之上 */
-  .zc-set-nav { position: static; flex: none; flex-direction: row; flex-wrap: wrap;
+  .zc-set-nav { flex: none; flex-direction: row; flex-wrap: wrap; overflow-y: visible;
     padding-right: 0; padding-bottom: var(--zc-space-3);
     border-right: none; border-bottom: 1px solid var(--zc-border-soft); }
 }

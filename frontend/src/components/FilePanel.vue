@@ -8,7 +8,7 @@
 //   显式选 auto 时同机访问才调后端本机文件管理器（POST /api/fs/open-folder），直开失败也降级到内置，见 utils/openFolder.js。
 // 「变更记录」tab：GET /api/sessions/{id}/file-changes（id 倒序），逐条 DiffBlock 显示 path+action+diff；
 //   侧栏那么宽放不下两侧全文，所以每条右上给「查看具体」，新标签打开整页对比（地址收口在 utils/openFolder）。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { FolderOpenOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { getFileChanges, openFolder, readFile, tree } from '../api'
@@ -147,15 +147,47 @@ async function openWorkspaceFolder() {
   }
 }
 
+// 文件树右键「引用 @」（规格 2026-12-28）：只对文件叶子出菜单；
+// 只读旁观没有输入框也不出菜单。点菜单项把路径交给 chat store，由 ChatInput 追加到草稿并聚焦。
+const nodeMenu = ref({ open: false, x: 0, y: 0, path: '' })
+function onNodeContext(e, path) {
+  e.preventDefault()
+  closeNodeMenu()
+  if (props.readOnly || !path || nodeMap[path]?.type === 'dir') return
+  nodeMenu.value = { open: true, x: e.clientX, y: e.clientY, path }
+}
+function closeNodeMenu() {
+  if (nodeMenu.value.open) nodeMenu.value = { ...nodeMenu.value, open: false }
+}
+function referenceNode() {
+  const path = nodeMenu.value.path
+  closeNodeMenu()
+  if (!path) return
+  store.referenceFile(path)
+}
+function onDocKeydown(e) {
+  if (e.key === 'Escape') closeNodeMenu()
+}
+
 // 工作区切换：清空预览状态并重拉文件树（内置文件管理器是独立标签，不在这里联动关闭）
 watch(() => props.workspaceId, () => {
   selectedPath.value = ''
   content.value = ''
   previewError.value = ''
+  closeNodeMenu()
   loadTree()
 })
 
-onMounted(loadTree)
+onMounted(() => {
+  loadTree()
+  document.addEventListener('click', closeNodeMenu)
+  document.addEventListener('keydown', onDocKeydown)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('click', closeNodeMenu)
+  document.removeEventListener('keydown', onDocKeydown)
+})
 </script>
 
 <template>
@@ -180,7 +212,16 @@ onMounted(loadTree)
           v-model:expanded-keys="expandedKeys"
           block-node
           @select="onSelect"
-        />
+        >
+          <template #title="node">
+            <span
+              class="zc-fp-node"
+              :data-path="node.key"
+              :title="node.title"
+              @contextmenu="onNodeContext($event, node.key)"
+            >{{ node.title }}</span>
+          </template>
+        </a-tree>
         <div v-if="selectedPath" class="zc-fp-preview">
           <div class="zc-fp-preview-head">
             <span class="zc-fp-file" :title="selectedPath">{{ selectedPath }}</span>
@@ -225,6 +266,15 @@ onMounted(loadTree)
         <MemoryPanel :workspace-id="props.workspaceId" />
       </a-tab-pane>
     </a-tabs>
+    <div
+      v-if="nodeMenu.open"
+      class="zc-fp-node-menu"
+      :style="{ left: nodeMenu.x + 'px', top: nodeMenu.y + 'px' }"
+      @click.stop
+      @contextmenu.prevent
+    >
+      <button type="button" class="zc-fp-node-menu-item" @click="referenceNode">引用 @</button>
+    </div>
   </a-layout-sider>
 </template>
 
@@ -283,5 +333,30 @@ onMounted(loadTree)
 }
 .zc-fp-changes {
   padding-bottom: 8px;
+}
+.zc-fp-node-menu {
+  position: fixed;
+  z-index: 1050;
+  min-width: 110px;
+  padding: 4px;
+  background: var(--zc-bg-card);
+  border: 1px solid var(--zc-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+}
+.zc-fp-node-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--zc-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.zc-fp-node-menu-item:hover {
+  background: var(--zc-bg);
 }
 </style>

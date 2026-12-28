@@ -3,14 +3,14 @@
 // @ 触发文件补全（/api/fs/tree 展平过滤 top8，Enter/点击选中）；模型下拉按会话记忆。
 // 发送决策（能不能发、被拦时留不留文本）全在 chat store.send 里，本组件只负责
 // 「成功才清空输入框」+「busy 回填草稿」+「把 hint 摊在操作行上」，避免执行中静默吞输入。
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   FolderOutlined, PaperClipOutlined, ScissorOutlined, SendOutlined, StopOutlined,
 } from '@ant-design/icons-vue'
 import { useChatStore } from '../stores/chat'
 import { tree } from '../api'
 import ChatAppActions from './ChatAppActions.vue'
-import { activeMentionToken, applyMention } from '../utils/mentions'
+import { activeMentionToken, appendMention, applyMention } from '../utils/mentions'
 import { flattenTree } from '../utils/tree'
 import { useImageAttachments } from '../composables/useImageAttachments'
 import { MAX_ATTACHMENTS, MAX_FILES, fileExt, formatBytes } from '../utils/imageAttachments'
@@ -88,6 +88,40 @@ watch(
 )
 // 离开聊天页时回收 blob 预览地址，避免预览 URL 泄漏
 onUnmounted(clearAttachments)
+
+// 起始页示例提问：填入输入框并聚焦（已有草稿时另起一行追加，不覆盖用户输入；不自动发送）
+watch(
+  () => chatStore.draftRequest,
+  (req) => {
+    if (!req) return
+    const cur = text.value.replace(/\s+$/, '')
+    text.value = cur ? `${cur}\n${req.text}` : req.text
+    chatStore.draftRequest = null
+    nextTick(() => {
+      const el = textareaRef.value?.resizableTextArea?.textArea
+      if (!el || typeof el.focus !== 'function') return
+      el.focus()
+      try { el.setSelectionRange(text.value.length, text.value.length) } catch { /* 非文本光标环境忽略 */ }
+    })
+  },
+)
+
+// 右栏文件树右键「引用 @」：按 @"path" 格式追加到草稿末尾并聚焦（不覆盖、不换行、不自动发送）
+watch(
+  () => chatStore.mentionRequest,
+  (req) => {
+    if (!req) return
+    text.value = appendMention(text.value, req.path)
+    mention.value = null
+    chatStore.mentionRequest = null
+    nextTick(() => {
+      const el = textareaRef.value?.resizableTextArea?.textArea
+      if (!el || typeof el.focus !== 'function') return
+      el.focus()
+      try { el.setSelectionRange(text.value.length, text.value.length) } catch { /* 非文本光标环境忽略 */ }
+    })
+  },
+)
 
 // busy（后端拒收）或被拦的一句话：文本交还给输入框，用户改改就能再发，不必重打
 watch(
@@ -188,110 +222,118 @@ function requestCompact() {
     @dragleave="dragOver = false"
     @drop.prevent="onDrop"
   >
-    <div v-if="wsName || chatStore.models.length" class="zc-input-meta">
-      <span v-if="wsName" class="zc-meta-item"><folder-outlined /> {{ wsName }}</span>
-      <a-select
-        v-if="chatStore.models.length"
-        :value="chatStore.currentModelId ?? 0"
-        size="small"
-        class="zc-model-select"
-        @change="onModelChange"
-      >
-        <a-select-option :value="0">默认模型</a-select-option>
-        <a-select-option v-for="m in chatStore.models" :key="m.id" :value="m.id">
-          {{ m.name }}（{{ m.model }}）{{ m.supports_vision ? ' · 图片' : '' }}
-        </a-select-option>
-      </a-select>
-    </div>
-    <div v-if="attachmentCount" class="zc-attachments">
-      <div v-if="visionBlocked" class="zc-attach-warn">
-        当前模型不支持图片输入，请切换支持视觉的模型
+    <div class="zc-composer">
+      <div v-if="wsName || chatStore.models.length" class="zc-input-meta">
+        <span v-if="wsName" class="zc-meta-item"><folder-outlined /> {{ wsName }}</span>
+        <a-select
+          v-if="chatStore.models.length"
+          :value="chatStore.currentModelId ?? 0"
+          size="small"
+          class="zc-model-select"
+          @change="onModelChange"
+        >
+          <a-select-option :value="0">默认模型</a-select-option>
+          <a-select-option v-for="m in chatStore.models" :key="m.id" :value="m.id">
+            {{ m.name }}（{{ m.model }}）{{ m.supports_vision ? ' · 图片' : '' }}
+          </a-select-option>
+        </a-select>
       </div>
-      <div class="zc-attach-list">
-        <div v-for="it in attachmentItems" :key="it.key" class="zc-attach-item" :class="[`is-${it.status}`, it.kind === 'file' ? 'is-file' : 'is-image']">
-          <template v-if="it.kind === 'file'">
-            <span class="zc-file-ext">{{ fileExt(it.filename) || '文件' }}</span>
-            <span class="zc-file-name" :title="it.filename">{{ it.filename }}</span>
-          </template>
-          <img v-else class="zc-attach-thumb" :src="it.previewUrl" :alt="it.filename" />
-          <a-spin v-if="it.status === 'compressing' || it.status === 'uploading'" size="small" class="zc-attach-spin" />
-          <div v-else-if="it.status === 'failed'" class="zc-attach-fail">
-            <a-button type="link" size="small" @click="retryAttachment(it.key)">重试</a-button>
-            <a-button type="link" size="small" danger @click="removeAttachment(it.key)">移除</a-button>
+      <div v-if="attachmentCount" class="zc-attachments">
+        <div v-if="visionBlocked" class="zc-attach-warn">
+          当前模型不支持图片输入，请切换支持视觉的模型
+        </div>
+        <div class="zc-attach-list">
+          <div v-for="it in attachmentItems" :key="it.key" class="zc-attach-item" :class="[`is-${it.status}`, it.kind === 'file' ? 'is-file' : 'is-image']">
+            <template v-if="it.kind === 'file'">
+              <span class="zc-file-ext">{{ fileExt(it.filename) || '文件' }}</span>
+              <span class="zc-file-name" :title="it.filename">{{ it.filename }}</span>
+            </template>
+            <img v-else class="zc-attach-thumb" :src="it.previewUrl" :alt="it.filename" />
+            <a-spin v-if="it.status === 'compressing' || it.status === 'uploading'" size="small" class="zc-attach-spin" />
+            <div v-else-if="it.status === 'failed'" class="zc-attach-fail">
+              <a-button type="link" size="small" @click="retryAttachment(it.key)">重试</a-button>
+              <a-button type="link" size="small" danger @click="removeAttachment(it.key)">移除</a-button>
+            </div>
+            <a-button v-else type="text" size="small" class="zc-attach-remove" @click="removeAttachment(it.key)">×</a-button>
+            <span v-if="it.size_bytes" class="zc-attach-size">{{ formatBytes(it.size_bytes) }}</span>
           </div>
-          <a-button v-else type="text" size="small" class="zc-attach-remove" @click="removeAttachment(it.key)">×</a-button>
-          <span v-if="it.size_bytes" class="zc-attach-size">{{ formatBytes(it.size_bytes) }}</span>
         </div>
+        <span class="zc-attach-count">
+          图片 {{ imageAttachCount }}/{{ MAX_ATTACHMENTS }} · 文件 {{ fileAttachCount }}/{{ MAX_FILES }}
+        </span>
       </div>
-      <span class="zc-attach-count">
-        图片 {{ imageAttachCount }}/{{ MAX_ATTACHMENTS }} · 文件 {{ fileAttachCount }}/{{ MAX_FILES }}
-      </span>
-    </div>
-    <div class="zc-input-wrap">
-      <a-textarea
-        ref="textareaRef"
-        v-model:value="text"
-        :auto-size="{ minRows: 2, maxRows: 6 }"
-        :placeholder="running ? '执行中发的消息会作为插话，在当前这步做完后生效（Enter 发送）' : '输入消息，@ 引用文件，Enter 发送，Shift+Enter 换行'"
-        @keydown="onKeydown"
-        @input="onInput"
-      />
-      <div v-if="mention && mentionItems.length" class="zc-mention">
-        <div
-          v-for="(f, i) in mentionItems"
-          :key="f.path"
-          class="zc-mention-item"
-          :class="{ 'is-active': i === mentionIndex }"
-          @mousedown.prevent="pickMention(f)"
-        >
-          {{ f.path }}
-        </div>
-      </div>
-    </div>
-    <div class="zc-input-actions">
-      <span class="zc-input-hint" :class="{ 'is-busy': !!chatStore.hint }">
-        {{ hintText }}
-      </span>
-      <div class="zc-input-buttons">
-        <a-button
-          size="small"
-          class="zc-attach-btn"
-          :disabled="imageAttachCount >= MAX_ATTACHMENTS && fileAttachCount >= MAX_FILES"
-          @click="openFilePicker"
-        >
-          <template #icon><paper-clip-outlined /></template>
-        </a-button>
-        <input
-          ref="fileInputRef"
-          type="file"
-          multiple
-          class="zc-file-input"
-          @change="onFileChange"
+      <div class="zc-input-wrap">
+        <a-textarea
+          ref="textareaRef"
+          v-model:value="text"
+          class="zc-textarea"
+          :auto-size="{ minRows: 2, maxRows: 6 }"
+          :placeholder="running ? '执行中发的消息会作为插话，在当前这步做完后生效（Enter 发送）' : '输入消息，@ 引用文件，Enter 发送，Shift+Enter 换行'"
+          @keydown="onKeydown"
+          @input="onInput"
         />
-        <chat-app-actions />
-        <a-button
-          size="small"
-          :disabled="running || chatStore.compacting"
-          :loading="chatStore.compacting"
-          @click="requestCompact"
-        >
-          <template #icon><scissor-outlined /></template>
-          压缩上下文
-        </a-button>
-        <a-button
-          class="zc-send-btn"
-          type="primary"
-          :disabled="!canSend"
-          @click="doSend"
-        >
-          <template #icon><send-outlined /></template>
-          <!-- 执行中这条就是插话入口，别只留一个 Enter 的隐性出路 -->
-          {{ running ? '插话' : '发送' }}
-        </a-button>
-        <a-button v-if="running" danger @click="emit('cancel')">
-          <template #icon><stop-outlined /></template>
-          停止
-        </a-button>
+        <div v-if="mention && mentionItems.length" class="zc-mention">
+          <div
+            v-for="(f, i) in mentionItems"
+            :key="f.path"
+            class="zc-mention-item"
+            :class="{ 'is-active': i === mentionIndex }"
+            @mousedown.prevent="pickMention(f)"
+          >
+            {{ f.path }}
+          </div>
+        </div>
+      </div>
+      <div class="zc-input-actions">
+        <span class="zc-input-hint" :class="{ 'is-busy': !!chatStore.hint }">
+          {{ hintText }}
+        </span>
+        <div class="zc-input-buttons">
+          <a-button
+            type="text"
+            size="small"
+            class="zc-attach-btn"
+            title="添加附件"
+            :disabled="imageAttachCount >= MAX_ATTACHMENTS && fileAttachCount >= MAX_FILES"
+            @click="openFilePicker"
+          >
+            <template #icon><paper-clip-outlined /></template>
+          </a-button>
+          <input
+            ref="fileInputRef"
+            type="file"
+            multiple
+            class="zc-file-input"
+            @change="onFileChange"
+          />
+          <chat-app-actions />
+          <a-button
+            type="text"
+            size="small"
+            class="zc-compact-btn"
+            :disabled="running || chatStore.compacting"
+            :loading="chatStore.compacting"
+            @click="requestCompact"
+          >
+            <template #icon><scissor-outlined /></template>
+            压缩上下文
+          </a-button>
+          <a-button
+            class="zc-send-btn"
+            type="primary"
+            size="small"
+            :disabled="!canSend"
+            @click="doSend"
+          >
+            <template #icon><send-outlined /></template>
+            <!-- 执行中这条就是插话入口，别只留一个 Enter 的隐性出路 -->
+            {{ running ? '插话' : '发送' }}
+          </a-button>
+          <a-button v-if="running" danger size="small" class="zc-stop-btn" @click="emit('cancel')">
+            <template #icon><stop-outlined /></template>
+            停止
+          </a-button>
+        </div>
       </div>
     </div>
   </div>
@@ -300,23 +342,47 @@ function requestCompact() {
 <style scoped>
 .zc-input {
   flex: 0 0 auto;
-  padding: 10px 28px 14px;
-  border-top: 1px solid var(--zc-border);
+  padding: var(--zc-space-3) 28px var(--zc-space-4);
   background: var(--zc-bg-card);
+}
+/* 输入区收进一张圆角输入卡：与创作首页内容列同宽居中，文本域无边框、聚焦整卡亮边 */
+.zc-composer {
+  max-width: 864px;
+  margin: 0 auto;
+  padding: 8px var(--zc-space-3) 6px;
+  border: 1px solid var(--zc-border);
+  border-radius: 14px;
+  background: var(--zc-bg-card);
+  box-shadow: 0 1px 2px rgba(var(--zc-shadow-rgb), 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.zc-composer:focus-within {
+  border-color: rgba(var(--zc-primary-rgb), 0.55);
+  box-shadow: 0 0 0 3px rgba(var(--zc-primary-rgb), 0.1);
+}
+.zc-input.is-dragover .zc-composer {
+  border-color: var(--zc-primary);
+  border-style: dashed;
+  background: var(--zc-bg-info);
 }
 .zc-input-meta {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 8px;
-  font-size: 12px;
+  gap: var(--zc-space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--zc-space-1);
+  padding: 0 2px;
+  font-size: var(--zc-font-xs);
   color: var(--zc-text-sub);
 }
 .zc-meta-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 320px;
+  gap: 5px;
+  max-width: 260px;
+  padding: 3px var(--zc-space-2);
+  border-radius: var(--zc-radius-pill);
+  background: var(--zc-bg-inset);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -324,42 +390,61 @@ function requestCompact() {
 .zc-input-wrap {
   position: relative;
 }
+.zc-textarea {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  padding: 4px 2px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--zc-text);
+  resize: none;
+}
+.zc-textarea:hover,
+.zc-textarea:focus {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.zc-textarea::placeholder { color: var(--zc-text-weak); }
 .zc-mention {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 6px);
   background: var(--zc-bg-card);
   border: 1px solid var(--zc-border);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(var(--zc-shadow-rgb), 0.12);
+  border-radius: var(--zc-radius-card);
+  box-shadow: 0 6px 20px rgba(var(--zc-shadow-rgb), 0.14);
   overflow: hidden;
   z-index: 20;
 }
 .zc-mention-item {
-  padding: 6px 12px;
-  font-size: 12.5px;
+  padding: 7px var(--zc-space-3);
+  font-size: var(--zc-font-sm);
   cursor: pointer;
 }
+.zc-mention-item:hover,
 .zc-mention-item.is-active {
   background: rgba(var(--zc-primary-rgb), 0.1);
 }
 .zc-model-select {
-  min-width: 180px;
+  min-width: 170px;
 }
 .zc-input-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--zc-space-2);
   /* 窄窗口下让提示自己占一行，而不是被按钮组压成三四行（按钮组是这一行的主角） */
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: var(--zc-space-2);
 }
 .zc-input-hint {
   min-width: 0;
-  font-size: 12px;
-  color: var(--zc-text-sub);
+  padding-left: 2px;
+  font-size: var(--zc-font-xs);
+  color: var(--zc-text-weak);
 }
 /* 执行中被拦下的一次性提示：低饱和暖色，只点状态，不抢错误级的红 */
 .zc-input-hint.is-busy {
@@ -370,12 +455,50 @@ function requestCompact() {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  column-gap: 8px;
+  column-gap: var(--zc-space-1);
   row-gap: 6px;
 }
+.zc-input-buttons :deep(.ant-btn) {
+  height: 28px;
+  border-radius: 8px;
+  font-size: var(--zc-font-xs);
+}
+.zc-input-buttons .zc-attach-btn {
+  width: 28px;
+  padding: 0;
+  color: var(--zc-text-sub);
+}
+.zc-input-buttons .zc-attach-btn:hover:not(:disabled) {
+  color: var(--zc-text);
+  background: var(--zc-bg-inset);
+}
+.zc-input-buttons .zc-compact-btn {
+  padding: 0 var(--zc-space-2);
+  color: var(--zc-text-sub);
+}
+.zc-input-buttons .zc-compact-btn:hover:not(:disabled) {
+  color: var(--zc-text);
+  background: var(--zc-bg-inset);
+}
+.zc-input-buttons .zc-attach-btn:disabled,
+.zc-input-buttons .zc-compact-btn:disabled {
+  color: var(--zc-text-weak);
+  opacity: 0.55;
+}
+.zc-input-buttons .zc-send-btn {
+  min-width: 68px;
+  padding: 0 var(--zc-space-4);
+  gap: 4px;
+  font-weight: 500;
+}
+.zc-input-buttons .zc-send-btn:not(:disabled) {
+  box-shadow: 0 2px 6px rgba(var(--zc-primary-rgb), 0.28);
+}
+.zc-input-buttons .zc-stop-btn {
+  padding: 0 var(--zc-space-3);
+}
 .zc-file-input { display: none; }
-.zc-input.is-dragover { outline: 2px dashed var(--zc-primary); outline-offset: -4px; }
-.zc-attachments { margin-bottom: 8px; }
+.zc-attachments { margin: 2px 0 var(--zc-space-2); }
 .zc-attach-warn {
   margin-bottom: 6px; font-size: 12px; color: var(--zc-warning-brown);
 }

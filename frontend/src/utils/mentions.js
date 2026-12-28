@@ -11,3 +11,11 @@ export function activeMentionToken(text, caret) {
 export function applyMention(text, token, path) {
   return text.slice(0, token.start) + '@"' + path + '" ' + text.slice(token.end)
 }
+
+// 右键「引用 @」：把 path 按 @ 引用语法追加到草稿末尾（已有内容以空白分隔，不覆盖、不换行）
+export function appendMention(text, path) {
+  const ref = '@"' + path + '" '
+  const cur = String(text ?? '')
+  if (!cur.trim()) return ref
+  return /\s$/.test(cur) ? cur + ref : cur + ' ' + ref
+}

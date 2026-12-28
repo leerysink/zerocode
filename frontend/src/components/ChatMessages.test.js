@@ -18,6 +18,7 @@ import WebFetchCard from './WebFetchCard.vue'
 import WebDownloadCard from './WebDownloadCard.vue'
 import RunPythonCard from './RunPythonCard.vue'
 import ImportArtifactCard from './ImportArtifactCard.vue'
+import TodoCard from './TodoCard.vue'
 import { applyEvent, useChatStore } from '../stores/chat'
 import { DECLINE_ANSWER } from '../stores/messageModel'
 
@@ -55,6 +56,10 @@ const SpinStub = {
 const STUBS = {
   'a-image': ImageStub, 'a-image-preview-group': GroupStub, 'a-button': ButtonStub,
   'a-spin': SpinStub,
+  'router-link': {
+    name: 'router-link', props: ['to'],
+    render() { return h('a', { class: 'stub-link' }, this.$slots.default ? this.$slots.default() : []) },
+  },
   MarkdownView: true, ToolCallBlock: true, AskUserCard: true,
   ThinkingBlock: true, TodoCard: true,
 }
@@ -1049,6 +1054,61 @@ it('工具调用块拿到当前会话 id（聊天流里的内联 diff 靠它跳�
 })
 
 // 规格 2026-11-09：大会话首屏先铺最近 80 条，其余空闲补齐（无「加载更早」按钮）
+describe('过程组折叠（相邻思考与普通工具行）', () => {
+  const mixed = [
+    { role: 'user', content: '做一下' },
+    { role: 'assistant', content: '', reasoning: '先看看' },
+    { role: 'tool', name: 'read_file', result: { ok: true } },
+    { role: 'tool', name: 'list_dir', result: { ok: true } },
+    { role: 'assistant', content: '看完了，开始改。' },
+    { role: 'tool', name: 'preview_restart', result: { ok: true, status: 'running', healthy: true, url: 'http://10.0.0.5:8213' } },
+    { role: 'tool', name: 'write_file', result: { ok: true } },
+  ]
+
+  it('相邻思考与普通工具折成过程组，正文与结果卡保持单条并断开分组', () => {
+    const w = mountMessages(mixed)
+    const groups = w.findAll('.zc-process')
+    expect(groups.map((g) => g.find('.zc-process-head').text())).toEqual(['思考 · 2 个工具', '1 个工具'])
+    // 结果卡照常单条可见，不落进过程组；正文也不在组里
+    expect(w.find('.zc-preview').exists()).toBe(true)
+    expect(groups.some((g) => g.find('.zc-preview').exists())).toBe(false)
+    expect(groups.some((g) => g.text().includes('看完了，开始改。'))).toBe(false)
+    expect(w.findAll('.zc-msg.is-user')).toHaveLength(1)
+    expect(w.findAll('.zc-msg.is-assistant')).toHaveLength(1)
+  })
+
+  it('交互卡（提问卡）不被折进过程组', () => {
+    const w = mountMessages([
+      { role: 'tool', name: 'read_file', result: { ok: true } },
+      { role: 'tool', name: 'ask_user', args: { questions: [{ question: '选哪个', options: [{ label: 'A' }] }] } },
+      { role: 'tool', name: 'read_file', result: { ok: true } },
+    ])
+    const groups = w.findAll('.zc-process')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].text()).not.toContain('ask_user')
+    expect(w.findComponent(AskUserCard).exists()).toBe(true)
+  })
+
+  it('任务卡（todo_write）不被折进过程组', () => {
+    const w = mountMessages([
+      { role: 'tool', name: 'todo_write', args: { todos: [{ content: '任务 A', status: 'pending' }] } },
+      { role: 'tool', name: 'read_file', result: { ok: true } },
+    ])
+    expect(w.findAll('.zc-process')).toHaveLength(1)
+    expect(w.findComponent(TodoCard).exists()).toBe(true)
+  })
+
+  it('运行中最后一组默认展开，历史组默认折叠', async () => {
+    const w = mountMessages(mixed)
+    const expanded = () => w.findAll('.zc-process-head').map((h) => h.attributes('aria-expanded'))
+    expect(expanded()).toEqual(['false', 'false'])
+
+    useChatStore().running = true
+    await nextTick()
+    expect(expanded()).toEqual(['false', 'true'])
+  })
+})
+
 describe('大会话渐进渲染', () => {
   const seq = (n) => Array.from({ length: n }, (_, i) => ({ role: 'user', content: `m${i}` }))
 
@@ -1102,12 +1162,26 @@ it('加载态：未缓存会话历史未到时显示加载提示，不显示「�
   expect(w.text()).not.toContain('开始你的第一句话吧')
 })
 
+it('未选会话时渲染创作首页（空态接线）', () => {
+  const w = mountMessagesWith({ messages: [], hasSession: false })
+  expect(w.find('[data-test="chat-home"]').exists()).toBe(true)
+  expect(w.find('.zc-home-title').text()).toBe('把想法变成应用')
+  expect(w.find('[data-test="home-activity"]').exists()).toBe(true)
+})
+
 it('缓存命中时不显示加载态（内容已在）', () => {
   const w = mountMessagesWith({
     messages: [{ role: 'user', content: '缓存内容' }], hasSession: true, loading: false,
   })
   expect(w.find('.stub-spin').exists()).toBe(false)
   expect(w.text()).toContain('缓存内容')
+})
+
+it('已选会话但还没消息时渲染会话起始页（示例提问卡）', () => {
+  const w = mountMessagesWith({ messages: [], hasSession: true, loading: false })
+  expect(w.find('[data-test="session-start"]').exists()).toBe(true)
+  expect(w.text()).toContain('开始你的第一句话吧')
+  expect(w.findAll('.zc-start-card')).toHaveLength(4)
 })
 
 // 思考块的接线（ADR-0065）。折叠本身由 ThinkingBlock 自己的测试钉，这里只钉「父层接不接得住」：

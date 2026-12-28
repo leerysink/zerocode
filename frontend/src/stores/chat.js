@@ -420,6 +420,8 @@ export function applyEvent(store, ev) {
 export const useChatStore = defineStore('chat', {
   state: () => ({
     workspaces: [],
+    // 自有应用（GET /apps 的投影）：左栏 loadAll 写入，创作首页与侧栏共用同一份，不重复请求
+    apps: [],
     sessionsByWs: {},
     currentSessionId: null,
     currentWorkspaceId: null,
@@ -441,6 +443,8 @@ export const useChatStore = defineStore('chat', {
     visionSupported: false,
     compacting: false,
     hint: '', // 执行中被拦下的一次性提示（非终态，不进气泡、不带「重试」）
+    draftRequest: null, // 会话起始页示例提问的一次性填入请求：ChatInput 消费后清空（对象引用触发）
+    mentionRequest: null, // 右栏文件树右键「引用 @」的一次性追加请求：ChatInput 消费后清空
     rejectedDraft: '', // busy 交还给输入框的草稿：后端没收下这句话，文本不能丢
     rejectedAttachments: [], // 与 rejectedDraft 配套退回输入框的附件，同样不能丢
     pendingEcho: '', // 最近一次本地乐观上行的 user 文本，busy 时按它回滚气泡
@@ -617,6 +621,18 @@ export const useChatStore = defineStore('chat', {
       }
       console.warn('[chat] WS 未就绪，上行丢弃：', payload.type)
       return false
+    },
+    // 空会话起始页的示例提问：只把文本交给 ChatInput 填入，不直接发送
+    fillDraft(text) {
+      const t = String(text || '')
+      if (!t.trim()) return
+      this.draftRequest = { text: t }
+    },
+    // 右栏文件树右键「引用 @」：把路径交给 ChatInput 追加为 @"path" 并聚焦，不直接发送
+    referenceFile(path) {
+      const p = String(path || '')
+      if (!p.trim()) return
+      this.mentionRequest = { path: p }
     },
     send(payload) {
       const { text = '', attachments = [] } =

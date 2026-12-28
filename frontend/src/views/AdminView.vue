@@ -15,6 +15,7 @@ const isFounder = computed(() => !!auth.user?.is_founder)
 const myId = computed(() => auth.user?.id)
 const PAGE_SIZE = 10
 const showTotal = (total) => `共 ${total} 条`
+const activeTab = ref('account')
 
 const accounts = ref([])
 const accountPage = ref(1)
@@ -284,36 +285,149 @@ async function saveImChannel (ch) {
         </template>
       </zc-page-header>
 
-      <div class="zc-panel" data-test="admin-invites">
-        <h3 class="zc-group-title">邀请码</h3>
-        <p class="zc-quota-note">
-          自助注册已关闭（ADR-0069）：新人必须凭一枚一次性码进来。码用掉即失效，未使用的可随时作废。
-        </p>
-        <a-table :data-source="pagedInvites" :columns="inviteColumns" row-key="id" size="small"
-                 :pagination="false" data-test="invite-table">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex === 'status'">
-              <a-tag :color="record.status === 'unused' ? 'blue' : 'default'"
-                     data-test="invite-status">{{ INVITE_LABEL[record.status] || record.status }}</a-tag>
-            </template>
-            <template v-else-if="column.dataIndex === 'created_at'">
-              {{ fmtTime(record.created_at) }}
-            </template>
-            <template v-else-if="column.key === 'action'">
-              <a-button v-if="record.status === 'unused'" type="link" danger size="small"
-                        :data-test="`invite-revoke-${record.id}`" @click="revokeInvite(record)">
-                作废
-              </a-button>
-            </template>
-          </template>
-        </a-table>
-        <a-pagination v-if="invites.length > PAGE_SIZE" class="zc-admin-pager"
-                      data-test="invite-pagination" :current="currentInvitePage"
-                      :total="invites.length" :page-size="PAGE_SIZE" :show-size-changer="false"
-                      :show-total="showTotal" @change="invitePage = $event" />
-        <a-button type="primary" :loading="inviteWorking" data-test="invite-issue"
-                  @click="issueInvite"><plus-outlined /> 签发一枚</a-button>
-      </div>
+      <a-tabs v-model:activeKey="activeTab" data-test="admin-config-tabs">
+        <a-tab-pane key="account" tab="账号">
+          <div class="zc-panel">
+            <a-table data-test="admin-accounts" class="zc-accounts" :data-source="pagedAccounts"
+                     :loading="loading" :columns="columns" row-key="id" :pagination="false" size="small">
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex === 'is_founder'">
+                  <a-tag :color="record.is_founder ? 'blue' : 'default'" data-test="acct-role">
+                    {{ record.is_founder ? '管理员' : '普通账号' }}
+                  </a-tag>
+                </template>
+                <template v-else-if="column.dataIndex === 'created_at'">
+                  {{ fmtTime(record.created_at) }}
+                </template>
+                <template v-else-if="column.key === 'apps'">
+                  <span :class="{ 'zc-over': overLimit(record, record.apps_used, record.apps_limit) }"
+                        data-test="acct-apps">
+                    {{ record.apps_used }} / {{ fmtLimit(record, record.apps_limit) }}
+                  </span>
+                </template>
+                <template v-else-if="column.key === 'stacks'">
+                  <span :class="{ 'zc-over': overLimit(record, record.stacks_running, record.stacks_limit) }"
+                        data-test="acct-stacks">
+                    {{ record.stacks_running }} / {{ fmtLimit(record, record.stacks_limit) }}
+                  </span>
+                </template>
+                <template v-else-if="column.dataIndex === 'banned_at'">
+                  <span v-if="record.banned_at" class="zc-banned" data-test="acct-banned">
+                    已封禁 · {{ fmtTime(record.banned_at) }}
+                    <span v-if="record.banned_reason" class="zc-banned-reason">（{{ record.banned_reason }}）</span>
+                  </span>
+                  <span v-else class="zc-ok" data-test="acct-active">正常</span>
+                </template>
+                <template v-else-if="column.key === 'action'">
+                  <a-button type="link" size="small" :data-test="`acct-quota-${record.nickname}`"
+                            @click="openQuota(record)">额度</a-button>
+                  <a-button v-if="record.id === myId" type="link" size="small" disabled
+                            data-test="acct-self">本人</a-button>
+                  <a-button v-else-if="record.banned_at" type="link" size="small"
+                            data-test="acct-unban" @click="unban(record)">
+                    <undo-outlined /> 解封
+                  </a-button>
+                  <a-button v-else type="link" danger size="small"
+                            :data-test="`acct-ban-${record.nickname}`" @click="openBan(record)">
+                    <stop-outlined /> 封禁
+                  </a-button>
+                </template>
+              </template>
+            </a-table>
+            <a-pagination v-if="accounts.length > PAGE_SIZE" class="zc-admin-pager"
+                          data-test="account-pagination" :current="currentAccountPage"
+                          :total="accounts.length" :page-size="PAGE_SIZE" :show-size-changer="false"
+                          :show-total="showTotal" @change="accountPage = $event" />
+            <zc-empty-state v-if="!loading && !accounts.length" description="还没有账号" />
+          </div>
+        </a-tab-pane>
+
+        <a-tab-pane key="invites" tab="邀请码">
+          <div class="zc-panel" data-test="admin-invites">
+            <h3 class="zc-group-title">邀请码</h3>
+            <p class="zc-quota-note">
+              自助注册已关闭（ADR-0069）：新人必须凭一枚一次性码进来。码用掉即失效，未使用的可随时作废。
+            </p>
+            <a-table :data-source="pagedInvites" :columns="inviteColumns" row-key="id" size="small"
+                     :pagination="false" data-test="invite-table">
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex === 'status'">
+                  <a-tag :color="record.status === 'unused' ? 'blue' : 'default'"
+                         data-test="invite-status">{{ INVITE_LABEL[record.status] || record.status }}</a-tag>
+                </template>
+                <template v-else-if="column.dataIndex === 'created_at'">
+                  {{ fmtTime(record.created_at) }}
+                </template>
+                <template v-else-if="column.key === 'action'">
+                  <a-button v-if="record.status === 'unused'" type="link" danger size="small"
+                            :data-test="`invite-revoke-${record.id}`" @click="revokeInvite(record)">
+                    作废
+                  </a-button>
+                </template>
+              </template>
+            </a-table>
+            <a-pagination v-if="invites.length > PAGE_SIZE" class="zc-admin-pager"
+                          data-test="invite-pagination" :current="currentInvitePage"
+                          :total="invites.length" :page-size="PAGE_SIZE" :show-size-changer="false"
+                          :show-total="showTotal" @change="invitePage = $event" />
+            <a-button type="primary" :loading="inviteWorking" data-test="invite-issue"
+                      @click="issueInvite"><plus-outlined /> 签发一枚</a-button>
+          </div>
+        </a-tab-pane>
+
+        <a-tab-pane key="im" tab="IM 渠道">
+          <div class="zc-panel" data-test="admin-im-channels">
+            <h3 class="zc-group-title">IM 渠道</h3>
+            <p class="zc-quota-note">
+              群内 @ 机器人提问/指派 → ZeroCode Agent 在应用的专用会话里执行 → 最终回答回到群里，
+              并私聊指派人完整汇报（含自评待确认）。
+              渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
+            </p>
+            <div v-for="ch in imChannels" :key="ch.channel" class="zc-im-row" :data-test="`im-row-${ch.channel}`">
+              <a-switch v-model:checked="ch.enabled" :data-test="`im-enabled-${ch.channel}`" />
+              <span class="zc-im-label">{{ ch.label }}</span>
+              <a-input v-model:value="ch.client_id" placeholder="AppID / Client ID / BotID"
+                       :data-test="`im-client-${ch.channel}`" />
+              <a-input-password v-model:value="ch.secret"
+                                :placeholder="ch.secret_set ? '已设置，留空不改' : 'Secret（只写不读）'"
+                                :data-test="`im-secret-${ch.channel}`" />
+              <span class="zc-im-state" :data-test="`im-secret-state-${ch.channel}`">
+                {{ ch.secret_set ? '凭据已设置' : '凭据未设置' }}
+              </span>
+              <a-button type="primary" :loading="!!imSaving[ch.channel]"
+                        :data-test="`im-save-${ch.channel}`" @click="saveImChannel(ch)">保存</a-button>
+            </div>
+          </div>
+        </a-tab-pane>
+
+        <a-tab-pane key="defaults" tab="平台默认">
+          <div class="zc-panel" data-test="admin-defaults">
+            <h3 class="zc-group-title">平台默认</h3>
+            <p class="zc-quota-note">
+              这些是 owner NULL 的打底行：没有任何覆盖时全平台共用。留空 = 该档不限。
+              <b>填在这里的模型密钥由全平台共用</b>——所有未自配密钥的账号都会拿它去请求。
+            </p>
+            <div class="zc-defaults-grid">
+              <label>默认创建上限<a-input-number v-model:value="defaults['quota.max_apps']" :min="0"
+                     :precision="0" allow-clear placeholder="不限" data-test="def-max-apps" /></label>
+              <label>默认启动上限<a-input-number v-model:value="defaults['quota.max_running_stacks']"
+                     :min="0" :precision="0" allow-clear placeholder="不限"
+                     data-test="def-max-stacks" /></label>
+              <label>Base URL<a-input v-model:value="defaults['llm.base_url']"
+                     placeholder="https://api.example.com/v1" data-test="def-base-url" /></label>
+              <label>模型<a-input v-model:value="defaults['llm.model']" placeholder="deepseek-chat"
+                     data-test="def-model" /></label>
+              <label>API Key（留 sk-*** 表示不覆盖）
+                <a-input-password v-model:value="defaults['llm.api_key']" placeholder="sk-***"
+                                  data-test="def-api-key" /></label>
+            </div>
+            <a-button type="primary" :loading="defaultsSaving" :disabled="!defaultsDirty"
+                      data-test="def-save" @click="saveDefaults">
+              <save-outlined /> 保存平台默认
+            </a-button>
+          </div>
+        </a-tab-pane>
+      </a-tabs>
 
       <a-modal v-model:open="inviteOpen" :footer="null" title="邀请码已签发" data-test="invite-reveal">
         <p class="zc-quota-note">
@@ -324,109 +438,6 @@ async function saveImChannel (ch) {
           <a-button type="primary" data-test="invite-copy" @click="copyInvite">复制</a-button>
         </a-input-group>
       </a-modal>
-
-      <div class="zc-panel" data-test="admin-im-channels">
-        <h3 class="zc-group-title">IM 渠道</h3>
-        <p class="zc-quota-note">
-          群内 @ 机器人提问/指派 → ZeroCode Agent 在应用的专用会话里执行 → 最终回答回到群里，
-          并私聊指派人完整汇报（含自评待确认）。
-          渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
-        </p>
-        <div v-for="ch in imChannels" :key="ch.channel" class="zc-im-row" :data-test="`im-row-${ch.channel}`">
-          <a-switch v-model:checked="ch.enabled" :data-test="`im-enabled-${ch.channel}`" />
-          <span class="zc-im-label">{{ ch.label }}</span>
-          <a-input v-model:value="ch.client_id" placeholder="AppID / Client ID / BotID"
-                   :data-test="`im-client-${ch.channel}`" />
-          <a-input-password v-model:value="ch.secret"
-                            :placeholder="ch.secret_set ? '已设置，留空不改' : 'Secret（只写不读）'"
-                            :data-test="`im-secret-${ch.channel}`" />
-          <span class="zc-im-state" :data-test="`im-secret-state-${ch.channel}`">
-            {{ ch.secret_set ? '凭据已设置' : '凭据未设置' }}
-          </span>
-          <a-button type="primary" :loading="!!imSaving[ch.channel]"
-                    :data-test="`im-save-${ch.channel}`" @click="saveImChannel(ch)">保存</a-button>
-        </div>
-      </div>
-
-      <div class="zc-panel" data-test="admin-defaults">
-        <h3 class="zc-group-title">平台默认</h3>
-        <p class="zc-quota-note">
-          这些是 owner NULL 的打底行：没有任何覆盖时全平台共用。留空 = 该档不限。
-          <b>填在这里的模型密钥由全平台共用</b>——所有未自配密钥的账号都会拿它去请求。
-        </p>
-        <div class="zc-defaults-grid">
-          <label>默认创建上限<a-input-number v-model:value="defaults['quota.max_apps']" :min="0"
-                 :precision="0" allow-clear placeholder="不限" data-test="def-max-apps" /></label>
-          <label>默认启动上限<a-input-number v-model:value="defaults['quota.max_running_stacks']"
-                 :min="0" :precision="0" allow-clear placeholder="不限"
-                 data-test="def-max-stacks" /></label>
-          <label>Base URL<a-input v-model:value="defaults['llm.base_url']"
-                 placeholder="https://api.example.com/v1" data-test="def-base-url" /></label>
-          <label>模型<a-input v-model:value="defaults['llm.model']" placeholder="deepseek-chat"
-                 data-test="def-model" /></label>
-          <label>API Key（留 sk-*** 表示不覆盖）
-            <a-input-password v-model:value="defaults['llm.api_key']" placeholder="sk-***"
-                              data-test="def-api-key" /></label>
-        </div>
-        <a-button type="primary" :loading="defaultsSaving" :disabled="!defaultsDirty"
-                  data-test="def-save" @click="saveDefaults">
-          <save-outlined /> 保存平台默认
-        </a-button>
-      </div>
-
-      <div class="zc-panel">
-        <a-table data-test="admin-accounts" class="zc-accounts" :data-source="pagedAccounts"
-                 :loading="loading" :columns="columns" row-key="id" :pagination="false" size="small">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.dataIndex === 'is_founder'">
-              <a-tag :color="record.is_founder ? 'blue' : 'default'" data-test="acct-role">
-                {{ record.is_founder ? '管理员' : '普通账号' }}
-              </a-tag>
-            </template>
-            <template v-else-if="column.dataIndex === 'created_at'">
-              {{ fmtTime(record.created_at) }}
-            </template>
-            <template v-else-if="column.key === 'apps'">
-              <span :class="{ 'zc-over': overLimit(record, record.apps_used, record.apps_limit) }"
-                    data-test="acct-apps">
-                {{ record.apps_used }} / {{ fmtLimit(record, record.apps_limit) }}
-              </span>
-            </template>
-            <template v-else-if="column.key === 'stacks'">
-              <span :class="{ 'zc-over': overLimit(record, record.stacks_running, record.stacks_limit) }"
-                    data-test="acct-stacks">
-                {{ record.stacks_running }} / {{ fmtLimit(record, record.stacks_limit) }}
-              </span>
-            </template>
-            <template v-else-if="column.dataIndex === 'banned_at'">
-              <span v-if="record.banned_at" class="zc-banned" data-test="acct-banned">
-                已封禁 · {{ fmtTime(record.banned_at) }}
-                <span v-if="record.banned_reason" class="zc-banned-reason">（{{ record.banned_reason }}）</span>
-              </span>
-              <span v-else class="zc-ok" data-test="acct-active">正常</span>
-            </template>
-            <template v-else-if="column.key === 'action'">
-              <a-button type="link" size="small" :data-test="`acct-quota-${record.nickname}`"
-                        @click="openQuota(record)">额度</a-button>
-              <a-button v-if="record.id === myId" type="link" size="small" disabled
-                        data-test="acct-self">本人</a-button>
-              <a-button v-else-if="record.banned_at" type="link" size="small"
-                        data-test="acct-unban" @click="unban(record)">
-                <undo-outlined /> 解封
-              </a-button>
-              <a-button v-else type="link" danger size="small"
-                        :data-test="`acct-ban-${record.nickname}`" @click="openBan(record)">
-                <stop-outlined /> 封禁
-              </a-button>
-            </template>
-          </template>
-        </a-table>
-        <a-pagination v-if="accounts.length > PAGE_SIZE" class="zc-admin-pager"
-                      data-test="account-pagination" :current="currentAccountPage"
-                      :total="accounts.length" :page-size="PAGE_SIZE" :show-size-changer="false"
-                      :show-total="showTotal" @change="accountPage = $event" />
-        <zc-empty-state v-if="!loading && !accounts.length" description="还没有账号" />
-      </div>
 
       <a-modal v-model:open="banOpen" :confirm-loading="working" ok-text="确认封禁"
                :ok-button-props="{ danger: true }" data-test="ban-modal"

@@ -112,6 +112,7 @@ async function loadAll() {
       listApps(), listSharedApps(), store.loadWorkspaces(),
     ])
     apps.value = res.data
+    store.apps = res.data // 创作首页（ChatHome）读同一份，不重复请求
     sharedApps.value = sharedRes.data
     syncOrder(res.data) // 补进新建的应用、剔掉已删的，存的顺序才跟真实行对得上
     await Promise.all(

@@ -256,6 +256,14 @@ describe('设置页正文面卡（整页层级统一）', () => {
     expect(rule).not.toMatch(/(^|[^-])border(-radius)?:/)
     expect(rule).not.toMatch(/box-shadow/)
   })
+
+  it('整页定高占满视口，滚动收进右侧内容区（页头与左导航不随内容滚走）', () => {
+    expect(STYLE).toMatch(/\.zc-settings\s*\{[^}]*height:\s*calc\(100vh - 40px\)/)
+    expect(STYLE).toMatch(/\.zc-settings\s*\{[^}]*overflow:\s*hidden/)
+    expect(STYLE).toMatch(/\.zc-set-body\s*\{[^}]*flex:\s*1\b/)
+    expect(STYLE).toMatch(/\.zc-set-body\s*\{[^}]*min-height:\s*0/)
+    expect(STYLE).toMatch(/\.zc-set-main\s*\{[^}]*overflow-y:\s*auto/)
+  })
 })
 
 describe('IM 绑定（规格 2026-12-16）', () => {

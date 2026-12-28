@@ -29,9 +29,11 @@ const STATUS_TEXT = { pending: '待办', in_progress: '进行中', completed: '�
 <style scoped>
 .zc-todo-bar {
   flex: 0 0 auto;
-  margin: 0 28px;
+  width: calc(100% - 56px);
+  max-width: 864px;
+  margin: 0 auto;
   border: 1px solid var(--zc-border);
-  border-radius: 8px;
+  border-radius: var(--zc-radius-card);
   background: var(--zc-bg-card);
   overflow: hidden;
 }

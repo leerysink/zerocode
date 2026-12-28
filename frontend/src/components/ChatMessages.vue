@@ -1,5 +1,5 @@
 <script setup>
-// 中栏对话流：无会话空态（大标题+副标题）/ 消息渲染（user 右侧浅蓝气泡、assistant Markdown 高亮、
+// 中栏对话流：无会话空态＝ChatHome 创作首页 / 消息渲染（user 右侧浅蓝气泡、assistant Markdown 高亮、
 // tool 折叠块与预览卡、提问卡、确认卡、error 红气泡+重试）/ 流式气泡（streamingContent 非空才渲染）。
 // 提问卡与确认卡都不是浮在底部的独立控件：它们是消息流的一部分，由对应工具调用行渲染
 // （见 isAskCard / confirmCardState），所以刷新、切会话、重连后都能从历史原样重建。
@@ -9,6 +9,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../stores/chat'
 import { assistantIdOf, normalizeMessages } from '../stores/messageModel'
+import { groupProcessItems } from '../stores/processGroupModel'
 import { useChatPromptRail } from '../composables/useChatPromptRail'
 import MarkdownView from './MarkdownView.vue'
 import ToolCallBlock from './ToolCallBlock.vue'
@@ -25,6 +26,9 @@ import WebDownloadCard from './WebDownloadCard.vue'
 import RunPythonCard from './RunPythonCard.vue'
 import ImportArtifactCard from './ImportArtifactCard.vue'
 import ChatPromptRail from './ChatPromptRail.vue'
+import ChatHome from './ChatHome.vue'
+import SessionStart from './SessionStart.vue'
+import ProcessGroup from './ProcessGroup.vue'
 import { fileExt, formatBytes } from '../utils/imageAttachments'
 import { Modal, message } from 'ant-design-vue'
 import { gitLog, gitRevert } from '../api'
@@ -249,6 +253,30 @@ const renderItems = computed(() => {
   return out
 })
 
+// 过程组投影：只收仅思考的 assistant 行与落回通用折叠块的普通工具行；
+// 交互卡与结果卡（提问/确认/委派/任务卡/预览/走查/抓取/下载/执行/产物）一律单条可见并断开分组。
+// 判定与模板里的卡片路由同源（同一批函数），避免两处名单漂移。
+function isCardTool(m, i) {
+  return isAskCard(m) || !!confirmCardState(m)
+    || (m.name === 'todo_write' && m.args && m.args.todos)
+    || m.name === 'delegate'
+    || isPageCard(m, i) || isWebDownloadCard(m, i) || isWebFetchCard(m, i)
+    || isBrowserCard(m, i) || isPreviewCard(m, i) || isPythonCard(m, i)
+    || isImportArtifactCard(m, i)
+}
+function isProcessable(m, i) {
+  if (m.role === 'assistant' && !m.content && m.reasoning) return true
+  return m.role === 'tool' && !isCardTool(m, i)
+}
+const renderGroups = computed(() => groupProcessItems(renderItems.value, isProcessable))
+const lastProcessKey = computed(() => {
+  const groups = renderGroups.value
+  for (let i = groups.length - 1; i >= 0; i--) {
+    if (groups[i].kind === 'process') return groups[i].key
+  }
+  return null
+})
+
 let fillTimer = null
 function cancelFill() {
   if (fillTimer == null) return
@@ -291,111 +319,132 @@ onBeforeUnmount(cancelFill)
 <template>
   <div class="zc-chat-shell">
     <div ref="scrollRef" class="zc-chat" @scroll="onScroll">
-      <!-- 空态：未选择会话 -->
-      <div v-if="!hasSession" class="zc-empty">
-        <h1 class="zc-empty-title">探索未至之境</h1>
-        <p class="zc-empty-sub">从左侧选择一个会话继续，或新建会话开始探索</p>
-      </div>
+      <!-- 空态：未选择会话 → 创作首页（插画 + 年度热力图 + 最近会话/我的应用） -->
+      <ChatHome v-if="!hasSession" />
       <template v-else>
         <!-- 未缓存会话的历史还没到：显加载态，不把上一个会话的内容留在中栏 -->
         <div v-if="loading && !view.length" class="zc-empty zc-empty-lite">
           <a-spin size="small" />
           <p class="zc-empty-sub">正在加载会话…</p>
         </div>
-        <div v-else-if="!view.length && !streaming" class="zc-empty zc-empty-lite">
-          <p class="zc-empty-sub">开始你的第一句话吧</p>
-        </div>
+        <!-- 已选会话但还没消息：会话起始页（应用上下文 + 示例提问卡 + 输入提示） -->
+        <SessionStart v-else-if="!view.length && !streaming" />
 
-        <template v-for="item in renderItems" :key="item.i">
-          <!-- user：右侧浅蓝气泡（图片网格在文字之前；queued = 执行中发出的插话，等下一个工具边界注入）。
-               data-prompt-index 是导航条的量测与定位锚点，值必须是这条在归一化 view 里的下标。 -->
-          <div v-if="item.m.role === 'user'" class="zc-msg is-user" :data-prompt-index="item.i">
-            <div class="zc-bubble">
-              <div v-if="item.m.attachments && item.m.attachments.length" class="zc-bubble-images">
-                <a-image-preview-group v-if="imageAtts(item.m.attachments).length">
-                  <a-image v-for="a in imageAtts(item.m.attachments)" :key="a.id" :src="a.url" :alt="a.filename" :width="160" />
-                </a-image-preview-group>
-                <a
-                  v-for="a in fileAtts(item.m.attachments)"
-                  :key="a.id"
-                  class="zc-bubble-file"
-                  :href="a.url"
-                  :download="a.filename"
-                  :title="a.filename"
-                >
-                  <span class="zc-bubble-file-ext">{{ fileExt(a.filename) || '文件' }}</span>
-                  <span class="zc-bubble-file-name">{{ a.filename }}</span>
-                  <span v-if="a.size_bytes" class="zc-bubble-file-size">{{ formatBytes(a.size_bytes) }}</span>
-                </a>
+        <div v-if="view.length || streaming || streamingThinking" class="zc-stream">
+          <template v-for="g in renderGroups" :key="g.key">
+            <!-- 相邻思考行与普通工具行折成过程组；交互卡与结果卡不走这里，始终单条可见 -->
+            <ProcessGroup
+              v-if="g.kind === 'process'"
+              :items="g.items"
+              :summary="g.summary"
+              :session-id="store.currentSessionId ?? ''"
+              :live="store.running && g.key === lastProcessKey"
+            />
+            <template v-else>
+              <!-- user：右侧浅蓝气泡（图片网格在文字之前；queued = 执行中发出的插话，等下一个工具边界注入）。
+                   data-prompt-index 是导航条的量测与定位锚点，值必须是这条在归一化 view 里的下标。 -->
+              <div v-if="g.item.m.role === 'user'" class="zc-msg is-user" :data-prompt-index="g.item.i">
+                <div class="zc-bubble">
+                  <div v-if="g.item.m.attachments && g.item.m.attachments.length" class="zc-bubble-images">
+                    <a-image-preview-group v-if="imageAtts(g.item.m.attachments).length">
+                      <a-image v-for="a in imageAtts(g.item.m.attachments)" :key="a.id" :src="a.url" :alt="a.filename" :width="160" />
+                    </a-image-preview-group>
+                    <a
+                      v-for="a in fileAtts(g.item.m.attachments)"
+                      :key="a.id"
+                      class="zc-bubble-file"
+                      :href="a.url"
+                      :download="a.filename"
+                      :title="a.filename"
+                    >
+                      <span class="zc-bubble-file-ext">{{ fileExt(a.filename) || '文件' }}</span>
+                      <span class="zc-bubble-file-name">{{ a.filename }}</span>
+                      <span v-if="a.size_bytes" class="zc-bubble-file-size">{{ formatBytes(a.size_bytes) }}</span>
+                    </a>
+                  </div>
+                  <span v-if="g.item.m.content" class="zc-bubble-text">{{ g.item.m.content }}</span>
+                  <span v-if="g.item.m.queued" class="zc-queued">排队中</span>
+                </div>
               </div>
-              <span v-if="item.m.content" class="zc-bubble-text">{{ item.m.content }}</span>
-              <span v-if="item.m.queued" class="zc-queued">排队中</span>
-            </div>
-          </div>
-          <!-- assistant：思考块（reasoning）+ Markdown 渲染（MarkdownView 按 content 缓存，
-               空内容但有思考的历史消息也渲染；纯 tool_calls 空内容行仍不渲染） -->
-          <div v-else-if="item.m.role === 'assistant' && (item.m.content || item.m.reasoning)" class="zc-msg is-assistant">
-            <div class="zc-assistant">
-              <!-- reasoning_open：这一轮收口时用户还点开着思考块，接过来才不把正在读的人折叠掉 -->
-              <ThinkingBlock v-if="item.m.reasoning" :thinking="item.m.reasoning"
-                             :open="item.m.reasoning_open === true" />
-              <MarkdownView v-if="item.m.content" class="zc-md" :content="item.m.content" />
-              <div v-if="!watchOnly && rollbackParent(item.m)" class="zc-rollback-row">
-                <a-button size="small" type="link" :loading="rollbackBusy" @click="askRollback(item.m)">
-                  回到本轮之前
-                </a-button>
+              <!-- assistant：思考块（reasoning）+ Markdown 渲染（MarkdownView 按 content 缓存，
+                   空内容但有思考的历史消息也渲染；纯 tool_calls 空内容行仍不渲染） -->
+              <div v-else-if="g.item.m.role === 'assistant' && (g.item.m.content || g.item.m.reasoning)" class="zc-msg is-assistant">
+                <span class="zc-avatar" aria-hidden="true">
+                  <svg viewBox="0 0 16 16"><path d="M8 1.6l1.7 4.1 4.1 1.7-4.1 1.7L8 13.2 6.3 9.1 2.2 7.4l4.1-1.7z" fill="currentColor" /></svg>
+                </span>
+                <div class="zc-assistant">
+                  <!-- reasoning_open：这一轮收口时用户还点开着思考块，接过来才不把正在读的人折叠掉 -->
+                  <ThinkingBlock v-if="g.item.m.reasoning" :thinking="g.item.m.reasoning"
+                                 :open="g.item.m.reasoning_open === true" />
+                  <MarkdownView v-if="g.item.m.content" class="zc-md" :content="g.item.m.content" />
+                  <div v-if="!watchOnly && rollbackParent(g.item.m)" class="zc-rollback-row">
+                    <a-button size="small" type="link" :loading="rollbackBusy" @click="askRollback(g.item.m)">
+                      回到本轮之前
+                    </a-button>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-          <!-- notice：压缩进行中（转圈）与完成等系统提示（灰字），居中分隔 -->
-          <div v-else-if="item.m.role === 'notice'" class="zc-msg is-notice">
-            <span class="zc-notice-text">
-              <a-spin v-if="item.m.kind === 'compacting'" size="small" class="zc-notice-spin" />
-              {{ item.m.content }}
+              <!-- notice：压缩进行中（转圈）与完成等系统提示（灰字），居中分隔 -->
+              <div v-else-if="g.item.m.role === 'notice'" class="zc-msg is-notice">
+                <span class="zc-notice-text">
+                  <a-spin v-if="g.item.m.kind === 'compacting'" size="small" class="zc-notice-spin" />
+                  {{ g.item.m.content }}
+                </span>
+              </div>
+              <!-- tool：ask_user 渲染提问卡；需确认的调用渲染确认卡（待答可交互／已答只读留痕）；
+                   todo_write 渲染任务卡；preview_* 渲染预览卡；preview_page 渲染检查卡；
+                   web_fetch 渲染联网读取卡；browser_* / web_* 渲染步骤流卡（都要过「有结果或仍是最后一条」那道闸）；
+                   其余落回通用折叠块。
+                   字段一律是归一化后的 name/args/result，实时与历史同形（见 messageModel.js）。 -->
+              <div v-else-if="g.item.m.role === 'tool'" class="zc-msg is-tool">
+                <AskUserCard v-if="isAskCard(g.item.m)" :questions="g.item.m.questions" :result="g.item.m.result"
+                             :watch-only="watchOnly" />
+                <ConfirmCard v-else-if="confirmCardState(g.item.m)" :msg="g.item.m" :state="confirmCardState(g.item.m)"
+                             :progress="liveProgress(g.item.m, g.item.i)" :watch-only="watchOnly" />
+                <TodoCard v-else-if="g.item.m.name === 'todo_write' && g.item.m.args && g.item.m.args.todos" :todos="g.item.m.args.todos" />
+                <!-- 委派卡：delegate 一行里装一批子 run（ADR-0052），先于通用折叠块 -->
+                <DelegateCard v-else-if="g.item.m.name === 'delegate'" :msg="g.item.m" />
+                <PageInspectCard v-else-if="isPageCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <WebDownloadCard v-else-if="isWebDownloadCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <WebFetchCard v-else-if="isWebFetchCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <BrowserFlowCard v-else-if="isBrowserCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <PreviewCard v-else-if="isPreviewCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <RunPythonCard v-else-if="isPythonCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <ImportArtifactCard v-else-if="isImportArtifactCard(g.item.m, g.item.i)" :msg="g.item.m" :progress="liveProgress(g.item.m, g.item.i)" />
+                <!-- 会话 id 兜空串：null 会撞在 [Number,String] 的 props 校验上刷一屏警告，
+                     而空串本来就是「跳不过去」的合法取值（DiffBlock 据此不渲染入口） -->
+                <ToolCallBlock v-else :msg="g.item.m" :session-id="store.currentSessionId ?? ''" />
+              </div>
+              <!-- error：红色气泡 + 尾部重试（重发最后一条 user 消息） -->
+              <div v-else-if="g.item.m.role === 'error'" class="zc-msg is-error">
+                <div class="zc-error">
+                  <div class="zc-error-text">{{ g.item.m.content }}</div>
+                  <a-button type="link" danger size="small" @click="store.retry()">重试</a-button>
+                </div>
+              </div>
+            </template>
+          </template>
+
+          <!-- 流式思考：reasoning_delta 累积期间展示。默认折叠，只显「思考中…」；
+               展开态写回 store，收口时由 message_done 接到固化后的那条记录上（ADR-0065）。 -->
+          <div v-if="streamingThinking" class="zc-msg is-assistant">
+            <span class="zc-avatar" aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="M8 1.6l1.7 4.1 4.1 1.7-4.1 1.7L8 13.2 6.3 9.1 2.2 7.4l4.1-1.7z" fill="currentColor" /></svg>
             </span>
-          </div>
-          <!-- tool：ask_user 渲染提问卡；需确认的调用渲染确认卡（待答可交互／已答只读留痕）；
-               todo_write 渲染任务卡；preview_* 渲染预览卡；preview_page 渲染检查卡；
-               web_fetch 渲染联网读取卡；browser_* / web_* 渲染步骤流卡（都要过「有结果或仍是最后一条」那道闸）；
-               其余落回通用折叠块。
-               字段一律是归一化后的 name/args/result，实时与历史同形（见 messageModel.js）。 -->
-          <div v-else-if="item.m.role === 'tool'" class="zc-msg is-tool">
-            <AskUserCard v-if="isAskCard(item.m)" :questions="item.m.questions" :result="item.m.result"
-                         :watch-only="watchOnly" />
-            <ConfirmCard v-else-if="confirmCardState(item.m)" :msg="item.m" :state="confirmCardState(item.m)"
-                         :progress="liveProgress(item.m, item.i)" :watch-only="watchOnly" />
-            <TodoCard v-else-if="item.m.name === 'todo_write' && item.m.args && item.m.args.todos" :todos="item.m.args.todos" />
-            <!-- 委派卡：delegate 一行里装一批子 run（ADR-0052），先于通用折叠块 -->
-            <DelegateCard v-else-if="item.m.name === 'delegate'" :msg="item.m" />
-            <PageInspectCard v-else-if="isPageCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <WebDownloadCard v-else-if="isWebDownloadCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <WebFetchCard v-else-if="isWebFetchCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <BrowserFlowCard v-else-if="isBrowserCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <PreviewCard v-else-if="isPreviewCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <RunPythonCard v-else-if="isPythonCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <ImportArtifactCard v-else-if="isImportArtifactCard(item.m, item.i)" :msg="item.m" :progress="liveProgress(item.m, item.i)" />
-            <!-- 会话 id 兜空串：null 会撞在 [Number,String] 的 props 校验上刷一屏警告，
-                 而空串本来就是「跳不过去」的合法取值（DiffBlock 据此不渲染入口） -->
-            <ToolCallBlock v-else :msg="item.m" :session-id="store.currentSessionId ?? ''" />
-          </div>
-          <!-- error：红色气泡 + 尾部重试（重发最后一条 user 消息） -->
-          <div v-else-if="item.m.role === 'error'" class="zc-msg is-error">
-            <div class="zc-error">
-              <div class="zc-error-text">{{ item.m.content }}</div>
-              <a-button type="link" danger size="small" @click="store.retry()">重试</a-button>
+            <div class="zc-assistant">
+              <ThinkingBlock :thinking="streamingThinking" streaming v-model:open="store.streamingThinkingOpen" />
             </div>
           </div>
-        </template>
 
-        <!-- 流式思考：reasoning_delta 累积期间展示。默认折叠，只显「思考中…」；
-             展开态写回 store，收口时由 message_done 接到固化后的那条记录上（ADR-0065）。 -->
-        <div v-if="streamingThinking" class="zc-msg is-assistant">
-          <ThinkingBlock :thinking="streamingThinking" streaming v-model:open="store.streamingThinkingOpen" />
-        </div>
-
-        <!-- 流式气泡：streamingContent 非空才渲染（仅此气泡随 token 重算 Markdown） -->
-        <div v-if="streaming" class="zc-msg is-assistant">
-          <MarkdownView class="zc-md is-streaming" :content="streaming" />
+          <!-- 流式气泡：streamingContent 非空才渲染（仅此气泡随 token 重算 Markdown） -->
+          <div v-if="streaming" class="zc-msg is-assistant">
+            <span class="zc-avatar" aria-hidden="true">
+              <svg viewBox="0 0 16 16"><path d="M8 1.6l1.7 4.1 4.1 1.7-4.1 1.7L8 13.2 6.3 9.1 2.2 7.4l4.1-1.7z" fill="currentColor" /></svg>
+            </span>
+            <div class="zc-assistant">
+              <MarkdownView class="zc-md is-streaming" :content="streaming" />
+            </div>
+          </div>
         </div>
       </template>
     </div>
@@ -423,21 +472,19 @@ onBeforeUnmount(cancelFill)
   overflow-y: auto;
   padding: 24px 28px 16px;
 }
+/* 阅读列：与底部输入卡（864px）同宽居中，宽屏上不再把正文拉成整屏长行 */
+.zc-stream {
+  width: 100%;
+  max-width: 864px;
+  margin: 0 auto;
+}
 
-/* 空态 */
+/* 空态（已选会话但还没消息 / 历史加载中）；未选会话的创作首页在 ChatHome */
 .zc-empty {
-  padding-top: 18vh;
   text-align: center;
 }
 .zc-empty-lite {
   padding-top: 10vh;
-}
-.zc-empty-title {
-  margin: 0;
-  font-size: 30px;
-  font-weight: 600;
-  letter-spacing: 4px;
-  color: var(--zc-text);
 }
 .zc-empty-sub {
   margin: 12px 0 0;
@@ -448,23 +495,50 @@ onBeforeUnmount(cancelFill)
 /* 消息行 */
 .zc-msg {
   display: flex;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   min-width: 0;
 }
 .zc-msg.is-user {
   justify-content: flex-end;
+  margin-top: var(--zc-space-2);
 }
 .zc-msg.is-tool,
 .zc-msg.is-ask {
   width: 100%;
 }
 .zc-msg.is-tool {
-  margin-bottom: 4px;
+  margin-bottom: 8px;
+}
+.zc-msg.is-assistant {
+  align-items: flex-start;
+  gap: var(--zc-space-3);
+  margin-bottom: 20px;
+}
+/* 助手头像：呼应创作首页的三色块品牌标，琥珀色星形主视觉，弱边框不抢正文 */
+.zc-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid rgba(var(--zc-primary-rgb), 0.14);
+  background: linear-gradient(135deg, rgba(var(--zc-primary-rgb), 0.16), rgba(var(--zc-success-rgb), 0.14));
+  color: var(--zc-warning-bright);
+}
+.zc-avatar svg {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 /* assistant 内容容器（思考块 + Markdown 堆叠） */
 .zc-assistant {
-  width: 100%;
+  flex: 1 1 auto;
   min-width: 0;
+}
+.zc-rollback-row {
+  margin-top: var(--zc-space-1);
 }
 /* notice：系统提示条居中 */
 .zc-msg.is-notice {
@@ -487,13 +561,14 @@ onBeforeUnmount(cancelFill)
 .zc-bubble {
   max-width: 72%;
   background: var(--zc-bg-bubble);
-  border-radius: 10px 10px 2px 10px;
-  padding: 8px 12px;
+  border-radius: 14px 14px 4px 14px;
+  padding: 10px 14px;
   font-size: 14px;
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--zc-text);
+  box-shadow: 0 1px 2px rgba(var(--zc-shadow-rgb), 0.04);
 }
 
 /* user 气泡内附件图片网格：固定 2 列 160px 缩略图，图片在前文字在后 */

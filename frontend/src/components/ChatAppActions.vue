@@ -207,6 +207,7 @@ watch(prodStatus, (next) => {
 <template>
   <div v-if="app" class="zc-app-actions">
     <a-button
+      type="text"
       size="small"
       class="zc-act-dev"
       :disabled="devBusy"
@@ -217,17 +218,17 @@ watch(prodStatus, (next) => {
       {{ devBusy ? '启动中…' : devActionLabel(devStatus) }}
     </a-button>
     <a-tooltip :title="canOpenPreview ? '打开预览' : '预览未启动'">
-      <a-button size="small" class="zc-act-open" :disabled="!canOpenPreview" @click="openPreview">
+      <a-button type="text" size="small" class="zc-act-open" :disabled="!canOpenPreview" @click="openPreview">
         <template #icon><select-outlined /></template>
       </a-button>
     </a-tooltip>
     <a-tooltip :title="canOpenProd ? '打开生产' : '正式环境未启动'">
-      <a-button size="small" class="zc-act-prod" :disabled="!canOpenProd" @click="openProd">
+      <a-button type="text" size="small" class="zc-act-prod" :disabled="!canOpenProd" @click="openProd">
         <template #icon><cloud-server-outlined /></template>
       </a-button>
     </a-tooltip>
     <a-dropdown>
-      <a-button size="small" class="zc-act-more">
+      <a-button type="text" size="small" class="zc-act-more">
         <template #icon><menu-unfold-outlined /></template>
       </a-button>
       <template #overlay>
@@ -334,7 +335,45 @@ watch(prodStatus, (next) => {
 .zc-app-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
+}
+.zc-app-actions :deep(.ant-btn) {
+  height: 28px;
+  border-radius: 8px;
+  font-size: var(--zc-font-xs);
+}
+.zc-app-actions .zc-act-dev {
+  padding: 0 10px;
+  font-weight: 500;
+  color: var(--zc-primary);
+  background: rgba(var(--zc-primary-rgb), 0.1);
+}
+.zc-app-actions .zc-act-dev:hover:not(:disabled) {
+  color: var(--zc-primary);
+  background: rgba(var(--zc-primary-rgb), 0.16);
+}
+.zc-app-actions .zc-act-dev:disabled {
+  color: var(--zc-text-sub);
+  background: var(--zc-bg-inset);
+  opacity: 0.65;
+}
+.zc-app-actions .zc-act-open,
+.zc-app-actions .zc-act-prod,
+.zc-app-actions .zc-act-more {
+  width: 28px;
+  padding: 0;
+  color: var(--zc-text-sub);
+}
+.zc-app-actions .zc-act-open:hover:not(:disabled),
+.zc-app-actions .zc-act-prod:hover:not(:disabled),
+.zc-app-actions .zc-act-more:hover:not(:disabled) {
+  color: var(--zc-text);
+  background: var(--zc-bg-inset);
+}
+.zc-app-actions .zc-act-open:disabled,
+.zc-app-actions .zc-act-prod:disabled {
+  color: var(--zc-text-weak);
+  opacity: 0.45;
 }
 .zc-app-menu {
   background: var(--zc-bg-card);
