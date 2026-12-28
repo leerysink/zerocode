@@ -402,11 +402,13 @@ describe('FilePanel 右键引用 @（规格 2026-12-28）', () => {
     expect(useChatStore().mentionRequest).toEqual({ path: 'b.txt' })
   })
 
-  it('右键目录不出「引用 @」菜单', async () => {
+  it('右键目录同样弹「引用 @」，点击写入目录路径', async () => {
     const wrapper = await mountPanel('auto', NODES)
     await wrapper.find('.zc-fp-node[data-path="src"]').trigger('contextmenu')
-    expect(wrapper.find('.zc-fp-node-menu').exists()).toBe(false)
-    expect(useChatStore().mentionRequest).toBe(null)
+    expect(wrapper.find('.zc-fp-node-menu-item').text()).toBe('引用 @')
+    await wrapper.find('.zc-fp-node-menu-item').trigger('click')
+    await flushPromises()
+    expect(useChatStore().mentionRequest).toEqual({ path: 'src' })
   })
 
   it('共享只读旁观（无输入框）：右键不出菜单', async () => {

@@ -92,25 +92,40 @@ async def close_session(session_factory, token: str) -> None:
         await s.commit()
 
 
+# 续期写库的节流间隔：同一账号打开聊天页会并发打十几个 /api 请求，每个都 UPDATE 同一行
+# actor_session 会把它们串在行锁 + WAL 提交上（10 并发实测从 ~15ms 变 400ms+，且随应用数
+# 线性变长）。活跃会话的 last_seen_at 允许落后至多这个间隔，LRU 淘汰与「长期不用会被当成
+# 丢失」的语义不变——只是不再每请求写一次。
+TOUCH_INTERVAL_SECONDS = 60
+
+
 async def by_token(session_factory, token: str | None) -> dict | None:
-    """命中即续期 last_seen_at；无 token / 未知 token / **被封账号** 一律 None（由端点转 401）。
+    """命中即续期 last_seen_at（已续过的行在 `TOUCH_INTERVAL_SECONDS` 内只读返回）；
+    无 token / 未知 token / **被封账号** 一律 None（由端点转 401）。
 
     封禁判定放在这里是刻意的：全局 guard 中间件对每个 /api/* 都过这一处（app/main.py），
     所以它是「掉线」的唯一真源——写在 login 或各业务端点上都会漏掉已发出去的凭据。
-    用 `UPDATE ... FROM ... RETURNING` 一次完成「查 + 续期」，副作用是续期即写库——只读 GET 上
-    也接受一次写，这是刻意的，别改成 SELECT（那样长期不用的人会被误判为失效身份，而我们需要的是
-    「这台设备还在用」）；这列同时是 LRU 淘汰的排序依据。
+    续期不能省（只读 SELECT 会让长期不用的人被误判为失效身份，这列同时是 LRU 淘汰的排序
+    依据），但不必每个请求都写：同一账号的并发请求写同一行会在行锁上排队。
     """
     if not token:
         return None
     async with session_factory() as s:
         r = (await s.execute(text(
-            "UPDATE actor_session AS ses SET last_seen_at = now() FROM actor a "
-            "WHERE ses.token = :t AND a.id = ses.actor_id AND a.banned_at IS NULL "
-            "RETURNING a.id, a.nickname, ses.token, a.created_at, ses.last_seen_at, a.is_founder"),
-            {"t": token})).mappings().first()
-        await s.commit()
-    return _row_to_dict(r) if r else None
+            "SELECT a.id, a.nickname, ses.token, a.created_at, ses.last_seen_at, a.is_founder, "
+            "       (ses.last_seen_at < now() - make_interval(secs => :gap)) AS stale "
+            "FROM actor_session AS ses JOIN actor a ON a.id = ses.actor_id "
+            "WHERE ses.token = :t AND a.banned_at IS NULL"),
+            {"t": token, "gap": float(TOUCH_INTERVAL_SECONDS)})).mappings().first()
+        if r is None:
+            return None
+        row = dict(r)
+        if row.pop("stale"):
+            row["last_seen_at"] = (await s.execute(text(
+                "UPDATE actor_session SET last_seen_at = now() WHERE token = :t "
+                "RETURNING last_seen_at"), {"t": token})).scalar()
+            await s.commit()
+    return _row_to_dict(row)
 
 
 async def sleep_a_bit() -> None:

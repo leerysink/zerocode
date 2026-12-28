@@ -130,6 +130,45 @@ async def live_session_status(request: Request):
         })
     return {"sessions": out}
 
+@router.get("/batch")
+async def list_sessions_batch(request: Request, workspace_ids: str = ""):
+    """侧栏一次刷新拉全部应用的会话（KEY: `{workspace_id: [session…]}`，格式同单工作区列表）。
+
+    逐应用发 `GET /sessions?workspace_id=` 会随应用数线性变慢（侧栏刷新 = N+1 个并发请求，
+    每个都要过鉴权 + 建连）；这里一次查完。判权与 `_require_ws` 同一条：不可见/不存在
+    与真的没有会话同样回空列表（不泄露存在性）。
+    """
+    uid = request.state.actor["id"]
+    ids: list[int] = []
+    for raw in (workspace_ids or "").split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            ids.append(int(raw))
+        except ValueError:
+            raise HTTPException(400, "workspace_ids 须为逗号分隔的整数") from None
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
+    out: dict[str, list[dict]] = {str(i): [] for i in ids}
+    async with request.app.state.session_factory() as s:
+        allowed = [int(r[0]) for r in (await s.execute(text(
+            "SELECT w.id FROM workspace w WHERE w.id = ANY(:ids) AND (w.owner_user_id = :u OR EXISTS ("
+            "  SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
+            "  WHERE a.workspace_id = w.id AND sh.user_id = :u))"),
+            {"ids": ids, "u": uid})).all()]
+        if not allowed:
+            return out
+        rows = (await s.execute(text(
+            "SELECT id, workspace_id, title, status, created_at, updated_at FROM chat_session "
+            "WHERE workspace_id = ANY(:wids) ORDER BY updated_at DESC"), {"wids": allowed})).mappings().all()
+    for r in rows:
+        d = dict(r)
+        out[str(d["workspace_id"])].append(d)
+    return out
+
+
 @router.get("/{session_id}")
 async def session_detail(request: Request, session_id: int):
     uid = request.state.actor["id"]

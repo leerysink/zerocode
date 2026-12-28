@@ -16,7 +16,7 @@ import {
   RightOutlined,
 } from '@ant-design/icons-vue'
 import {
-  createSession, deleteApp, deleteSession, listApps, listSessions, listSharedApps,
+  createSession, deleteApp, deleteSession, listApps, listSessionsBatch, listSharedApps,
   renameApp,
 } from '../api'
 import { useChatStore } from '../stores/chat'
@@ -103,8 +103,9 @@ function moreCount(wsId) {
   return sessionsOf(wsId).length - VISIBLE
 }
 
-// 拉应用 + 逐应用拉会话填 sessionsByWs。loadWorkspaces 仍要跑：文件面板面包屑与输入区
-// 的工作区名回显读的是 store.workspaces（按 id 查，含旧工作区），改名后也要靠它刷新。
+// 拉应用 + 一次批量拉全部应用的会话填 sessionsByWs（逐应用发 N 个请求会随应用数线性变慢）。
+// loadWorkspaces 仍要跑：文件面板面包屑与输入区的工作区名回显读的是 store.workspaces
+// （按 id 查，含旧工作区），改名后也要靠它刷新。
 async function loadAll() {
   loading.value = true
   try {
@@ -115,11 +116,12 @@ async function loadAll() {
     store.apps = res.data // 创作首页（ChatHome）读同一份，不重复请求
     sharedApps.value = sharedRes.data
     syncOrder(res.data) // 补进新建的应用、剔掉已删的，存的顺序才跟真实行对得上
-    await Promise.all(
-      [...res.data, ...sharedRes.data].map(async (a) => {
-        store.sessionsByWs[a.workspace_id] = (await listSessions(a.workspace_id)).data
-      })
-    )
+    const all = [...res.data, ...sharedRes.data]
+    const wsIds = [...new Set(all.map((a) => a.workspace_id))]
+    const grouped = wsIds.length ? (await listSessionsBatch(wsIds)).data : {}
+    for (const a of all) {
+      store.sessionsByWs[a.workspace_id] = grouped[a.workspace_id] || []
+    }
   } catch (e) {
     message.error(e?.response?.data?.detail || '加载失败')
   } finally {
@@ -199,8 +201,18 @@ async function doDelete() {
 
 <template>
   <aside class="zc-sidebar" :class="{ 'is-collapsed': collapsed }" :style="panelStyle">
-    <div class="zc-logo">zerocode</div>
-    <a-button type="primary" block @click="showNew = true">＋ 新会话</a-button>
+    <div class="zc-logo">
+      <span class="zc-logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none">
+          <path
+            d="M12 3c.5 5 4 8.5 9 9-5 .5-8.5 4-9 9-.5-5-4-8.5-9-9 5-.5 8.5-4 9-9z"
+            fill="currentColor"
+          />
+        </svg>
+      </span>
+      <span class="zc-logo-text">zerocode</span>
+    </div>
+    <a-button type="primary" block class="zc-new-btn" @click="showNew = true">＋ 新会话</a-button>
     <div ref="groupsEl" class="zc-groups">
       <a-spin v-if="loading" class="zc-loading" />
       <a-empty v-else-if="!apps.length" description="还没有应用">
@@ -214,7 +226,7 @@ async function doDelete() {
           @click="onHeadClick(app.id)"
         >
           <right-outlined class="zc-fold-arrow" :class="{ 'is-open': !isFolded(app.id) }" />
-          <folder-outlined />
+          <folder-outlined class="zc-folder-icon" />
           <span class="zc-ws-name">{{ app.name }}</span>
           <span class="zc-count">{{ sessionsOf(app.workspace_id).length }}</span>
           <plus-outlined class="zc-add" title="在该应用下新建会话"
@@ -272,7 +284,7 @@ async function doDelete() {
         <div class="zc-shared-title">共享给我</div>
         <div v-for="app in sharedApps" :key="`shared-${app.id}`" class="zc-shared-group">
           <div class="zc-shared-head" :title="`所有者：${app.owner_nickname}`">
-            <folder-outlined />
+            <folder-outlined class="zc-folder-icon" />
             <span class="zc-ws-name">{{ app.name }}</span>
             <span class="zc-owner">{{ app.owner_nickname }}</span>
             <span class="zc-count">{{ sessionsOf(app.workspace_id).length }}</span>
@@ -345,7 +357,7 @@ async function doDelete() {
   flex-direction: column;
   background: var(--zc-sidebar-bg);
   border-right: 1px solid var(--zc-border);
-  padding: 12px;
+  padding: 12px 10px 10px;
   box-sizing: border-box;
   overflow: hidden;
   transition: width 0.2s ease, padding 0.2s ease;
@@ -357,17 +369,69 @@ async function doDelete() {
   border-right-width: 0;
 }
 .zc-logo {
+  display: flex;
+  align-items: center;
+  gap: var(--zc-space-2);
+  padding: 2px 4px 12px;
   color: var(--zc-primary);
   font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 1px;
-  padding: 2px 4px 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  line-height: 1;
+  user-select: none;
+}
+/* 品牌标：与创作首页插画 / 登录页同一套主色圆角块 + 星形记号 */
+.zc-logo-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--zc-primary), rgba(var(--zc-primary-rgb), 0.72));
+  box-shadow: 0 2px 6px rgba(var(--zc-primary-rgb), 0.28);
+}
+.zc-logo-mark svg {
+  display: block;
+}
+/* 新建按钮改圆角卡片态并带一层主色投影；字号/字重沿用按钮默认，只做几何与阴影 */
+.zc-new-btn {
+  height: 36px;
+  border-radius: var(--zc-radius-card);
+  font-size: var(--zc-font-sm);
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  box-shadow: 0 2px 8px rgba(var(--zc-primary-rgb), 0.22);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.zc-new-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(var(--zc-primary-rgb), 0.28);
+}
+.zc-new-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 2px 6px rgba(var(--zc-primary-rgb), 0.22);
 }
 .zc-groups {
   flex: 1;
   overflow-y: auto;
-  margin-top: 12px;
+  margin-top: 14px;
+  padding-right: 2px;
   min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--zc-text-rgb), 0.18) transparent;
+}
+.zc-groups::-webkit-scrollbar {
+  width: 6px;
+}
+.zc-groups::-webkit-scrollbar-thumb {
+  border-radius: var(--zc-radius-pill);
+  background: rgba(var(--zc-text-rgb), 0.16);
+}
+.zc-groups::-webkit-scrollbar-track {
+  background: transparent;
 }
 .zc-loading {
   display: block;
@@ -377,25 +441,27 @@ async function doDelete() {
   color: var(--zc-primary);
 }
 .zc-group {
-  margin-bottom: 10px;
+  margin-bottom: 4px;
 }
 /* 拖动中的那一组：抬起来一点，跟其它行拉开层次（换位是实时提交的，不补位移动画） */
 .zc-group.is-dragging .zc-group-head {
-  background: var(--zc-sidebar-bg);
-  box-shadow: 0 2px 10px rgba(var(--zc-shadow-rgb), 0.16);
+  background: var(--zc-bg-card);
+  box-shadow: 0 6px 18px rgba(var(--zc-shadow-rgb), 0.16);
 }
 .zc-group-head {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--zc-radius-inner);
   cursor: pointer;
+  font-size: var(--zc-font-sm);
   font-weight: 500;
   color: var(--zc-text);
   user-select: none;
   /* 触屏下按住组头是拖拽排序，不能让浏览器顺手把这段当成滚动/文字选择 */
   touch-action: none;
+  transition: background 0.15s ease;
 }
 .zc-group-head:hover {
   background: var(--zc-bg);
@@ -403,37 +469,78 @@ async function doDelete() {
 /* 折叠指示箭头：默认朝右=已折叠，转 90° 朝下=已展开 */
 .zc-fold-arrow {
   flex-shrink: 0;
-  font-size: 10px;
+  width: 10px;
+  font-size: 9px;
   color: var(--zc-text-sub);
-  transition: transform 0.15s ease;
+  opacity: 0.75;
+  transition: transform 0.18s ease, color 0.15s ease, opacity 0.15s ease;
+}
+.zc-group-head:hover .zc-fold-arrow {
+  color: var(--zc-text);
+  opacity: 1;
 }
 .zc-fold-arrow.is-open {
   transform: rotate(90deg);
 }
+.zc-folder-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--zc-text-sub);
+  transition: color 0.15s ease;
+}
+.zc-group-head:hover .zc-folder-icon,
+.zc-shared-head:hover .zc-folder-icon {
+  color: var(--zc-primary);
+}
 .zc-ws-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 会话数做成胶囊计数：与行尾「+ / ⋯」拉开层次，组头 hover 时随主色提亮 */
 .zc-count {
-  color: var(--zc-text-sub);
-  font-size: 12px;
   flex-shrink: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: var(--zc-radius-pill);
+  background: rgba(var(--zc-text-rgb), 0.06);
+  color: var(--zc-text-sub);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.zc-group-head:hover .zc-count {
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  color: var(--zc-primary);
 }
 /* 行尾操作常驻但压暗（用户要的是「看得见 + 和 ⋯」，纯 hover 显形容易被当成没做），
    hover 到组头才提亮；与既有会话删除图标的 hover 语言同一套。 */
 .zc-add,
 .zc-menu-btn {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  font-size: 12px;
   opacity: 0.45;
-  transition: opacity 0.15s;
   color: var(--zc-text-sub);
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 .zc-add:hover,
 .zc-menu-btn:hover {
   opacity: 1;
   color: var(--zc-primary);
+  background: rgba(var(--zc-primary-rgb), 0.12);
 }
 .zc-group-head:hover .zc-add,
 .zc-group-head:hover .zc-menu-btn,
@@ -441,45 +548,74 @@ async function doDelete() {
   opacity: 1;
 }
 .zc-app-menu {
-  min-width: 120px;
+  min-width: 128px;
   padding: 4px;
-  background: var(--zc-sidebar-bg);
+  background: var(--zc-bg-card);
   border: 1px solid var(--zc-border);
-  border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  border-radius: var(--zc-radius-card);
+  box-shadow: 0 6px 20px rgba(var(--zc-shadow-rgb), 0.16);
 }
 .zc-app-menu-item {
   padding: 6px 10px;
-  font-size: 13px;
+  font-size: var(--zc-font-sm);
   color: var(--zc-text);
-  border-radius: 4px;
+  border-radius: var(--zc-radius-inner);
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 .zc-app-menu-item:hover {
-  background: var(--zc-bg);
+  background: rgba(var(--zc-primary-rgb), 0.1);
+  color: var(--zc-primary);
 }
 .zc-app-menu-danger {
   color: var(--zc-danger);
 }
+.zc-app-menu-danger:hover {
+  background: rgba(var(--zc-danger-rgb), 0.1);
+  color: var(--zc-danger);
+}
+/* 组内成员沿一条淡引导线缩进，会话行不再各自手写左内距 */
+.zc-group-body {
+  position: relative;
+  margin: 2px 0 2px 13px;
+  padding: 2px 0 2px 7px;
+  border-left: 1px solid var(--zc-border);
+}
 .zc-session {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 6px 24px;
-  border-radius: 4px;
+  padding: 6px 8px;
+  border-radius: var(--zc-radius-inner);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--zc-font-sm);
+  line-height: 1.45;
   color: var(--zc-text);
+  transition: background 0.15s ease, color 0.15s ease;
 }
 .zc-session:hover {
   background: var(--zc-bg);
 }
 .zc-session.active {
-  background: rgba(var(--zc-primary-rgb), 0.12);
+  background: rgba(var(--zc-primary-rgb), 0.11);
   color: var(--zc-primary);
+  font-weight: 500;
+}
+/* 选中项在引导线上点一段主色竖条，不额外占行内空间 */
+.zc-session.active::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--zc-primary);
 }
 .zc-title {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -505,38 +641,62 @@ async function doDelete() {
   color: var(--zc-status-failed);
 }
 .zc-time {
-  color: var(--zc-text-sub);
-  font-size: 12px;
   flex-shrink: 0;
+  color: var(--zc-text-sub);
+  font-size: var(--zc-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.zc-session.active .zc-time {
+  color: var(--zc-primary);
+  opacity: 0.72;
 }
 .zc-del {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 12px;
   opacity: 0;
-  transition: opacity 0.15s;
   color: var(--zc-text-sub);
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 .zc-del:hover {
   color: var(--zc-danger);
+  background: rgba(var(--zc-danger-rgb), 0.12);
 }
 .zc-session:hover .zc-del {
   opacity: 1;
 }
 .zc-more {
-  display: block;
-  padding: 4px 8px 0 24px;
-  font-size: 12px;
-  color: var(--zc-primary);
+  display: inline-block;
+  margin: 2px 0 0;
+  padding: 4px 8px;
+  border-radius: var(--zc-radius-inner);
+  font-size: var(--zc-font-xs);
+  color: var(--zc-text-sub);
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.zc-more:hover {
+  color: var(--zc-primary);
+  background: rgba(var(--zc-primary-rgb), 0.08);
 }
 .zc-none {
-  padding: 2px 8px 2px 24px;
-  font-size: 12px;
+  padding: 4px 8px;
+  font-size: var(--zc-font-xs);
   color: var(--zc-text-sub);
 }
 /* 「共享给我」区块（Ticket 007）：与自有分组同形，但组头只读——不可拖、无 +、无 ⋯ */
 .zc-shared-title {
   margin: 14px 4px 6px;
-  font-size: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--zc-border);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1px;
   color: var(--zc-text-sub);
 }
 .zc-shared-head {
@@ -544,22 +704,29 @@ async function doDelete() {
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--zc-radius-inner);
+  font-size: var(--zc-font-sm);
   font-weight: 500;
   color: var(--zc-text);
   user-select: none;
+  transition: background 0.15s ease;
 }
 .zc-shared-head:hover {
   background: var(--zc-bg);
 }
 .zc-owner {
   flex-shrink: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0 6px;
   font-size: 11px;
-  line-height: 18px;
+  line-height: 16px;
   color: var(--zc-text-sub);
   background: var(--zc-bg);
-  border-radius: 9px;
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-pill);
 }
 .zc-modal-tip {
   margin: 8px 0 0;

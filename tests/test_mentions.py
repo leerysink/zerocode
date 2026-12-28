@@ -31,3 +31,21 @@ def test_expand_binary_and_missing(tmp_path):
 def test_expand_out_of_workspace(tmp_path):
     out = expand_mentions(Path(tmp_path), "@/etc/passwd")
     assert "[文件不可用:" in out
+
+
+def test_expand_directory_listing(tmp_path):
+    (tmp_path / "docs" / "sub").mkdir(parents=True)
+    (tmp_path / "docs" / "b.md").write_text("x", encoding="utf-8")
+    (tmp_path / "docs" / "a.txt").write_text("y", encoding="utf-8")
+    out = expand_mentions(Path(tmp_path), "看 @docs")
+    assert '<dir path="docs">' in out
+    assert "sub/" in out and "a.txt" in out and "b.md" in out
+    # 引号形式与尾斜杠同样落到目录
+    out2 = expand_mentions(Path(tmp_path), '@"docs/"')
+    assert '<dir path="docs/">' in out2 and "a.txt" in out2
+
+
+def test_expand_empty_directory(tmp_path):
+    (tmp_path / "empty").mkdir()
+    out = expand_mentions(Path(tmp_path), "@empty")
+    assert '<dir path="empty">' in out and "（空目录）" in out

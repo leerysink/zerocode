@@ -448,6 +448,29 @@ async def test_status_stale_after_code_changes(client, tmp_path):
     assert be["stale"] is True and be["passed"] is True, "过期不等于失败"
 
 
+async def test_attach_status_scans_fingerprints_off_the_event_loop(client, tmp_path, monkeypatch):
+    """过期判定要扫源码树：必须在工作线程里算，同步跑在事件循环里会把并发的侧栏请求全堵住。"""
+    import threading
+    sf = await _owner_sf(client)
+    _tree(tmp_path)
+    aid = await _plant_app(sf, tmp_path, slug="ledgerthread")
+    await ledger.record_result(sf, app_id=aid, preset="backend_test", passed=True,
+                              exit_code=0, duration_seconds=1,
+                              fingerprint=ledger.refresh_fingerprint(tmp_path))
+    seen = []
+    real = ledger.current_fingerprint
+
+    def probe(root):
+        seen.append(threading.current_thread())
+        return real(root)
+
+    monkeypatch.setattr(ledger, "current_fingerprint", probe)
+    item = next(a for a in await _items(client) if a["id"] == aid)
+    assert item["test_status"]["backend"]["stale"] is False
+    assert seen, "有账且拿得到工程根的应用必须参与过期判定"
+    assert all(t is not threading.main_thread() for t in seen), "指纹扫盘必须在工作线程里跑"
+
+
 async def test_status_stays_fresh_when_only_docs_change(client, tmp_path):
     """改文档/改 deploy/ 不该让徽章过期：受测面只有 `backend/` 与 `frontend/`。"""
     sf = await _owner_sf(client)

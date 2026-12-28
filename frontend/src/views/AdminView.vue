@@ -27,6 +27,7 @@ const pagedAccounts = computed(() => {
 const currentAccountPage = computed(() =>
   Math.min(accountPage.value, Math.max(1, Math.ceil(accounts.value.length / PAGE_SIZE))))
 const loading = ref(false)
+const refreshing = ref(false)
 const banOpen = ref(false)
 const banTarget = ref(null)
 const banReason = ref('')
@@ -242,14 +243,28 @@ async function saveDefaults () {
 onMounted(() => { load(); loadDefaults(); loadInvites(); loadImChannels() })
 
 // ---- IM 渠道（规格 2026-12-16）：渠道开关 + client_id + secret（只写不读）----
+const IM_HINTS = {
+  feishu: '自建应用 · 长连接 · 支持外部客户群',
+  dingtalk: '企业内部应用机器人 · Stream 模式',
+  wecom: '智能机器人 · 长连接',
+}
 const imChannels = ref([])
 const imSaving = ref({})
+// 每个渠道记一份初始快照：enabled / client_id / secret 任一变动才允许保存
+const imOrigin = ref({})
+const imSig = (c) => ({ enabled: !!c.enabled, client_id: c.client_id || '', secret: c.secret || '' })
+const imDirty = (ch) => {
+  const o = imOrigin.value[ch.channel] || { enabled: false, client_id: '', secret: '' }
+  const cur = imSig(ch)
+  return cur.enabled !== o.enabled || cur.client_id !== o.client_id || cur.secret !== o.secret
+}
 
 async function loadImChannels () {
   if (!isFounder.value) return
   try {
     const data = (await api.adminImChannels()).data
     imChannels.value = (data.channels || []).map((c) => ({ ...c, secret: '' }))
+    imOrigin.value = Object.fromEntries(imChannels.value.map((c) => [c.channel, imSig(c)]))
   } catch (e) {
     message.error(e.response?.data?.detail || 'IM 渠道加载失败')
   }
@@ -262,11 +277,25 @@ async function saveImChannel (ch) {
     if (ch.secret) body.secret = ch.secret
     const data = (await api.adminPutImChannel(ch.channel, body)).data
     Object.assign(ch, data, { secret: '' })
+    imOrigin.value = { ...imOrigin.value, [ch.channel]: imSig(ch) }
     message.success(`${ch.label}渠道已保存`)
   } catch (e) {
     message.error(e.response?.data?.detail || 'IM 渠道保存失败')
   } finally {
     imSaving.value = { ...imSaving.value, [ch.channel]: false }
+  }
+}
+
+// 页头刷新跟当前页签走：四个页签数据源各不相同，只重拉账号会让其余页签点刷新没反应
+async function refreshActive () {
+  refreshing.value = true
+  try {
+    if (activeTab.value === 'invites') await loadInvites()
+    else if (activeTab.value === 'im') await loadImChannels()
+    else if (activeTab.value === 'defaults') await loadDefaults()
+    else await load()
+  } finally {
+    refreshing.value = false
   }
 }
 </script>
@@ -279,7 +308,7 @@ async function saveImChannel (ch) {
                       subtitle="账号封禁与解封、按人配额、邀请码签发与平台默认配置"
                       :stats="stats">
         <template #actions>
-          <a-button data-test="admin-refresh" :loading="loading" @click="load">
+          <a-button data-test="admin-refresh" :loading="refreshing" @click="refreshActive">
             <reload-outlined /> 刷新
           </a-button>
         </template>
@@ -287,7 +316,7 @@ async function saveImChannel (ch) {
 
       <a-tabs v-model:activeKey="activeTab" data-test="admin-config-tabs">
         <a-tab-pane key="account" tab="账号">
-          <div class="zc-panel">
+          <div class="zc-panel zc-admin-panel">
             <a-table data-test="admin-accounts" class="zc-accounts" :data-source="pagedAccounts"
                      :loading="loading" :columns="columns" row-key="id" :pagination="false" size="small">
               <template #bodyCell="{ column, record }">
@@ -343,11 +372,14 @@ async function saveImChannel (ch) {
         </a-tab-pane>
 
         <a-tab-pane key="invites" tab="邀请码">
-          <div class="zc-panel" data-test="admin-invites">
-            <h3 class="zc-group-title">邀请码</h3>
-            <p class="zc-quota-note">
-              自助注册已关闭（ADR-0069）：新人必须凭一枚一次性码进来。码用掉即失效，未使用的可随时作废。
-            </p>
+          <div class="zc-panel zc-admin-panel" data-test="admin-invites">
+            <div class="zc-invite-head">
+              <a-button type="primary" :loading="inviteWorking" data-test="invite-issue"
+                        @click="issueInvite"><plus-outlined /> 签发一枚</a-button>
+              <p class="zc-quota-note">
+                自助注册已关闭（ADR-0069）：新人必须凭一枚一次性码进来。码用掉即失效，未使用的可随时作废。
+              </p>
+            </div>
             <a-table :data-source="pagedInvites" :columns="inviteColumns" row-key="id" size="small"
                      :pagination="false" data-test="invite-table">
               <template #bodyCell="{ column, record }">
@@ -370,61 +402,113 @@ async function saveImChannel (ch) {
                           data-test="invite-pagination" :current="currentInvitePage"
                           :total="invites.length" :page-size="PAGE_SIZE" :show-size-changer="false"
                           :show-total="showTotal" @change="invitePage = $event" />
-            <a-button type="primary" :loading="inviteWorking" data-test="invite-issue"
-                      @click="issueInvite"><plus-outlined /> 签发一枚</a-button>
           </div>
         </a-tab-pane>
 
         <a-tab-pane key="im" tab="IM 渠道">
-          <div class="zc-panel" data-test="admin-im-channels">
+          <div class="zc-panel zc-admin-panel zc-im-panel" data-test="admin-im-channels">
             <h3 class="zc-group-title">IM 渠道</h3>
-            <p class="zc-quota-note">
+            <p class="zc-im-note">
               群内 @ 机器人提问/指派 → ZeroCode Agent 在应用的专用会话里执行 → 最终回答回到群里，
               并私聊指派人完整汇报（含自评待确认）。
               渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
             </p>
-            <div v-for="ch in imChannels" :key="ch.channel" class="zc-im-row" :data-test="`im-row-${ch.channel}`">
-              <a-switch v-model:checked="ch.enabled" :data-test="`im-enabled-${ch.channel}`" />
-              <span class="zc-im-label">{{ ch.label }}</span>
-              <a-input v-model:value="ch.client_id" placeholder="AppID / Client ID / BotID"
-                       :data-test="`im-client-${ch.channel}`" />
-              <a-input-password v-model:value="ch.secret"
-                                :placeholder="ch.secret_set ? '已设置，留空不改' : 'Secret（只写不读）'"
-                                :data-test="`im-secret-${ch.channel}`" />
-              <span class="zc-im-state" :data-test="`im-secret-state-${ch.channel}`">
-                {{ ch.secret_set ? '凭据已设置' : '凭据未设置' }}
-              </span>
-              <a-button type="primary" :loading="!!imSaving[ch.channel]"
-                        :data-test="`im-save-${ch.channel}`" @click="saveImChannel(ch)">保存</a-button>
+            <div class="zc-im-list">
+              <section v-for="ch in imChannels" :key="ch.channel" class="zc-im-card"
+                       :class="{ 'is-on': ch.enabled }" :data-test="`im-row-${ch.channel}`">
+                <div class="zc-im-card-head">
+                  <span class="zc-im-badge" aria-hidden="true">{{ ch.label.slice(0, 1) }}</span>
+                  <div class="zc-im-title">
+                    <span class="zc-im-name">{{ ch.label }}</span>
+                    <span class="zc-im-desc">{{ IM_HINTS[ch.channel] || '' }}</span>
+                  </div>
+                  <span class="zc-im-tag" :class="{ 'is-set': ch.secret_set }"
+                        :data-test="`im-secret-state-${ch.channel}`">{{ ch.secret_set ? '凭据已设置' : '凭据未设置' }}</span>
+                  <a-switch v-model:checked="ch.enabled" :data-test="`im-enabled-${ch.channel}`" />
+                  <a-button type="primary" :disabled="!imDirty(ch)" :loading="!!imSaving[ch.channel]"
+                            :data-test="`im-save-${ch.channel}`" @click="saveImChannel(ch)">保存</a-button>
+                </div>
+                <div class="zc-im-fields">
+                  <label class="zc-im-field">
+                    <span class="zc-field-label">AppID / Client ID / BotID</span>
+                    <a-input v-model:value="ch.client_id" placeholder="AppID / Client ID / BotID"
+                             :data-test="`im-client-${ch.channel}`" />
+                  </label>
+                  <label class="zc-im-field">
+                    <span class="zc-field-label">Secret</span>
+                    <a-input-password v-model:value="ch.secret"
+                                      :placeholder="ch.secret_set ? '已设置，留空不改' : 'Secret（只写不读）'"
+                                      :data-test="`im-secret-${ch.channel}`" />
+                  </label>
+                </div>
+              </section>
             </div>
           </div>
         </a-tab-pane>
 
         <a-tab-pane key="defaults" tab="平台默认">
-          <div class="zc-panel" data-test="admin-defaults">
-            <h3 class="zc-group-title">平台默认</h3>
-            <p class="zc-quota-note">
-              这些是 owner NULL 的打底行：没有任何覆盖时全平台共用。留空 = 该档不限。
-              <b>填在这里的模型密钥由全平台共用</b>——所有未自配密钥的账号都会拿它去请求。
-            </p>
-            <div class="zc-defaults-grid">
-              <label>默认创建上限<a-input-number v-model:value="defaults['quota.max_apps']" :min="0"
-                     :precision="0" allow-clear placeholder="不限" data-test="def-max-apps" /></label>
-              <label>默认启动上限<a-input-number v-model:value="defaults['quota.max_running_stacks']"
-                     :min="0" :precision="0" allow-clear placeholder="不限"
-                     data-test="def-max-stacks" /></label>
-              <label>Base URL<a-input v-model:value="defaults['llm.base_url']"
-                     placeholder="https://api.example.com/v1" data-test="def-base-url" /></label>
-              <label>模型<a-input v-model:value="defaults['llm.model']" placeholder="deepseek-chat"
-                     data-test="def-model" /></label>
-              <label>API Key（留 sk-*** 表示不覆盖）
-                <a-input-password v-model:value="defaults['llm.api_key']" placeholder="sk-***"
-                                  data-test="def-api-key" /></label>
+          <div class="zc-panel zc-admin-panel zc-defaults-panel" data-test="admin-defaults">
+            <div class="zc-defaults-head">
+              <h3 class="zc-group-title">平台默认</h3>
+              <p class="zc-quota-note">
+                账号在设置中心没有自配覆盖的项目，一律回落到这里的打底值；保存后即刻生效。
+              </p>
             </div>
-            <a-button type="primary" :loading="defaultsSaving" :disabled="!defaultsDirty"
-                      data-test="def-save" @click="saveDefaults">
-              <save-outlined /> 保存平台默认
-            </a-button>
+
+            <div class="zc-defaults-groups">
+              <section class="zc-defaults-card" data-test="def-quota-group">
+                <h4 class="zc-defaults-subtitle">额度默认</h4>
+                <div class="zc-defaults-grid">
+                  <label>
+                    <span class="zc-field-label">默认创建上限</span>
+                    <a-input-number v-model:value="defaults['quota.max_apps']" :min="0" :precision="0"
+                                    allow-clear placeholder="不限" data-test="def-max-apps" />
+                  </label>
+                  <label>
+                    <span class="zc-field-label">默认启动上限</span>
+                    <a-input-number v-model:value="defaults['quota.max_running_stacks']" :min="0"
+                                    :precision="0" allow-clear placeholder="不限"
+                                    data-test="def-max-stacks" />
+                  </label>
+                </div>
+                <p class="zc-defaults-hint">留空 = 该档不限；填 0 = 一个都不许。</p>
+              </section>
+
+              <section class="zc-defaults-card" data-test="def-model-group">
+                <h4 class="zc-defaults-subtitle">模型接入</h4>
+                <div class="zc-defaults-grid">
+                  <label>
+                    <span class="zc-field-label">Base URL</span>
+                    <a-input v-model:value="defaults['llm.base_url']"
+                             placeholder="https://api.example.com/v1" data-test="def-base-url" />
+                  </label>
+                  <label>
+                    <span class="zc-field-label">模型</span>
+                    <a-input v-model:value="defaults['llm.model']" placeholder="deepseek-chat"
+                             data-test="def-model" />
+                  </label>
+                  <label>
+                    <span class="zc-field-label">API Key</span>
+                    <a-input-password v-model:value="defaults['llm.api_key']" placeholder="sk-***"
+                                      data-test="def-api-key" />
+                    <span class="zc-field-hint">已设置时显示为 sk-***，保持不动即不覆盖；重新输入即覆盖。</span>
+                  </label>
+                </div>
+                <p class="zc-defaults-warn">
+                  填在这里的模型密钥由全平台共用——所有未自配密钥的账号都会拿它去请求。
+                </p>
+              </section>
+            </div>
+
+            <div class="zc-defaults-foot">
+              <span class="zc-defaults-state" data-test="def-state">
+                {{ defaultsDirty ? '有未保存的改动' : '已是最新' }}
+              </span>
+              <a-button type="primary" :loading="defaultsSaving" :disabled="!defaultsDirty"
+                        data-test="def-save" @click="saveDefaults">
+                <save-outlined /> 保存平台默认
+              </a-button>
+            </div>
           </div>
         </a-tab-pane>
       </a-tabs>
@@ -483,10 +567,26 @@ async function saveImChannel (ch) {
 
 <style scoped>
 .zc-admin {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--zc-space-4);
   padding: var(--zc-space-5);
+  /* 壳层账户栏占 40px：撑满视口剩余高度，页签面板直达页底而不是只在顶部占一条 */
+  min-height: calc(100vh - 40px);
+}
+/* 把高度从 tabs 一路传到激活的 tabpane：面板卡片才能 flex 撑满 */
+.zc-admin :deep(.ant-tabs) { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.zc-admin :deep(.ant-tabs-content-holder) { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.zc-admin :deep(.ant-tabs-content) { flex: 1; min-height: 0; }
+.zc-admin :deep(.ant-tabs-tabpane-active) { display: flex; flex-direction: column; }
+.zc-admin-panel {
+  flex: 1;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: var(--zc-space-4);
+  display: flex;
+  flex-direction: column;
 }
 .zc-accounts :deep(.ant-table-cell) { vertical-align: middle; }
 .zc-admin-pager { margin-top: var(--zc-space-3); display: flex; justify-content: flex-end; }
@@ -499,15 +599,141 @@ async function saveImChannel (ch) {
 .zc-ban-stop { display: block; margin-top: var(--zc-space-3); }
 .zc-danger-hint { color: var(--zc-danger); margin-top: 4px; }
 .zc-group-title { margin: 0 0 var(--zc-space-3); font-size: 14px; }
+.zc-invite-head { display: flex; align-items: center; justify-content: space-between; gap: var(--zc-space-3); margin-bottom: var(--zc-space-3); }
+.zc-invite-head .zc-quota-note { margin: 0; text-align: right; }
+.zc-defaults-panel { gap: var(--zc-space-4); }
+.zc-defaults-head .zc-group-title { margin: 0 0 var(--zc-space-1); }
+.zc-defaults-head .zc-quota-note { margin: 0; }
+.zc-defaults-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: var(--zc-space-4);
+  align-items: start;
+}
+.zc-defaults-card {
+  padding: var(--zc-space-4);
+  background: var(--zc-bg-card-soft);
+  border: 1px solid var(--zc-border-soft);
+  border-radius: var(--zc-radius-inner);
+}
+.zc-defaults-subtitle {
+  margin: 0 0 var(--zc-space-3);
+  font-size: var(--zc-font-sm);
+  font-weight: 600;
+  color: var(--zc-text);
+}
 .zc-defaults-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--zc-space-3);
-  margin-bottom: var(--zc-space-4);
+  grid-template-columns: repeat(auto-fit, minmax(200px, 300px));
+  gap: var(--zc-space-3) var(--zc-space-4);
+  align-items: start;
 }
-.zc-defaults-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.zc-defaults-grid label { display: flex; flex-direction: column; gap: 6px; font-size: var(--zc-font-sm); }
 .zc-defaults-grid .ant-input-number { width: 100%; }
-.zc-im-row { display: grid; grid-template-columns: 44px 72px 1fr 1fr 96px 72px; gap: 8px; align-items: center; margin-bottom: 8px; }
-.zc-im-label { font-size: 13px; }
-.zc-im-state { font-size: 12px; color: var(--zc-text-sub); }
+.zc-field-label { font-weight: 500; color: var(--zc-text); }
+.zc-field-hint { font-size: var(--zc-font-xs); color: var(--zc-text-sub); line-height: 1.5; }
+.zc-defaults-hint { margin: var(--zc-space-3) 0 0; font-size: var(--zc-font-xs); color: var(--zc-text-sub); line-height: 1.6; }
+.zc-defaults-warn {
+  margin: var(--zc-space-3) 0 0;
+  padding: var(--zc-space-2) var(--zc-space-3);
+  font-size: var(--zc-font-xs);
+  line-height: 1.6;
+  color: var(--zc-warning-deep);
+  background: var(--zc-warning-bg);
+  border: 1px solid var(--zc-warning-border);
+  border-left: 3px solid var(--zc-warning);
+  border-radius: var(--zc-radius-inner);
+}
+/* 保存条沉到面板底部：有改动才可点，状态文字说明当前是否已保存 */
+.zc-defaults-foot {
+  margin-top: auto;
+  padding-top: var(--zc-space-4);
+  border-top: 1px solid var(--zc-border-soft);
+  display: flex;
+  align-items: center;
+  gap: var(--zc-space-3);
+}
+.zc-defaults-state { margin-right: auto; font-size: var(--zc-font-xs); color: var(--zc-text-sub); }
+/* IM 渠道：每渠道一张子卡片；说明做成提示条（与设置页 zc-set-note 同款） */
+.zc-im-panel { gap: var(--zc-space-4); }
+.zc-im-panel .zc-group-title { margin: 0; }
+.zc-im-note {
+  margin: 0;
+  max-width: 1080px;
+  padding: var(--zc-space-2) var(--zc-space-3);
+  font-size: var(--zc-font-xs);
+  color: var(--zc-text-sub);
+  line-height: 1.6;
+  background: var(--zc-bg-inset);
+  border-left: 3px solid rgba(var(--zc-primary-rgb), 0.45);
+  border-radius: var(--zc-radius-inner);
+}
+.zc-im-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--zc-space-3);
+  max-width: 1080px;
+}
+.zc-im-card {
+  padding: var(--zc-space-3) var(--zc-space-4);
+  background: var(--zc-bg-card-soft);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-inner);
+  transition: border-color 0.2s;
+}
+.zc-im-card.is-on { border-color: rgba(var(--zc-primary-rgb), 0.4); }
+.zc-im-card-head { display: flex; align-items: center; gap: var(--zc-space-3); flex-wrap: wrap; }
+.zc-im-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--zc-radius-inner);
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  color: var(--zc-primary);
+  font-size: var(--zc-font-xs);
+  font-weight: 600;
+}
+.zc-im-card.is-on .zc-im-badge { background: rgba(var(--zc-primary-rgb), 0.2); }
+.zc-im-title { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: var(--zc-space-hair); }
+.zc-im-name { font-size: var(--zc-font-sm); font-weight: 600; color: var(--zc-text); }
+.zc-im-desc { font-size: var(--zc-font-xs); color: var(--zc-text-sub); }
+.zc-im-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--zc-space-1);
+  height: 22px;
+  padding: 0 var(--zc-space-2);
+  white-space: nowrap;
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-pill);
+  background: var(--zc-bg-inset);
+  color: var(--zc-text-sub);
+  font-size: var(--zc-font-xs);
+}
+.zc-im-tag::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+.zc-im-tag.is-set {
+  color: var(--zc-success);
+  background: var(--zc-success-bg);
+  border-color: rgba(var(--zc-success-rgb), 0.3);
+}
+.zc-im-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--zc-space-3);
+  margin-top: var(--zc-space-3);
+}
+.zc-im-field { display: flex; flex-direction: column; gap: var(--zc-space-1); min-width: 0; font-size: var(--zc-font-sm); }
+@media (max-width: 720px) {
+  .zc-im-card-head { gap: var(--zc-space-2); }
+}
 </style>

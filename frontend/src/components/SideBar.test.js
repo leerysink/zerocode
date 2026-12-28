@@ -14,7 +14,7 @@ import { createPinia, setActivePinia } from 'pinia'
 
 vi.mock('../api', () => ({
   // SideBar 直接使用
-  listSessions: vi.fn(), deleteSession: vi.fn(), createSession: vi.fn(),
+  listSessionsBatch: vi.fn(), deleteSession: vi.fn(), createSession: vi.fn(),
   listApps: vi.fn(), listSharedApps: vi.fn(), renameApp: vi.fn(), deleteApp: vi.fn(),
   // chat store 使用（loadAll 仍要拉工作区名给文件面板/输入区做名称回显）
   listWorkspaces: vi.fn(), getMessages: vi.fn(), getSessionDetail: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock('../api', () => ({
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
 import {
-  listApps, listSharedApps, listSessions, listWorkspaces, createSession, renameApp, deleteApp,
+  listApps, listSharedApps, listSessionsBatch, listWorkspaces, createSession, renameApp, deleteApp,
   deleteSession, getSessionLiveStatuses,
 } from '../api'
 import { message } from 'ant-design-vue'
@@ -143,7 +143,9 @@ async function mountSideBar({ appRows = [APP], sharedRows = [], wsRows = [LEGACY
   listApps.mockResolvedValue({ data: appRows })
   listSharedApps.mockResolvedValue({ data: sharedRows })
   listWorkspaces.mockResolvedValue({ data: wsRows })
-  listSessions.mockImplementation(async (wsId) => ({ data: sessionRows ?? sessions(8, wsId) }))
+  listSessionsBatch.mockImplementation(async (wsIds = []) => ({
+    data: Object.fromEntries(wsIds.map((wsId) => [wsId, sessionRows ?? sessions(8, wsId)])),
+  }))
   getSessionLiveStatuses.mockResolvedValue({ data: { sessions: liveRows } })
   const wrapper = mount(SideBar, { props, global: { plugins: [pinia], stubs: STUBS } })
   await flushPromises()
@@ -210,7 +212,7 @@ describe('SideBar 分组只显示应用', () => {
 
   it('会话按应用关联的工作区拉取', async () => {
     await mountSideBar({ appRows: [{ ...APP, workspace_id: 42 }] })
-    expect(listSessions).toHaveBeenCalledWith(42)
+    expect(listSessionsBatch).toHaveBeenCalledWith([42])
   })
 
   it('没有应用时给出去「应用」页新建的引导', async () => {
@@ -569,7 +571,7 @@ describe('SideBar 共享给我（Ticket 007）', () => {
     expect(group.find('.zc-ws-name').text()).toBe('订单台账')
     expect(group.find('.zc-owner').text()).toBe('张三')
     expect(group.findAll('.zc-session')).toHaveLength(5)
-    expect(listSessions).toHaveBeenCalledWith(5)
+    expect(listSessionsBatch).toHaveBeenCalledWith([1, 5])
   })
 
   it('共享分组只读：无 +、无 ⋯ 菜单、会话行无删除', async () => {

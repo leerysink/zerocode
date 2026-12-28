@@ -12,7 +12,9 @@ def make_engine(url: str | None = None) -> AsyncEngine:
     # 陈旧记录的身份回到池里，下一次 checkout 直接吃 InterfaceError('connection is closed')
     # ——表现为与本次操作毫不相干的 DB 调用随机炸掉。预检在 checkout 时用一次 SELECT 1
     # 换掉死连接，把这类偶发挡在池边界。
-    return create_async_engine(url or app_config.database_url(), pool_pre_ping=True)
+    # pool_size=10：打开聊天页会并发打 7~8 个接口（侧栏/顶栏/导航/模型下拉）。默认 5 时
+    # 多出来的并发会临时新建连接（Windows 上每条 ~50ms），而且归还即销毁——每次刷新重付。
+    return create_async_engine(url or app_config.database_url(), pool_pre_ping=True, pool_size=10)
 
 def make_session_factory(engine: AsyncEngine) -> async_sessionmaker:
     return async_sessionmaker(engine, expire_on_commit=False)

@@ -13,10 +13,10 @@ import { devReset, devRestart, devStart, listApps, prodStart, prodStop } from '.
 import { useChatStore } from '../stores/chat'
 import { useDevStatus } from '../composables/useDevStatus'
 import { devActionLabel, findAppByWorkspace, isDevBusy } from '../utils/appLookup'
+import { appLogsPath } from '../utils/openFolder'
 import { isMobileApp } from '../utils/mobileApp'
 import { canPublish as stackPublishable } from '../utils/publishableStacks'
 // 查看类内容一律复用应用列表那套现成组件，零改造、不抽公共层（ADR-0020）
-import DeployLogPanel from './DeployLogPanel.vue'
 import MetricsModal from './MetricsModal.vue'
 import MobileModal from './MobileModal.vue'
 import PublishHistory from './PublishHistory.vue'
@@ -59,16 +59,11 @@ const prodMenuDisabled = computed(() =>
 const active = ref(null)
 const shellOf = (key) =>
   computed({ get: () => active.value === key, set: (v) => { active.value = v ? key : null } })
-const logsOpen = shellOf('logs')
 const metricsOpen = shellOf('metrics')
 const historyOpen = shellOf('history')
 const publishOpen = shellOf('publish')
 const mobileOpen = shellOf('mobile')
-// 语义仍是「打开某个壳子」，供菜单项与重建后的自动开日志调用
-// logs 的落点环境由入口决定（预览日志→dev，生产日志→prod）；面板内部还能再切
-const logsEnv = ref('dev')
-function openShell(key, env) {
-  if (key === 'logs' && env) logsEnv.value = env
+function openShell(key) {
   active.value = key
 }
 
@@ -113,14 +108,20 @@ function openProd() {
   if (canOpenProd.value) openTab(prodUrl.value, 'zerocode-prod')
 }
 
+// 日志整页在新标签打开：抽屉挤不下长日志行，且日志常要跟应用页并排对照着看
+function openLogs(env = 'dev') {
+  const url = appLogsPath(app.value.id, env)
+  if (url) openTab(url, 'zerocode-logs')
+}
+
 // 失败提示里挂一个可点的「查看日志」：排查启动失败时用户下一步几乎必然是看日志，
-// 让他在 message 和菜单之间来回找是浪费。`env` 决定点开后落在哪一段——
-// dev 失败的现场在 dev 段，prod 失败的现场在 prod 段（ADR-0089 之后 prod 已有接口）。
+// 让他在 message 和菜单之间来回找是浪费。`env` 决定落点——dev 失败看 dev 段，
+// prod 失败看 prod 段（ADR-0089 之后 prod 已有接口，指回 dev 段才是骗人）。
 function failWithLogs(text, env = 'dev') {
   message.error({
     content: h('span', null, [
       text + ' ',
-      h('a', { onClick: () => openShell('logs', env) }, '查看日志'),
+      h('a', { href: appLogsPath(app.value.id, env), target: '_blank' }, '查看日志'),
     ]),
   })
 }
@@ -165,10 +166,11 @@ function resetDev() {
     okText: '重建',
     okType: 'danger',
     onOk: async () => {
+      // 结果只走 WS dev_reset_result，而本页按裁定不订阅 deploy WS——自动开日志是唯一可见通道。
+      // 先开标签再 await：await 之后本次点击不再算用户手势，window.open 会被浏览器拦截。
+      openLogs()
       try {
         await devReset(a.id)
-        // 结果只走 WS dev_reset_result，而本页按裁定不订阅 deploy WS——自动开日志是唯一可见通道
-        openShell('logs')
       } catch (e) {
         message.error(e?.response?.data?.detail || '重建失败')
       }
@@ -264,32 +266,12 @@ watch(prodStatus, (next) => {
           <div v-if="isMobile" class="zc-app-menu-item zc-menu-mobile" @click="openShell('mobile')">
             <mobile-outlined /> 移动端
           </div>
-          <div class="zc-app-menu-item zc-menu-logs" @click="openShell('logs')">
+          <a class="zc-app-menu-item zc-menu-logs" :href="appLogsPath(app.id)" target="_blank" @click.stop>
             <profile-outlined /> 预览日志
-          </div>
-          <div class="zc-app-menu-item zc-menu-logs-prod" @click="openShell('logs', 'prod')">
-            <cloud-server-outlined /> 生产日志
-          </div>
+          </a>
         </div>
       </template>
     </a-dropdown>
-
-    <a-drawer
-      v-model:open="logsOpen"
-      :title="`日志 · ${app.name}`"
-      width="62%"
-      :body-style="{ padding: '12px 16px' }"
-      destroy-on-close
-    >
-      <!-- active 驱动面板内部 WS 的连与断：抽屉关了不落回 false 就是一条僵尸连接 -->
-      <deploy-log-panel
-        v-if="logsOpen"
-        :app-id="app.id"
-        :app-name="app.name"
-        :active="logsOpen"
-        :env="logsEnv"
-      />
-    </a-drawer>
 
     <a-modal
       v-model:open="metricsOpen"

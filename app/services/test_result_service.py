@@ -6,8 +6,10 @@
 
 过期判定靠**运行时源码指纹**：一次通过的账只给它当时那份代码作证，代码又变了就必须重跑。
 """
+import asyncio
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from sqlalchemy import text
@@ -96,41 +98,57 @@ def has_specs(dir_path) -> bool:
     return any(p.is_file() and p.name.endswith(SPEC_SUFFIXES) for p in d.rglob("*"))
 
 
-def _source_files(root) -> list[tuple[str, Path]]:
-    """受测面的文件清单（`(POSIX 相对路径, 绝对路径)`，已排序）——指纹与签名共用同一份取样。"""
-    base = Path(root)
-    entries: list[tuple[str, Path]] = []
+def _scan_sources(root) -> list[tuple[str, str, os.stat_result | None]]:
+    """受测面文件清单（`(POSIX 相对路径, 绝对路径, stat)`，按相对路径排序）——指纹与签名共用。
+
+    用 `os.scandir` 递归并就地剪枝跳过依赖/构建/隐藏目录：`rglob("*")` 会先走进
+    `node_modules` / `target` 再按路径过滤，还要给每个路径补一次独立 stat；而侧栏刷新
+    每次都要对每个有测试账的应用走树。全程走字符串路径、不逐文件建 Path，stat 随清单带出。
+    """
+    base = os.path.abspath(os.fspath(root))
+    entries: list[tuple[str, str, os.stat_result | None]] = []
     for tree in _FP_TREES:
-        d = base / tree
-        if not d.is_dir():
+        top = os.path.join(base, tree)
+        if not os.path.isdir(top):
             continue
-        for p in d.rglob("*"):
-            if not p.is_file():
+        stack = [(top, tree + "/")]
+        while stack:
+            d, rel_prefix = stack.pop()
+            try:
+                it = os.scandir(d)
+            except OSError:
                 continue
-            rel = p.relative_to(base).as_posix()
-            if any(seg in _FP_SKIP_DIRS or seg.startswith(".")
-                   for seg in rel.split("/")[:-1]):
-                continue
-            if p.suffix in _FP_SKIP_SUFFIX or p.name in _FP_SKIP_NAMES:
-                continue
-            entries.append((rel, p))
-    return sorted(entries)
+            with it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in _FP_SKIP_DIRS and not entry.name.startswith("."):
+                            stack.append((entry.path, rel_prefix + entry.name + "/"))
+                        continue
+                    name = entry.name
+                    if (os.path.splitext(name)[1] in _FP_SKIP_SUFFIX
+                            or name in _FP_SKIP_NAMES or not entry.is_file(follow_symlinks=True)):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=True)
+                    except OSError:
+                        st = None             # 摸不到属性也当「变过」，宁可多算一次
+                    entries.append((rel_prefix + name, entry.path, st))
+    entries.sort(key=lambda item: item[0])
+    return entries
 
 
 def tree_signature(root) -> tuple:
     """便宜粗判（只 stat 不读内容）：数量/总字节/最新 mtime/路径集，任一变了才重算哈希。"""
-    files = _source_files(root)
+    files = _scan_sources(root)
     total = 0
     newest = 0
-    for _, p in files:
-        try:
-            st = p.stat()
-        except OSError:
+    for _, _, st in files:
+        if st is None:
             newest = max(newest, 1)        # 摸不到属性也当「变过」，宁可多算一次
             continue
         total += st.st_size
         newest = max(newest, st.st_mtime_ns)
-    paths = hashlib.sha256("\n".join(rel for rel, _ in files).encode("utf-8")).hexdigest()[:16]
+    paths = hashlib.sha256("\n".join(rel for rel, _, _ in files).encode("utf-8")).hexdigest()[:16]
     return (len(files), total, newest, paths)
 
 
@@ -140,11 +158,10 @@ def source_fingerprint(root) -> str:
     路径本身参与哈希：只改名不改内容也算变了——文件名在 Java/TS 里是接线的一部分
     （包名、导入路径），改了名旧账就不再对应当前工程。
     """
-    base = Path(root)
     h = hashlib.sha256()
-    for rel, p in _source_files(base):
+    for rel, path, _ in _scan_sources(root):
         try:
-            data = p.read_bytes()
+            data = Path(path).read_bytes()
         except OSError:
             data = b"<unreadable>"       # 瞬时句柄（Windows 上写一半被扫到）也要有个确定结论
         h.update(f"{rel}\0{len(data)}\0{hashlib.sha256(data).hexdigest()}\n".encode("utf-8"))
@@ -261,6 +278,9 @@ async def attach_status(session_factory, items: list[dict]) -> None:
 
     导入工程整体给 `null`：`run_check` 预设不覆盖导入工程（ADR-0095），给它一颗永远「未跑」的
     徽章等于挂一个谁都完不成的靶。
+
+    过期判定要扫源码树（`current_fingerprint`）：放到工作线程并发算，不能同步跑在事件循环里
+    ——侧栏一次刷新会并发拉全部请求，一次同步走盘就把它们全堵住（实测 pms 单次 0.3s+）。
     """
     targets = [it for it in items if it.get("stack") != IMPORTED_STACK]
     latest = await latest_map(session_factory, [int(it["id"]) for it in targets])
@@ -270,12 +290,20 @@ async def attach_status(session_factory, items: list[dict]) -> None:
     if need:
         async with session_factory() as s:
             roots = {int(r[0]): r[1] for r in (await s.execute(_ROOTS, {"ids": need})).all()}
+    fp_roots = {int(it["id"]): (it.get("root_path") or roots.get(int(it["id"])))
+                for it in targets if latest.get(int(it["id"]))}
+    fp_roots = {aid: root for aid, root in fp_roots.items() if root}
+    unique_roots = sorted(set(fp_roots.values()))
+    computed = await asyncio.gather(
+        *(asyncio.to_thread(current_fingerprint, root) for root in unique_roots))
+    fps = dict(zip(unique_roots, computed))
     for it in items:
         if it.get("stack") == IMPORTED_STACK:
             it["test_status"] = None
             continue
-        got = latest.get(int(it["id"]), {})
-        root = it.get("root_path") or roots.get(int(it["id"]))
-        fp = current_fingerprint(root) if (got and root) else None
+        aid = int(it["id"])
+        got = latest.get(aid, {})
+        root = fp_roots.get(aid)
+        fp = fps.get(root) if (got and root) else None
         it["test_status"] = {"backend": _arm(got.get("backend"), fp),
                              "frontend": _arm(got.get("frontend"), fp)}

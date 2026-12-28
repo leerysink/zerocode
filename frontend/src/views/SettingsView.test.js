@@ -263,6 +263,8 @@ describe('设置页正文面卡（整页层级统一）', () => {
     expect(STYLE).toMatch(/\.zc-set-body\s*\{[^}]*flex:\s*1\b/)
     expect(STYLE).toMatch(/\.zc-set-body\s*\{[^}]*min-height:\s*0/)
     expect(STYLE).toMatch(/\.zc-set-main\s*\{[^}]*overflow-y:\s*auto/)
+    // 内滚滚动条不能退回系统粗条：显式给窄宽度
+    expect(STYLE).toMatch(/\.zc-set-main::-webkit-scrollbar[^{]*\{[^}]*width:\s*8px/)
   })
 })
 

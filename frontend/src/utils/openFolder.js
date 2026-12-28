@@ -50,6 +50,15 @@ function filesQuery(name, file) {
   return parts.length ? `?${parts.join('&')}` : ''
 }
 
+// 应用运行日志整页（/apps/{应用}/logs）：与 DB 操作台同为独立标签直达页。
+// env 只在 prod 时进 query（默认 dev）；面板内部还有环境分段，入口参数只决定初始落点。
+// 入口（卡片、聊天页、失败提示）与路由表各写一份地址迟早静默断链，收在 util 里由 router/index.test.js 对拍。
+export function appLogsPath(id, env = 'dev') {
+  const app = normalizeId(id)
+  if (!app) return ''
+  return env === 'prod' ? `/apps/${app}/logs?env=prod` : `/apps/${app}/logs`
+}
+
 // 内置文件管理器（工作台）整页地址；id 不合法返回空串。
 // 带 file 时直接定位到该文件，给右栏「在编辑器中打开」与 Markdown 相对链接兜底用。
 export function workspaceFilesPath(id, file) {

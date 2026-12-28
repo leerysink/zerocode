@@ -16,6 +16,7 @@ import { useChatStore } from '../stores/chat'
 import { useConfigStore } from '../stores/config'
 import { openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFolder'
 import DiffBlock from './DiffBlock.vue'
+import FileIcon from './workbench/FileIcon.vue'
 import MemoryPanel from './MemoryPanel.vue'
 
 const props = defineProps({
@@ -147,13 +148,13 @@ async function openWorkspaceFolder() {
   }
 }
 
-// 文件树右键「引用 @」（规格 2026-12-28）：只对文件叶子出菜单；
+// 文件树右键「引用 @」（规格 2026-12-28）：文件与目录都可引用；
 // 只读旁观没有输入框也不出菜单。点菜单项把路径交给 chat store，由 ChatInput 追加到草稿并聚焦。
 const nodeMenu = ref({ open: false, x: 0, y: 0, path: '' })
 function onNodeContext(e, path) {
   e.preventDefault()
   closeNodeMenu()
-  if (props.readOnly || !path || nodeMap[path]?.type === 'dir') return
+  if (props.readOnly || !path) return
   nodeMenu.value = { open: true, x: e.clientX, y: e.clientY, path }
 }
 function closeNodeMenu() {
@@ -206,22 +207,26 @@ onUnmounted(() => {
         </div>
         <a-spin v-if="treeLoading" class="zc-fp-loading" />
         <a-empty v-else-if="!treeData.length" description="工作区为空" />
-        <a-tree
-          v-else
-          :tree-data="treeData"
-          v-model:expanded-keys="expandedKeys"
-          block-node
-          @select="onSelect"
-        >
-          <template #title="node">
-            <span
-              class="zc-fp-node"
-              :data-path="node.key"
-              :title="node.title"
-              @contextmenu="onNodeContext($event, node.key)"
-            >{{ node.title }}</span>
-          </template>
-        </a-tree>
+        <div v-else class="zc-fp-tree">
+          <a-tree
+            :tree-data="treeData"
+            v-model:expanded-keys="expandedKeys"
+            block-node
+            @select="onSelect"
+          >
+            <template #title="node">
+              <span
+                class="zc-fp-node"
+                :data-path="node.key"
+                :title="node.title"
+                @contextmenu="onNodeContext($event, node.key)"
+              >
+                <file-icon :path="node.key" :dir="node.isLeaf === false" />
+                <span class="zc-fp-node-name">{{ node.title }}</span>
+              </span>
+            </template>
+          </a-tree>
+        </div>
         <div v-if="selectedPath" class="zc-fp-preview">
           <div class="zc-fp-preview-head">
             <span class="zc-fp-file" :title="selectedPath">{{ selectedPath }}</span>
@@ -283,80 +288,241 @@ onUnmounted(() => {
   background: var(--zc-sidebar-bg) !important;
   border-left: 1px solid var(--zc-border);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--zc-text-rgb), 0.18) transparent;
+}
+.zc-fp::-webkit-scrollbar {
+  width: 6px;
+}
+.zc-fp::-webkit-scrollbar-thumb {
+  border-radius: var(--zc-radius-pill);
+  background: rgba(var(--zc-text-rgb), 0.16);
+}
+.zc-fp::-webkit-scrollbar-track {
+  background: transparent;
 }
 .zc-fp-tabs {
-  padding: 0 10px;
+  padding: 12px 12px 10px;
+}
+/* 页签条改为分段胶囊：内嵌浅底 + 选中项浮起成卡片，与聊天页卡片语言一致 */
+.zc-fp-tabs :deep(.ant-tabs-nav) {
+  margin: 0 0 var(--zc-space-3);
+}
+.zc-fp-tabs :deep(.ant-tabs-nav::before) {
+  display: none;
+}
+.zc-fp-tabs :deep(.ant-tabs-nav-wrap) {
+  padding: 2px;
+  background: var(--zc-bg-inset);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-card);
+}
+.zc-fp-tabs :deep(.ant-tabs-nav-list) {
+  width: 100%;
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab) {
+  flex: 1 1 0;
+  justify-content: center;
+  margin: 0;
+  padding: 5px 4px;
+  border-radius: var(--zc-radius-inner);
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab) {
+  margin-left: 0;
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab .ant-tabs-tab-btn) {
+  color: var(--zc-text-sub);
+  font-size: var(--zc-font-xs);
+  transition: color 0.15s ease;
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab:hover .ant-tabs-tab-btn) {
+  color: var(--zc-text);
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active) {
+  background: var(--zc-bg-card);
+  box-shadow: 0 1px 2px rgba(var(--zc-shadow-rgb), 0.08);
+}
+.zc-fp-tabs :deep(.ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn) {
+  color: var(--zc-text);
+  font-weight: 600;
+}
+.zc-fp-tabs :deep(.ant-tabs-ink-bar) {
+  display: none;
 }
 .zc-fp-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 4px 0 8px;
+  gap: var(--zc-space-2);
+  margin: 0 0 var(--zc-space-3);
+}
+.zc-fp-toolbar :deep(.ant-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--zc-radius-inner);
+  background: var(--zc-bg-card);
+  border-color: var(--zc-border);
+  color: var(--zc-text-sub);
+  font-size: var(--zc-font-xs);
+  box-shadow: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.zc-fp-toolbar :deep(.ant-btn:hover) {
+  background: var(--zc-bg-card);
+  border-color: rgba(var(--zc-primary-rgb), 0.45);
+  color: var(--zc-primary);
+}
+.zc-fp-toolbar :deep(.ant-btn .anticon) {
+  font-size: 12px;
 }
 .zc-fp-loading {
   display: block;
   margin: 24px auto;
 }
+.zc-fp-tree {
+  margin: 0 -2px;
+}
+.zc-fp-tree :deep(.ant-tree) {
+  background: transparent;
+  color: var(--zc-text);
+  font-size: var(--zc-font-sm);
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-treenode) {
+  padding: 1px 0;
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-indent-unit) {
+  width: 16px;
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-switcher) {
+  width: 20px;
+  color: var(--zc-text-sub);
+  line-height: 28px;
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-switcher .ant-tree-switcher-icon) {
+  font-size: 10px;
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-node-content-wrapper) {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: var(--zc-radius-inner);
+  color: var(--zc-text);
+  line-height: 28px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-node-content-wrapper:hover) {
+  background: rgba(var(--zc-primary-rgb), 0.08);
+}
+.zc-fp-tree :deep(.ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected) {
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  color: var(--zc-primary);
+}
+.zc-fp-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  vertical-align: middle;
+}
+.zc-fp-node-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .zc-fp-preview {
-  border-top: 1px solid var(--zc-border);
-  padding-top: 8px;
-  margin-top: 4px;
+  margin-top: var(--zc-space-3);
+  padding: var(--zc-space-3);
+  background: var(--zc-bg-card);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-card);
+  box-shadow: var(--zc-shadow-1) rgba(var(--zc-shadow-rgb), 0.05);
 }
 .zc-fp-preview-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: var(--zc-space-2);
+  margin-bottom: var(--zc-space-2);
+  padding-bottom: var(--zc-space-2);
+  border-bottom: 1px solid var(--zc-border);
 }
 .zc-fp-file {
-  font-size: 12px;
+  font-size: var(--zc-font-xs);
   color: var(--zc-text-sub);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.zc-fp-preview-head :deep(.ant-btn) {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--zc-radius-inner);
+  background: rgba(var(--zc-primary-rgb), 0.06);
+  border-color: rgba(var(--zc-primary-rgb), 0.28);
+  color: var(--zc-primary);
+  font-size: var(--zc-font-xs);
+  box-shadow: none;
+}
+.zc-fp-preview-head :deep(.ant-btn:hover) {
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  border-color: var(--zc-primary);
+  color: var(--zc-primary);
+}
 .zc-fp-content {
   margin: 0;
-  padding: 8px;
+  padding: 10px 12px;
   max-height: 40vh;
   overflow: auto;
-  background: var(--zc-bg);
+  background: var(--zc-bg-inset);
   border: 1px solid var(--zc-border);
-  border-radius: 4px;
+  border-radius: var(--zc-radius-inner);
   font-family: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--zc-font-xs);
+  line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-all;
   color: var(--zc-text);
 }
 .zc-fp-changes {
-  padding-bottom: 8px;
+  padding-bottom: 12px;
+}
+.zc-fp-changes :deep(.zc-diff) {
+  border-radius: var(--zc-radius-card);
+}
+.zc-fp-changes :deep(.zc-diff:first-child) {
+  margin-top: 0;
 }
 .zc-fp-node-menu {
   position: fixed;
   z-index: 1050;
-  min-width: 110px;
+  min-width: 120px;
   padding: 4px;
   background: var(--zc-bg-card);
   border: 1px solid var(--zc-border);
-  border-radius: 6px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  border-radius: var(--zc-radius-card);
+  box-shadow: 0 6px 20px rgba(var(--zc-shadow-rgb), 0.16);
 }
 .zc-fp-node-menu-item {
   display: block;
   width: 100%;
-  padding: 5px 10px;
+  padding: 6px 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--zc-radius-inner);
   background: transparent;
   color: var(--zc-text);
-  font-size: 12px;
+  font-size: var(--zc-font-sm);
   text-align: left;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 .zc-fp-node-menu-item:hover {
-  background: var(--zc-bg);
+  background: rgba(var(--zc-primary-rgb), 0.1);
+  color: var(--zc-primary);
 }
 </style>

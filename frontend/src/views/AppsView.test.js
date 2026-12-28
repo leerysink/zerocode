@@ -543,6 +543,16 @@ describe('AppsView 卡片折叠菜单', () => {
     expect(dbLink.text()).toContain('DB 操作')
   })
 
+  it('工具条含「查看日志」入口且 href 指向 /apps/:id/logs（新标签打开整页）', async () => {
+    const wrapper = await mountView()
+    const logLink = wrapper.findAll('.stub-card')[0].find('.zc-menu-logs')
+    expect(logLink.exists()).toBe(true)
+    expect(logLink.element.tagName).toBe('A')
+    expect(logLink.attributes('href')).toBe('/apps/1/logs')
+    expect(logLink.attributes('target')).toBe('_blank')
+    expect(logLink.text()).toContain('查看日志')
+  })
+
   it('菜单点「删除应用」→ 弹确认框，确认后调 deleteApp', async () => {
     mocks.api.deleteApp.mockResolvedValue({ data: { kept: { root_path: 'apps/aaa' } } })
     mocks.api.listApps.mockResolvedValue({ data: APPS })
@@ -1048,6 +1058,11 @@ describe('AppsView 共享给我与共享管理', () => {
     for (const k of ['preview', 'copy', 'metrics', 'history', 'logs', 'files', 'db']) {
       expect(card.find(`.zc-tb-item.zc-menu-${k}`).exists()).toBe(true)
     }
+    // 共享卡的「查看日志」同样是新标签整页链接，落点默认 dev 段（面板自己按角色决定能否切 prod）
+    const logLink = card.find('.zc-menu-logs')
+    expect(logLink.element.tagName).toBe('A')
+    expect(logLink.attributes('href')).toBe('/apps/91/logs')
+    expect(logLink.attributes('target')).toBe('_blank')
     // 每个动作都得带图标（纯文字标签 + 无图标 = 一排空白方块）
     for (const it of card.findAll('.zc-tb-item')) expect(it.find('[role="img"]').exists()).toBe(true)
     // S9：协作方没有「打开工程目录」系统入口，工程文件只走网页工作台

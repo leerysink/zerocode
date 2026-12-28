@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('../stores/auth', () => ({ useAuthStore: () => ({ loaded: true, user: { id: 1 }, fetchMe: vi.fn() }) }))
-import { fileChangePath, memoryDetailPath, workspaceFilesPath } from '../utils/openFolder'
+import { appLogsPath, fileChangePath, memoryDetailPath, workspaceFilesPath } from '../utils/openFolder'
 import router from './index'
 
 describe('router', () => {
@@ -9,6 +9,18 @@ describe('router', () => {
     const hit = router.options.routes.find((r) => r.path === '/apps/:id/db')
     expect(hit).toBeTruthy()
     expect(hit.name).toBe('app-db')
+  })
+
+  it('注册了应用运行日志整页路由', () => {
+    const hit = router.options.routes.find((r) => r.name === 'app-logs')
+    expect(hit).toBeTruthy()
+    expect(hit.path).toBe('/apps/:id/logs')
+  })
+
+  it('运行日志入口地址与路由表对得上（prod 段带 env 查询）', () => {
+    const hit = router.options.routes.find((r) => r.name === 'app-logs')
+    expect(hit.path.replace(':id', '12')).toBe(appLogsPath(12))
+    expect(appLogsPath(12, 'prod')).toBe('/apps/12/logs?env=prod')
   })
 
   it('注册了工作区文件管理器整页路由', () => {

@@ -103,12 +103,14 @@ async def list_accounts(request: Request):
             "              + count(*) FILTER (WHERE p.status_prod = 'running') "
             "          FROM app_project p WHERE p.owner_user_id = a.id) AS stacks_running "
             "FROM actor a ORDER BY a.id"))).mappings().all()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["apps_limit"] = await quota.resolve_limit(s, d["id"], quota.KEY_MAX_APPS)
-            d["stacks_limit"] = await quota.resolve_limit(s, d["id"], quota.KEY_MAX_STACKS)
-            out.append(d)
+        apps_limits = await quota.resolve_limits(s, rows, quota.KEY_MAX_APPS)
+        stacks_limits = await quota.resolve_limits(s, rows, quota.KEY_MAX_STACKS)
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["apps_limit"] = apps_limits[d["id"]]
+        d["stacks_limit"] = stacks_limits[d["id"]]
+        out.append(d)
     return out
 
 

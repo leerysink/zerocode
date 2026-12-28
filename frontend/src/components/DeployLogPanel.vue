@@ -18,7 +18,7 @@ const props = defineProps({
   appId: { type: [Number, String], default: null },
   appName: { type: String, default: '' },
   active: { type: Boolean, default: false },
-  // 面板一次只展示一个环境；分段控件由抽屉层负责（当前固定 dev，见工单 002）
+  // 初始落点环境由入口决定（日志整页可用 ?env=prod 直达）；面板内还有 dev/prod 分段可切
   env: { type: String, default: 'dev' },
 })
 
@@ -185,7 +185,7 @@ watch(() => [props.active, props.appId], async ([open]) => {
   }
 }, { immediate: true })
 
-// 入口换环境（例如聊天页点「生产日志」打开）→ 跟着切段
+// 入口带 query 换初始环境（如 prod 失败提示直达 ?env=prod）→ 跟着切段
 watch(() => props.env, (next) => { env.value = next })
 
 // 换段就是换一整套数据：先清干净再整份重建。refresh 不带 since_seq，服务端给什么就是什么，

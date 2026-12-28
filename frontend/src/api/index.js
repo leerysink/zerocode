@@ -24,12 +24,22 @@ export function wsUrl(path) {
   return `${proto}//${window.location.host}${path}`
 }
 
-export const listWorkspaces = () => http.get('/workspaces')
+let workspacesInflight = null
+export const listWorkspaces = () => {
+  // 并发去重：ChatView 与 SideBar 挂载时同拉 /workspaces（同一份数据），共享在途请求
+  if (!workspacesInflight) {
+    workspacesInflight = http.get('/workspaces').finally(() => { workspacesInflight = null })
+  }
+  return workspacesInflight
+}
 export const createWorkspace = (data) => http.post('/workspaces', data) // {name?, root_path}
 export const deleteWorkspace = (id) => http.delete(`/workspaces/${id}`)
 export const browseDir = (path) => http.post('/fs/browse', { path }) // {path?}
 export const listSessions = (workspaceId) =>
   http.get('/sessions', { params: { workspace_id: workspaceId } })
+// 侧栏刷新一次拉全部应用的会话：{ [workspace_id]: [session…] }，不再逐应用发 N 个请求
+export const listSessionsBatch = (workspaceIds) =>
+  http.get('/sessions/batch', { params: { workspace_ids: workspaceIds.join(',') } })
 export const createSession = (data) => http.post('/sessions', data) // {workspace_id, title?}
 export const renameSession = (id, title) => http.patch(`/sessions/${id}`, { title })
 export const deleteSession = (id) => http.delete(`/sessions/${id}`)
@@ -74,7 +84,15 @@ export const patchSessionModel = (id, modelConfigId) =>
   http.patch(`/sessions/${id}/model`, { model_config_id: modelConfigId })
 
 // ---- 部署发布套件（应用管理） ----
-export const listApps = () => http.get('/apps')
+// 并发去重：聊天页 SideBar 与 ChatAppActions 挂载时同时拉 /apps（后端要顺带算测试徽章
+// 指纹），共享同一次在途请求；响应回来即失效，下一次调用照常重新拉。
+let appsInflight = null
+export const listApps = () => {
+  if (!appsInflight) {
+    appsInflight = http.get('/apps').finally(() => { appsInflight = null })
+  }
+  return appsInflight
+}
 // 共享（规格 2026-11-16 §5.1）：账号列表供选人；共享关系 CRUD 仅所有者，自退被共享者可用
 export const listSharedApps = () => http.get('/apps/shared')
 export const listUsers = () => http.get('/users')

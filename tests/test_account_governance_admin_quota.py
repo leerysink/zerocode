@@ -5,7 +5,7 @@
 import json
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 pytestmark = pytest.mark.asyncio
 
@@ -146,3 +146,35 @@ async def test_quota_edit_rejects_unknown_account(two_auth_clients):
     r = await admin.put("/api/admin/accounts/999999/quota",
                         json={"max_apps": 1, "max_running_stacks": 1})
     assert r.status_code == 404, r.text
+
+
+async def test_accounts_list_query_count_holds_with_more_accounts(two_auth_clients):
+    """账号数增加时名册端点的查询次数不能跟着涨——逐账号查配额的 N+1 会让几千账号慢到十几秒。"""
+    admin, _member = two_auth_clients
+    sync_engine = admin.app.state.session_factory.kw["bind"].sync_engine
+
+    async def query_count():
+        hits = []
+
+        def before(conn, cursor, statement, parameters, context, executemany):
+            hits.append(statement)
+
+        event.listen(sync_engine, "before_cursor_execute", before)
+        try:
+            r = await admin.get("/api/admin/accounts")
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", before)
+        assert r.status_code == 200, r.text
+        return len(hits), len(r.json())
+
+    base_queries, base_rows = await query_count()
+    sf = admin.app.state.session_factory
+    async with sf() as s:
+        for i in range(30):
+            await s.execute(text("INSERT INTO actor (nickname) VALUES (:n)"),
+                            {"n": f"bulk-acct-{i}"})
+        await s.commit()
+    grown_queries, grown_rows = await query_count()
+    assert grown_rows == base_rows + 30
+    assert grown_queries == base_queries, (
+        f"账号数从 {base_rows} 涨到 {grown_rows} 后查询数 {base_queries} → {grown_queries}（N+1 回归）")

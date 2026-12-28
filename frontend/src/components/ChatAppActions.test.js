@@ -70,7 +70,7 @@ const mountActions = () =>
       stubs: {
         'a-dropdown': DropdownStub, 'a-button': ButtonStub, 'a-tooltip': TooltipStub,
         'a-drawer': DrawerStub, 'a-modal': ModalStub,
-        DeployLogPanel: LogsStub, MetricsModal: MetricsStub,
+        MetricsModal: MetricsStub,
         PublishModal: PublishStub, PublishHistory: HistoryStub,
         MobileModal: MobileStub,
       },
@@ -351,16 +351,8 @@ it('轮询到 status_prod 转 running 后「打开生产」从禁用变为可点
 })
 
 // ---- 票 004：更多菜单与只读壳子 ----
-// DeployLogPanel / MetricsModal 打桩：本票测的是「挂没挂对、id 传没传对、互斥生不生效」，
-// 它们的内部行为各有自己的测试文件。
-const LogsStub = {
-  name: 'DeployLogPanel',
-  props: ['appId', 'appName', 'active', 'env'],
-  render() {
-    return h('div', { class: 'stub-logs', 'data-app-id': String(this.appId),
-                      'data-active': String(this.active), 'data-env': String(this.env) })
-  },
-}
+// MetricsModal 打桩：本票测的是「挂没挂对、id 传没传对、互斥生不生效」，
+// 它的内部行为有自己的测试文件。
 const MetricsStub = {
   name: 'MetricsModal',
   props: ['app'],
@@ -398,56 +390,38 @@ it('「更多」渲染七项并按三段分隔线组织', async () => {
   const items = w.findAll('.zc-app-menu-item').map((n) => n.text())
   expect(items).toEqual([
     '启动生产', '数据库操作', '重建 dev 库',
-    '发布新版本', '发布记录', '资源监控', '预览日志', '生产日志',
+    '发布新版本', '发布记录', '资源监控', '预览日志',
   ])
   expect(w.findAll('.zc-app-menu-sep').length).toBe(2)
 })
 
-it('点「预览日志」打开抽屉，并把当前应用的 id 传给面板', async () => {
+// 生产日志已并入同一个面板的 dev/prod 分段（所有者打开后可切），菜单不再单列一项
+it('菜单不再有「生产日志」单项', async () => {
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
-  await w.find('.zc-menu-logs').trigger('click')
-  const panel = w.find('.stub-logs')
-  expect(panel.exists()).toBe(true)
-  expect(panel.attributes('data-app-id')).toBe('12')
-  expect(panel.attributes('data-active')).toBe('true')
-  expect(panel.attributes('data-env')).toBe('dev')       // 预览日志落 dev 段
+  expect(w.find('.zc-menu-logs-prod').exists()).toBe(false)
+  expect(w.text()).not.toContain('生产日志')
 })
 
-// ADR-0089 之后 prod 已有运行日志接口：原来的「不挂」是从「没有数据源」来的结论，前提没了
-it('点「生产日志」打开同一抽屉，但落在 prod 段', async () => {
+it('「预览日志」是新标签整页链接，指向 /apps/:id/logs，不再在页内开抽屉', async () => {
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
-  await w.find('.zc-menu-logs-prod').trigger('click')
-  const panel = w.find('.stub-logs')
-  expect(panel.exists()).toBe(true)
-  expect(panel.attributes('data-app-id')).toBe('12')
-  expect(panel.attributes('data-env')).toBe('prod')
+  const a = w.find('.zc-menu-logs')
+  expect(a.element.tagName).toBe('A')
+  expect(a.attributes('href')).toBe('/apps/12/logs')
+  expect(a.attributes('target')).toBe('_blank')
 })
 
-// 关抽屉必须把 active 落回 false——它驱动面板内部的 WS 连与不连，
-// 只关抽屉不落 active 就是一条永远挂着的僵尸连接。
-it('关掉日志抽屉后 active 落回 false', async () => {
+it('壳子互斥：开监控会把发布记录抽屉关掉', async () => {
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
-  await w.find('.zc-menu-logs').trigger('click')
-  expect(w.find('.stub-logs').attributes('data-active')).toBe('true')
-  w.findComponent(DrawerStub).vm.$emit('update:open', false)
-  await flushPromises()
-  expect(w.find('.stub-logs').exists()).toBe(false)
-})
-
-it('四个壳子互斥：开监控会把日志抽屉关掉', async () => {
-  useChatStore().currentWorkspaceId = 102
-  const w = mountActions()
-  await flushPromises()
-  await w.find('.zc-menu-logs').trigger('click')
-  expect(w.find('.stub-logs').exists()).toBe(true)
+  await w.find('.zc-menu-history').trigger('click')
+  expect(w.find('.stub-history').exists()).toBe(true)
   await w.find('.zc-menu-metrics').trigger('click')
-  expect(w.find('.stub-logs').exists()).toBe(false)
+  expect(w.find('.stub-history').exists()).toBe(false)
   expect(w.find('.stub-metrics').exists()).toBe(true)
   expect(w.find('.stub-metrics').attributes('data-slug')).toBe('test1')
 })
@@ -472,14 +446,14 @@ it('移动栈会话的「更多」多出「移动端」，点开挂上共用弹�
   expect(modal.attributes('data-slug')).toBe('mob')
 })
 
-it('移动端弹框与日志抽屉互斥', async () => {
+it('移动端弹框与发布记录抽屉互斥', async () => {
   useChatStore().currentWorkspaceId = 103
   const w = mountActions()
   await flushPromises()
-  await w.find('.zc-menu-logs').trigger('click')
-  expect(w.find('.stub-logs').exists()).toBe(true)
+  await w.find('.zc-menu-history').trigger('click')
+  expect(w.find('.stub-history').exists()).toBe(true)
   await w.find('.zc-menu-mobile').trigger('click')
-  expect(w.find('.stub-logs').exists()).toBe(false)
+  expect(w.find('.stub-history').exists()).toBe(false)
   expect(w.find('.stub-mobile').exists()).toBe(true)
 })
 
@@ -618,7 +592,7 @@ it('轮询到 running 时报一句「预览已就绪」并解开按钮自锁', a
 
 // US-08/09：失败提示里必须带一个**可点击**的「查看日志」——排查启动失败时用户下一步
 // 几乎必然是看日志，让他在 message 和菜单之间来回找是浪费。
-it('启动失败/超时的提示里带可点的「查看日志」，点了直接开日志抽屉', async () => {
+it('启动失败/超时的提示里带可点的「查看日志」，新标签指向 dev 日志整页', async () => {
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
@@ -630,13 +604,12 @@ it('启动失败/超时的提示里带可点的「查看日志」，点了直接
 
   const cfg = message.error.mock.calls.at(-1)[0]
   expect(cfg).toBeTypeOf('object') // 不是纯字符串，才带得下可点元素
-  // 链接必须是写着「查看日志」的 <a>，且它的 onClick 就是开日志抽屉的处理器
+  // 链接必须是写着「查看日志」的 <a>，且指向运行日志整页、新标签打开
   const anchor = cfg.content.children.find((c) => c.type === 'a')
   expect(anchor).toBeTruthy()
   expect(anchor.children).toContain('查看日志')
-  anchor.props.onClick()
-  await flushPromises()
-  expect(w.find('.stub-logs').exists()).toBe(true)
+  expect(anchor.props.href).toBe('/apps/12/logs')
+  expect(anchor.props.target).toBe('_blank')
 })
 
 // prod 失败原来"只报结论"是因为没有日志可看；接口有了之后，提示里的入口就该落在 prod 段
@@ -654,9 +627,8 @@ it('正式环境启停失败同样带可点「查看日志」，且落在 prod �
   expect(cfg).toBeTypeOf('object')
   const anchor = cfg.content.children.find((c) => c.type === 'a')
   expect(anchor.children).toContain('查看日志')
-  anchor.props.onClick()
-  await flushPromises()
-  expect(w.find('.stub-logs').attributes('data-env')).toBe('prod')
+  expect(anchor.props.href).toBe('/apps/12/logs?env=prod')
+  expect(anchor.props.target).toBe('_blank')
 })
 
 // 后端把 Docker 不可用等原因直接写在 detail 里，超时则是本地判定——两种都要给出去，
@@ -705,8 +677,9 @@ it('点「重建 dev 库」弹 danger 确认，正文点名两个具体库名', 
 })
 
 // 本页不订阅 deploy WS，重建结果（dev_reset_result）没有别的通道能被看见，
-// 所以确认后必须自动把日志抽屉弹开。
-it('确认重建后调接口并自动弹开预览日志', async () => {
+// 所以确认后必须自动在新标签打开日志整页。
+it('确认重建后调接口并自动在新标签打开预览日志', async () => {
+  const spy = openSpy()
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
@@ -714,10 +687,11 @@ it('确认重建后调接口并自动弹开预览日志', async () => {
   await Modal.confirm.mock.calls[0][0].onOk()
   await flushPromises()
   expect(devReset).toHaveBeenCalledWith(12)
-  expect(w.find('.stub-logs').exists()).toBe(true)
+  expect(spy).toHaveBeenCalledWith('/apps/12/logs', 'zerocode-logs-12')
 })
 
 it('取消重建时什么都不做', async () => {
+  const spy = openSpy()
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
@@ -725,7 +699,7 @@ it('取消重建时什么都不做', async () => {
   const cfg = Modal.confirm.mock.calls[0][0]
   expect(cfg.onOk).toBeTruthy()
   expect(devReset).not.toHaveBeenCalled()
-  expect(w.find('.stub-logs').exists()).toBe(false)
+  expect(spy).not.toHaveBeenCalled()
 })
 
 // ---- 票 007：收口 ----
@@ -736,12 +710,12 @@ it('切换会话时四个壳子全部关闭', async () => {
   useChatStore().currentWorkspaceId = 102
   const w = mountActions()
   await flushPromises()
-  await w.find('.zc-menu-logs').trigger('click')
-  expect(w.find('.stub-logs').exists()).toBe(true)
+  await w.find('.zc-menu-history').trigger('click')
+  expect(w.find('.stub-history').exists()).toBe(true)
 
   useChatStore().currentWorkspaceId = 101
   await flushPromises()
-  expect(w.find('.stub-logs').exists()).toBe(false)
+  expect(w.find('.stub-history').exists()).toBe(false)
 })
 
 // 上一个应用的启停还在飞时切走：新会话既不继承那个自锁，也不许把旧应用的终态报成新应用的结果

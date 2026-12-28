@@ -2,7 +2,7 @@
 // 纯函数化是为了把三种取值 × 各种访问地址的组合全部钉死，不用挂组件。
 // 内置那一路现在是个独立页面（新标签打开），地址拼接与被拦截的返回值也一起钉在这里。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fileChangePath, isLocalHostname, memoryDetailPath, openFileChangePage, openMemoryDetailPage, openWorkspaceFilesPage, resolveOpenFolderMode, workspaceFilesPath } from './openFolder'
+import { appLogsPath, fileChangePath, isLocalHostname, memoryDetailPath, openFileChangePage, openMemoryDetailPage, openWorkspaceFilesPage, resolveOpenFolderMode, workspaceFilesPath } from './openFolder'
 
 describe('isLocalHostname', () => {
   it('回环形态判为本机（浏览器与后端同机，explorer 开在用户眼前）', () => {
@@ -213,12 +213,27 @@ describe('openFileChangePage 新标签打开变更详情', () => {
     expect(openFileChangePage(12, 345)).toBe(false)
   })
 
-  it('边界：id 不合法时一个标签都不开，也不报错', () => {
+  it('边界：id 不合法时一个标签都不开，也不报错', async () => {
     const open = vi.fn(() => ({}))
     vi.stubGlobal('open', open)
 
     expect(openFileChangePage(12, '')).toBe(false)
     expect(openFileChangePage('', 345)).toBe(false)
     expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe('appLogsPath 应用运行日志整页地址', () => {
+  it('默认 dev 段不带 query，prod 段带 env=prod', () => {
+    expect(appLogsPath(7)).toBe('/apps/7/logs')
+    expect(appLogsPath('7')).toBe('/apps/7/logs')
+    expect(appLogsPath(7, 'dev')).toBe('/apps/7/logs')
+    expect(appLogsPath(7, 'prod')).toBe('/apps/7/logs?env=prod')
+  })
+
+  it('边界：脏 id 不给地址（宁可不打开标签，也不开一个必然 404 的页面）', () => {
+    for (const id of [undefined, null, '', ' ', 'abc', '7 ', -1]) {
+      expect(appLogsPath(id)).toBe('')
+    }
   })
 })

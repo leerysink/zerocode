@@ -284,27 +284,72 @@ onMounted(load)
 
 <style scoped>
 .zc-mem {
-  padding: 8px 0;
+  padding: 0 0 8px;
 }
 .zc-mem-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--zc-space-2);
+  margin-bottom: var(--zc-space-3);
+}
+.zc-mem-toolbar :deep(.ant-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--zc-radius-inner);
+  background: var(--zc-bg-card);
+  border-color: var(--zc-border);
+  color: var(--zc-text-sub);
+  font-size: var(--zc-font-xs);
+  box-shadow: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.zc-mem-toolbar :deep(.ant-btn:hover) {
+  background: var(--zc-bg-card);
+  border-color: rgba(var(--zc-primary-rgb), 0.45);
+  color: var(--zc-primary);
+}
+.zc-mem-toolbar :deep(.ant-btn-primary) {
+  background: var(--zc-primary);
+  border-color: var(--zc-primary);
+  color: #fff;
+}
+.zc-mem-toolbar :deep(.ant-btn-primary:hover) {
+  background: rgba(var(--zc-primary-rgb), 0.85);
+  border-color: rgba(var(--zc-primary-rgb), 0.85);
+  color: #fff;
+}
+.zc-mem-toolbar :deep(.ant-input-affix-wrapper) {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--zc-radius-inner);
+  background: var(--zc-bg-card);
+  border-color: var(--zc-border);
+}
+.zc-mem-toolbar :deep(.ant-input-affix-wrapper:hover),
+.zc-mem-toolbar :deep(.ant-input-affix-wrapper:focus-within) {
+  border-color: rgba(var(--zc-primary-rgb), 0.55);
+}
+.zc-mem-toolbar :deep(.ant-input) {
+  background: transparent;
+  font-size: var(--zc-font-xs);
 }
 .zc-mem-search {
   flex: 1;
   min-width: 120px;
 }
 .zc-mem-truncated {
-  margin-bottom: 8px;
+  margin-bottom: var(--zc-space-3);
+  border-radius: var(--zc-radius-inner);
 }
 .zc-mem-form {
-  border: 1px solid var(--zc-border, #e8e8e8);
-  border-radius: 4px;
-  padding: 8px;
-  margin-bottom: 12px;
-  background: var(--zc-bg, #fafafa);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-card);
+  padding: var(--zc-space-3);
+  margin-bottom: var(--zc-space-3);
+  background: var(--zc-bg-card-soft);
 }
 .zc-mem-form-type,
 .zc-mem-form-title {
@@ -315,9 +360,21 @@ onMounted(load)
   width: 100%;
   margin-bottom: 6px;
 }
+.zc-mem-form :deep(.ant-input),
+.zc-mem-form :deep(.ant-select-selector),
+.zc-mem-item :deep(.ant-input),
+.zc-mem-item :deep(.ant-select-selector) {
+  border-radius: var(--zc-radius-inner);
+}
 .zc-mem-form-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--zc-space-2);
+}
+.zc-mem-form-actions :deep(.ant-btn),
+.zc-mem-edit-actions :deep(.ant-btn) {
+  height: 28px;
+  border-radius: var(--zc-radius-inner);
+  font-size: var(--zc-font-xs);
 }
 .zc-mem-loading {
   display: block;
@@ -327,52 +384,80 @@ onMounted(load)
   margin: 24px 0;
 }
 .zc-mem-group {
-  margin-bottom: 12px;
+  margin-bottom: var(--zc-space-4);
 }
 .zc-mem-group-title {
+  margin-bottom: var(--zc-space-2);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--zc-border);
+  font-size: var(--zc-font-xs);
   font-weight: 600;
-  font-size: 13px;
-  color: var(--zc-text, #333);
-  margin-bottom: 6px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--zc-border, #e8e8e8);
+  letter-spacing: 0.5px;
+  color: var(--zc-text-sub);
 }
 .zc-mem-item {
-  border: 1px solid var(--zc-border, #e8e8e8);
-  border-radius: 4px;
-  padding: 8px;
-  margin-bottom: 6px;
+  margin-bottom: var(--zc-space-2);
+  padding: 10px;
   background: var(--zc-bg-card);
+  border: 1px solid var(--zc-border);
+  border-radius: var(--zc-radius-card);
+  box-shadow: var(--zc-shadow-1) rgba(var(--zc-shadow-rgb), 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.zc-mem-item:hover {
+  border-color: rgba(var(--zc-primary-rgb), 0.35);
+  box-shadow: 0 4px 12px rgba(var(--zc-shadow-rgb), 0.06);
 }
 .zc-mem-item-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
+  gap: var(--zc-space-2);
+  margin-bottom: 6px;
 }
 .zc-mem-title {
-  font-weight: 500;
-  font-size: 13px;
-  color: var(--zc-text, #333);
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--zc-font-sm);
+  font-weight: 600;
+  color: var(--zc-text);
 }
 .zc-mem-content {
   /* 排版来自 markdown.less 的 .md；这里是紧凑预览自己的字阶与 120px 截断。
      块级元素（列表/标题）会在截断边缘被切掉，行内粗体与代码正常。 */
-  font-size: 12px;
-  color: var(--zc-text-sub, #666);
-  line-height: 1.6;
-  margin-bottom: 4px;
+  font-size: var(--zc-font-xs);
+  color: var(--zc-text-sub);
+  line-height: 1.65;
+  margin-bottom: 6px;
   max-height: 120px;
   overflow: hidden;
 }
 .zc-mem-item-actions {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  margin: 0 -4px;
+}
+.zc-mem-item-actions :deep(.ant-btn) {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: var(--zc-font-xs);
+}
+.zc-mem-item-actions :deep(.ant-btn-link) {
+  color: var(--zc-primary);
+}
+.zc-mem-item-actions :deep(.ant-btn-link:hover) {
+  color: rgba(var(--zc-primary-rgb), 0.82);
+}
+.zc-mem-item-actions :deep(.ant-btn-link.ant-btn-dangerous) {
+  color: var(--zc-danger);
+}
+.zc-mem-item-actions :deep(.ant-btn-link.ant-btn-dangerous:hover) {
+  color: var(--zc-danger);
+  opacity: 0.82;
 }
 .zc-mem-edit-type,
 .zc-mem-edit-title {
@@ -385,6 +470,6 @@ onMounted(load)
 }
 .zc-mem-edit-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--zc-space-2);
 }
 </style>

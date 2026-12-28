@@ -24,14 +24,32 @@ async def test_nickname_rejected(test_engine, bad):
 
 async def test_lookup_by_token_touches_last_seen(test_engine):
     from app.db import make_session_factory
+    from sqlalchemy import text
     sf = make_session_factory(test_engine)
     a = await identity.create_actor(sf, "路人")
-    await identity.sleep_a_bit()
+    # 续期按间隔节流：先把这条会话拨到间隔之外，命中才该写库
+    async with sf() as s:
+        await s.execute(text(
+            "UPDATE actor_session SET last_seen_at = now() - interval '1 day' WHERE token = :t"),
+            {"t": a["token"]})
+        await s.commit()
     hit = await identity.by_token(sf, a["token"])
     assert hit["id"] == a["id"]
     assert hit["last_seen_at"] > a["last_seen_at"], "命中即续期，否则长期不用的人会被当成丢失"
     assert await identity.by_token(sf, "no-such-token") is None
     assert await identity.by_token(sf, None) is None
+
+
+async def test_lookup_by_token_does_not_rewrite_within_touch_interval(test_engine):
+    """节流：刚续过的会话再命中只读返回，不每请求写同一行（并发请求会串在行锁 + 提交上）。"""
+    from app.db import make_session_factory
+    sf = make_session_factory(test_engine)
+    a = await identity.create_actor(sf, "并发")
+    first = await identity.by_token(sf, a["token"])
+    await identity.sleep_a_bit()
+    second = await identity.by_token(sf, a["token"])
+    assert second["id"] == a["id"]
+    assert second["last_seen_at"] == first["last_seen_at"], "节流间隔内不得重复写库"
 
 
 async def test_sessions_are_independent_per_device(test_engine):

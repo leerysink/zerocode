@@ -488,6 +488,25 @@ async function save() {
 .zc-set-nav-item.on { background: rgba(var(--zc-primary-rgb), 0.12);
   color: var(--zc-primary); font-weight: 500; }
 .zc-set-main { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+/* 内容区/导航列自己滚时的滚动条收细：系统默认 17px 带箭头在面卡里太粗（与登录页同口径） */
+.zc-set-main::-webkit-scrollbar, .zc-set-nav::-webkit-scrollbar { width: 8px; height: 8px; }
+.zc-set-main::-webkit-scrollbar-track, .zc-set-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+.zc-set-main::-webkit-scrollbar-thumb, .zc-set-nav::-webkit-scrollbar-thumb {
+  background: rgba(var(--zc-text-rgb), 0.22);
+  border-radius: var(--zc-radius-pill);
+}
+.zc-set-main::-webkit-scrollbar-thumb:hover, .zc-set-nav::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--zc-text-rgb), 0.4);
+}
+/* Firefox 不支持伪元素滚动条，用标准属性兜底；Chromium 一旦设了标准属性会反过来忽略伪元素样式 */
+@supports not selector(::-webkit-scrollbar) {
+  .zc-set-main, .zc-set-nav {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(var(--zc-text-rgb), 0.22) transparent;
+  }
+}
 .zc-sec-title { margin: 0; font-size: var(--zc-font-lg); font-weight: 600; color: var(--zc-text); }
 .zc-sec-desc { margin: var(--zc-space-1) 0 var(--zc-space-4); font-size: var(--zc-font-sm);
   color: var(--zc-text-sub); }

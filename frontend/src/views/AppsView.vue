@@ -29,11 +29,10 @@ import MobileModal from '../components/MobileModal.vue'
 import PublishModal from '../components/PublishModal.vue'
 import { LARGE_STACKS, SMALL_STACKS, slugFromName, validateForm } from '../utils/appForm'
 import { copyText } from '../utils/clipboard'
-import DeployLogPanel from '../components/DeployLogPanel.vue'
 import BackButton from '../components/BackButton.vue'
 import ZcPagination from '../components/zc/ZcPagination.vue'
 import { usePagedList } from '../composables/usePagedList'
-import { openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFolder'
+import { appLogsPath, openWorkspaceFilesPage, resolveOpenFolderMode } from '../utils/openFolder'
 import { DEFAULT_STORE_CATEGORY } from '../utils/storeCategories'
 import { canPublish } from '../utils/publishableStacks'
 import { isImported, cardStackTag } from '../utils/importForm'
@@ -54,7 +53,6 @@ const showWizard = ref(false)
 const showImport = ref(false)
 const current = ref(0)
 const preview = reactive({ open: false, app: null, url: '', status: '', nonce: 0 })
-const logs = reactive({ open: false, app: null })
 const pub = reactive({ open: false, app: null, mode: 'publish', version: null, autoStart: false, seq: 0 })
 const hist = reactive({ open: false, app: null })
 const mon = reactive({ open: false, app: null })
@@ -334,11 +332,6 @@ async function copyUrl(url, key = '') {
   copyFail.url = url || ''
   message.error('复制失败，请手动选择地址')
 }
-// 查看日志：独立抽屉，栈没起也能打开（上一次启动失败在哪一步，只有这里看得到）
-function openLogs(a) {
-  logs.app = a
-  logs.open = true
-}
 
 // ---- 卡片 ☰ 菜单：重命名 / 打开工程目录 / 复制预览地址 / 查看日志 / 删除 ----
 function openRename(a) {
@@ -544,13 +537,9 @@ async function doDelete() {
   }
 }
 
-// 应用没了还留着它的抽屉：预览/日志面板会继续拿死 id 轮询状态，只会刷出一串错误
+// 应用没了还留着它的预览抽屉：会继续拿死 id 轮询状态，只会刷出一串错误
 function closeOverlays(appId) {
   if (preview.open && preview.app?.id === appId) preview.open = false
-  if (logs.open && logs.app?.id === appId) {
-    logs.open = false
-    logs.app = null
-  }
 }
 
 // ---------- M2 发布接线 ----------
@@ -908,8 +897,8 @@ function openUninstall(a) {
             <folder-open-outlined /><span class="zc-tb-label">打开工程目录</span></button>
           <a class="zc-tb-item zc-menu-db" :href="`/apps/${a.id}/db`" target="_blank" @click.stop>
             <database-outlined /><span class="zc-tb-label">DB 操作</span></a>
-          <button type="button" class="zc-tb-item zc-menu-logs" @click.stop="openLogs(a)">
-            <profile-outlined /><span class="zc-tb-label">查看日志</span></button>
+          <a class="zc-tb-item zc-menu-logs" :href="appLogsPath(a.id)" target="_blank" @click.stop>
+            <profile-outlined /><span class="zc-tb-label">查看日志</span></a>
           <button type="button" class="zc-tb-item zc-menu-rename" @click.stop="openRename(a)">
             <edit-outlined /><span class="zc-tb-label">重命名</span></button>
           <button v-if="isMobileApp(a)" type="button" class="zc-tb-item zc-menu-mobile" @click.stop="openMobile(a)">
@@ -1022,8 +1011,8 @@ function openUninstall(a) {
               <dashboard-outlined /><span class="zc-tb-label">资源监控</span></button>
             <button type="button" class="zc-tb-item zc-menu-history" @click.stop="openHistory(a)">
               <history-outlined /><span class="zc-tb-label">发布历史</span></button>
-            <button type="button" class="zc-tb-item zc-menu-logs" @click.stop="openLogs(a)">
-              <profile-outlined /><span class="zc-tb-label">查看日志</span></button>
+            <a class="zc-tb-item zc-menu-logs" :href="appLogsPath(a.id)" target="_blank" @click.stop>
+              <profile-outlined /><span class="zc-tb-label">查看日志</span></a>
             <!-- 只读工程文件走网页工作台（S9）：协作方没有「打开工程目录」的系统入口 -->
             <button type="button" class="zc-tb-item zc-menu-files" @click.stop="openFilesPage(a)">
               <folder-open-outlined /><span class="zc-tb-label">工程文件</span></button>
@@ -1137,12 +1126,6 @@ function openUninstall(a) {
               :key="preview.nonce" :src="preview.url"
               style="width: 100%; height: calc(100vh - 160px); border: 1px solid var(--zc-border-alt); border-radius: 4px" />
       <a-empty v-else description="预览未启动——点卡片上的「启动预览」，或稍候刷新" />
-    </a-drawer>
-
-    <a-drawer v-model:open="logs.open" :title="`日志 · ${logs.app?.name || ''}`" width="62%"
-              :body-style="{ padding: '12px 16px' }" destroy-on-close>
-      <deploy-log-panel v-if="logs.app" :app-id="logs.app.id" :app-name="logs.app.name"
-                        :active="logs.open" />
     </a-drawer>
 
     <PublishModal v-if="pub.open" :key="pub.seq" v-model:open="pub.open" :app="pub.app"

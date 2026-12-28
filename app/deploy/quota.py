@@ -49,6 +49,34 @@ async def resolve_limit(session, actor_id: int | None, key: str) -> int | None:
     return _sane(raw)
 
 
+async def resolve_limits(session, actors, key: str) -> dict[int, int | None]:
+    """批量版 resolve_limit：名册整表读用，一次查询取回该键全部覆盖行与平台行。
+
+    回落规则与 resolve_limit 逐条一致（管理员豁免、覆盖行存在则优先、缺失才回落平台、
+    脏值当不限）。逐账号调用 resolve_limit 在几千个账号时是 O(N) 次数据库往返，
+    名册端点只需 O(1) 次查询。
+    """
+    rows = (await session.execute(text(
+        "SELECT owner_user_id, value FROM app_config WHERE key = :k"),
+        {"k": key})).mappings().all()
+    platform = None
+    overrides: dict[int, object] = {}
+    for row in rows:
+        if row["owner_user_id"] is None:
+            platform = row["value"]
+        else:
+            overrides[row["owner_user_id"]] = row["value"]
+    out: dict[int, int | None] = {}
+    for a in actors:
+        if a["is_founder"]:
+            out[a["id"]] = None
+        elif a["id"] in overrides:
+            out[a["id"]] = _sane(overrides[a["id"]])
+        else:
+            out[a["id"]] = _sane(platform)
+    return out
+
+
 async def count_apps(session, owner_id: int) -> int:
     """名下应用行数。商店安装的实例也是 app_project 行，因此天然计入（不另开第三把闸）。"""
     return (await session.execute(text(

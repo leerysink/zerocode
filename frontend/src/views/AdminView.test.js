@@ -196,12 +196,14 @@ describe('AdminView', () => {
     await flushPromises()
 
     expect(w.find('[data-test="def-save"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="def-state"]').text()).toBe('已是最新')
     expect(w.find('[data-test="admin-defaults"]').text()).toContain('全平台共用')
 
     const model = w.find('[data-test="def-model"]')
     expect(model.element.value).toBe('p-model')
     await model.setValue('new-model')
     expect(w.find('[data-test="def-save"]').attributes('disabled')).toBeUndefined()
+    expect(w.find('[data-test="def-state"]').text()).toBe('有未保存的改动')
 
     await w.find('[data-test="def-save"]').trigger('click')
     await flushPromises()
@@ -338,13 +340,68 @@ describe('AdminView 邀请码（ADR-0069）', () => {
     // secret 输入框初始为空（不回显已有凭据），只有状态文字说明
     expect(w.find('[data-test="im-secret-feishu"]').element.value).toBe('')
     expect(w.find('[data-test="im-secret-state-feishu"]').text()).toBe('凭据未设置')
+    // 未改动时保存置灰：三行都不可点
+    expect(w.find('[data-test="im-save-feishu"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="im-save-dingtalk"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="im-save-wecom"]').attributes('disabled')).toBeDefined()
 
     await w.find('[data-test="im-client-feishu"]').setValue('cli_1')
+    expect(w.find('[data-test="im-save-feishu"]').attributes('disabled')).toBeUndefined()
+    expect(w.find('[data-test="im-save-dingtalk"]').attributes('disabled')).toBeDefined()
     await w.find('[data-test="im-enabled-feishu"]').trigger('click')
     await w.find('[data-test="im-save-feishu"]').trigger('click')
     await flushPromises()
     expect(api.adminPutImChannel).toHaveBeenCalledWith('feishu', { enabled: true, client_id: 'cli_1' })
     expect(w.find('[data-test="im-secret-state-feishu"]').text()).toBe('凭据已设置')
+    // 保存成功后快照刷新：回到未改动态
+    expect(w.find('[data-test="im-save-feishu"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('IM 渠道：只填 secret 也算改动，清空后回到未改动态', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('.ant-tabs-tab').find((t) => t.text().includes('IM 渠道')).trigger('click')
+    await flushPromises()
+    const save = () => w.find('[data-test="im-save-feishu"]')
+    expect(save().attributes('disabled')).toBeDefined()
+    await w.find('[data-test="im-secret-feishu"]').setValue('sec_1')
+    expect(save().attributes('disabled')).toBeUndefined()
+    await w.find('[data-test="im-secret-feishu"]').setValue('')
+    expect(save().attributes('disabled')).toBeDefined()
+  })
+
+  it('页头刷新按当前页签重拉数据，不跨页签误刷', async () => {
+    const w = mountView()
+    await flushPromises()
+    const calls = () => ({
+      accounts: api.adminAccounts.mock.calls.length,
+      invites: api.adminInvites.mock.calls.length,
+      im: api.adminImChannels.mock.calls.length,
+      config: api.adminConfig.mock.calls.length,
+    })
+    expect(calls()).toEqual({ accounts: 1, invites: 1, im: 1, config: 1 })
+
+    await w.find('[data-test="admin-refresh"]').trigger('click')
+    await flushPromises()
+    expect(calls()).toEqual({ accounts: 2, invites: 1, im: 1, config: 1 })
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === 'IM 渠道').trigger('click')
+    await flushPromises()
+    await w.find('[data-test="admin-refresh"]').trigger('click')
+    await flushPromises()
+    expect(calls()).toEqual({ accounts: 2, invites: 1, im: 2, config: 1 })
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '邀请码').trigger('click')
+    await flushPromises()
+    await w.find('[data-test="admin-refresh"]').trigger('click')
+    await flushPromises()
+    expect(calls()).toEqual({ accounts: 2, invites: 2, im: 2, config: 1 })
+
+    await w.findAll('.ant-tabs-tab').find((t) => t.text() === '平台默认').trigger('click')
+    await flushPromises()
+    await w.find('[data-test="admin-refresh"]').trigger('click')
+    await flushPromises()
+    expect(calls()).toEqual({ accounts: 2, invites: 2, im: 2, config: 2 })
   })
 
   it('账号 / 邀请码 / IM 渠道 / 平台默认是四个平级 tabs，默认停在账号且名册不随之常驻', async () => {

@@ -35,6 +35,12 @@ const routes = [
     component: () => import('../views/DbAdminView.vue'),
   },
   {
+    // 地址由 utils/openFolder.js 的 appLogsPath 拼，与路由表的一致性由 router/index.test.js 钉住
+    path: '/apps/:id/logs',
+    name: 'app-logs',
+    component: () => import('../views/AppLogsView.vue'),
+  },
+  {
     // 地址由 utils/openFolder.js 的 workspaceFilesPath 拼，两处一致性由 router/index.test.js 钉住
     path: '/workspaces/:id/files',
     name: 'workspace-files',

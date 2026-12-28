@@ -184,6 +184,48 @@ async def test_live_session_status_scoped_to_owner(two_auth_clients, tmp_path):
         hub.running.discard(sid_b)
 
 
+# ---------- 侧栏批量拉会话（消除按应用数的 N+1 请求）----------
+
+async def test_sessions_batch_groups_by_workspace_and_orders(client):
+    """一次请求拿回多个工作区的会话：按 workspace_id 分桶、桶内 updated_at DESC，空工作区给空列表。"""
+    from sqlalchemy import text
+    w1 = await _mk_ws(client)
+    w2 = await _mk_ws(client)
+    old = (await client.post("/api/sessions", json={"workspace_id": w1["id"], "title": "旧"})).json()
+    newer = (await client.post("/api/sessions", json={"workspace_id": w1["id"], "title": "新"})).json()
+    other = (await client.post("/api/sessions", json={"workspace_id": w2["id"], "title": "另一个"})).json()
+    async with client.app.state.session_factory() as db:
+        await db.execute(text(
+            "UPDATE chat_session SET updated_at = now() - interval '1 hour' WHERE id = :i"),
+            {"i": old["id"]})
+        await db.commit()
+    empty = await _mk_ws(client)
+    body = (await client.get(
+        "/api/sessions/batch",
+        params={"workspace_ids": f"{w1['id']},{w2['id']},{empty['id']}"})).json()
+    assert [x["id"] for x in body[str(w1["id"])]] == [newer["id"], old["id"]]
+    assert [x["id"] for x in body[str(w2["id"])]] == [other["id"]]
+    assert body[str(empty["id"])] == []
+    assert set(body[str(w1["id"])][0]) == {
+        "id", "workspace_id", "title", "status", "created_at", "updated_at"}
+    assert (await client.get("/api/sessions/batch")).json() == {}
+    assert (await client.get("/api/sessions/batch",
+                              params={"workspace_ids": "abc"})).status_code == 400
+
+
+async def test_sessions_batch_hides_invisible_workspaces(two_auth_clients, tmp_path):
+    """判权与单工作区列表同一条：别人的工作区拿不到会话（桶为空，不泄露存在性）。"""
+    alice, bob = two_auth_clients
+    ws_b = (await bob.post("/api/workspaces", json={"root_path": str(tmp_path)})).json()
+    sid_b = (await bob.post("/api/sessions", json={"workspace_id": ws_b["id"]})).json()["id"]
+    alice_rows = (await alice.get(
+        "/api/sessions/batch", params={"workspace_ids": str(ws_b["id"])})).json()
+    assert all(rows == [] for rows in alice_rows.values())
+    bob_rows = (await bob.get(
+        "/api/sessions/batch", params={"workspace_ids": str(ws_b["id"])})).json()
+    assert [x["id"] for x in bob_rows[str(ws_b["id"])]] == [sid_b]
+
+
 # ---------- 交互增强：会话详情 / 模型切换 / messages 带 reasoning ----------
 
 async def test_session_detail(client):
