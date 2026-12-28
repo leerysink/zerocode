@@ -203,6 +203,25 @@ describe('askQuestionsOf 提问载荷整形', () => {
   it('questions 是坏 JSON 字符串时按无题处理，不抛错', () => {
     expect(askQuestionsOf({ questions: '[{"question":' })).toEqual([])
   })
+  it('模型按 Claude 风格在 questions 字符串里写驼峰 multiSelect 时也认（线上实跑形状）', () => {
+    // 2026-12-28 线上实撞：questions 是 JSON 字符串、多选标记写成 multiSelect: true，
+    // 只认 snake_case 会让多选题静默退化成单选（与后端 _normalize_question 同口径）。
+    const raw = JSON.stringify([{
+      header: '重点取舍',
+      question: '选哪些',
+      multiSelect: true,
+      options: [{ label: '甲', description: 'A' }, { label: '乙' }],
+    }])
+    expect(askQuestionsOf({ questions: raw })).toEqual([{
+      question: '选哪些',
+      options: [{ label: '甲', description: 'A' }, { label: '乙' }],
+      multi_select: true,
+    }])
+  })
+  it('顶层旧参数的驼峰 multiSelect 同样认', () => {
+    expect(askQuestionsOf({ question: '选哪些', options: ['甲'], multiSelect: true }))
+      .toEqual([{ question: '选哪些', options: [{ label: '甲' }], multi_select: true }])
+  })
   it('没有题目就返回空列表（卡片不渲染，落回折叠块）', () => {
     expect(askQuestionsOf({})).toEqual([])
     expect(askQuestionsOf(null)).toEqual([])

@@ -270,7 +270,10 @@ export function askQuestionsOf(args) {
       const out = { question: q.question.trim() }
       const opts = optionsOf(q.options)
       if (opts.length) out.options = opts
+      // 模型有时按 Claude AskUserQuestion 的驼峰 multiSelect 传多选（2026-12-28 线上实撞），
+      // 只认 snake_case 会让多选题静默退化成单选（与后端 _normalize_question 同口径）。
       if (q.multi_select !== undefined) out.multi_select = !!q.multi_select
+      else if (q.multiSelect !== undefined) out.multi_select = !!q.multiSelect
       return out
     })
 }

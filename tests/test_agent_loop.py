@@ -2533,6 +2533,50 @@ async def test_ask_user_questions_array_survive_double_encoding(test_engine, tmp
 
 
 @pytest.mark.asyncio
+async def test_ask_user_camel_multi_select_survives_questions_string(test_engine, tmp_path):
+    """模型按 Claude AskUserQuestion 风格把驼峰 multiSelect 写进 questions 字符串时必须认。
+
+    2026-12-28 线上实撞：`{"questions": "[{\"question\": ..., \"multiSelect\": true, ...}]"}`。
+    只认 multi_select 会让多选题静默退化成单选。
+    """
+    captured = {}
+
+    async def spy_ask(session_id, questions, timeout):
+        captured["questions"] = questions
+        return {"answers": [{"options": ["甲"]}]}
+
+    payload = json.dumps(
+        [{"header": "重点取舍", "question": "选哪些", "multiSelect": True,
+          "options": [{"label": "甲"}, {"label": "乙"}]}],
+        ensure_ascii=False,
+    )
+    turns = [done(None, [tool_call("c1", "ask_user", questions=payload)]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, ask=spy_ask)
+    assert status == "idle"
+    assert captured["questions"] == [{
+        "question": "选哪些",
+        "options": [{"label": "甲"}, {"label": "乙"}],
+        "multi_select": True,
+    }]
+
+
+@pytest.mark.asyncio
+async def test_ask_user_top_level_camel_multi_select(test_engine, tmp_path):
+    """顶层旧参数形态下的驼峰 multiSelect 同样要认（与 questions 元素同一别名口径）。"""
+    captured = {}
+
+    async def spy_ask(session_id, questions, timeout):
+        captured["questions"] = questions
+        return {"answers": [{"options": ["甲"]}]}
+
+    turns = [done(None, [tool_call("c1", "ask_user", question="选哪些",
+                                   options=[{"label": "甲"}], multiSelect=True)]), done("好了")]
+    sid, status, evs, sf = await run_once(test_engine, tmp_path, turns, ask=spy_ask)
+    assert status == "idle"
+    assert captured["questions"][0]["multi_select"] is True
+
+
+@pytest.mark.asyncio
 async def test_ask_user_garbage_options_falls_back_to_free_answer(test_engine, tmp_path):
     """反向断言：解不出合法 JSON 的 options 就回落自由回答，不画假选项也不炸整轮。"""
     captured = {}

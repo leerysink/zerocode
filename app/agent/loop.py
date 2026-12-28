@@ -194,8 +194,12 @@ def _normalize_question(q: dict) -> dict:
     if not text:
         raise ToolError("缺少 question")
     out = {"question": text, "options": _options_of(q.get("options"))}
+    # 模型有时按 Claude AskUserQuestion 的驼峰 multiSelect 传多选（2026-12-28 线上实撞），
+    # 只认 snake_case 会让多选题静默退化成单选。
     if "multi_select" in q:
         out["multi_select"] = bool(q["multi_select"])
+    elif "multiSelect" in q:
+        out["multi_select"] = bool(q["multiSelect"])
     return out
 
 
@@ -222,6 +226,8 @@ def _normalize_questions(args: dict) -> list[dict]:
         one = {"question": q, "options": args.get("options")}
         if "multi_select" in args:
             one["multi_select"] = args["multi_select"]
+        elif "multiSelect" in args:
+            one["multi_select"] = args["multiSelect"]
         return [_normalize_question(one)]
     raise ToolError("缺少 question")
 
