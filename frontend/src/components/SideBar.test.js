@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // SideBar 行为契约（三块独立需求，共用一套挂载桩）：
-//   ① 会话组折叠回归：展开其余 N 个后必须能收起（原缺陷：expand 单向置位，只能刷新页面）。
+//   ① 会话组分页：默认显 5 条、每次点「展开更多」再多显 5 条，收起回到默认 5 条
+//      （原缺陷：expand 一次性放开全部且单向置位，只能刷新页面）。
 //   ② 侧栏分组 = 应用：分组行由 GET /apps 驱动（不再显示手动建的旧工作区），行最右侧有
 //      「+」（在该应用下直接建会话并打开）与「⋯」（重命名 / 删除应用）；删除属危险操作，
 //      必须输入 slug 才放行（规格 08 FR8-08）。
@@ -188,6 +189,26 @@ describe('SideBar 会话折叠', () => {
 
     expect(wrapper.findAll('.zc-session')).toHaveLength(5)
     expect(wrapper.find('.zc-more').text()).toContain('展开其余 3 个会话')
+  })
+
+  it('会话多于 10 条时每次只多展开 5 条，不会一下子全打开', async () => {
+    const { wrapper } = await mountSideBar({ sessionRows: sessions(13) })
+    expect(wrapper.findAll('.zc-session')).toHaveLength(5)
+    expect(wrapper.find('.zc-more').text()).toContain('展开更多（还有 8 个会话）')
+
+    await wrapper.find('.zc-more:not(.zc-more-collapse)').trigger('click')
+    expect(wrapper.findAll('.zc-session')).toHaveLength(10)
+    const expandLink = wrapper.find('.zc-more:not(.zc-more-collapse)')
+    expect(expandLink.text()).toContain('展开其余 3 个会话')
+    expect(wrapper.find('.zc-more-collapse').exists()).toBe(true)
+
+    await expandLink.trigger('click')
+    expect(wrapper.findAll('.zc-session')).toHaveLength(13)
+    expect(wrapper.find('.zc-more:not(.zc-more-collapse)').exists()).toBe(false)
+
+    await wrapper.find('.zc-more-collapse').trigger('click')
+    expect(wrapper.findAll('.zc-session')).toHaveLength(5)
+    expect(wrapper.find('.zc-more-collapse').exists()).toBe(false)
   })
 
   it('会话数不超过 5 条时不显示折叠链接', async () => {

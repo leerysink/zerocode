@@ -5,7 +5,7 @@
 // 删除按规格 08 FR8-08 走「输入 slug 才能确认」；M1 只删平台记录，工程目录与数据库保留并在文案里说明。
 // 组头左侧箭头示折叠态，点击折叠/展开成员（默认展开）；按住组头上下拖可改文件夹顺序——
 // 折叠态与顺序都只记在本机 localStorage（见 useSidebarFolders），换浏览器回到服务端默认序。
-// 成员默认显 5 条，「展开其余 N 个会话」放开全部；hover 出删除。
+// 成员默认显 5 条，每次点「展开更多」再多显 5 条；「收起」回到默认 5 条；hover 出删除。
 // 「共享给我」（Ticket 007 / 规格 §2.2）：自有分组下方独立区块，组头只读——不可拖、无 `+`、
 // 无重命名/删除菜单、会话行无删除；会话本身可点开（只读聊天的实现在 ChatView）。
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -70,11 +70,12 @@ const showNew = ref(false)
 const loading = ref(true)
 const apps = ref([])
 const sharedApps = ref([])
-const expand = reactive({}) // wsId -> 已展开全部（默认 false = 每组显 5 条）
+const expand = reactive({}) // wsId -> 当前可见条数（缺省 = VISIBLE）
 const rename = reactive({ open: false, app: null, name: '' })
 const del = reactive({ open: false, app: null, typed: '' })
 
 const VISIBLE = 5 // brief：默认每组显 5 个
+const BATCH = 5 // 每次点击再展开 5 个
 
 // 拖拽落点按组行的实际几何算；读不到 DOM 时给空数组，让 startDrag 直接放弃而不是猜位置
 const groupsEl = ref(null)
@@ -93,14 +94,30 @@ const { applyOrder, syncOrder, setFolded, isFolded, startDrag, onHeadClick, drag
 const groups = computed(() => applyOrder(apps.value))
 
 const sessionsOf = (wsId) => store.sessionsByWs[wsId] || []
+function limitOf(wsId) {
+  return expand[wsId] || VISIBLE
+}
 function visibleSessions(wsId) {
-  return expand[wsId] ? sessionsOf(wsId) : sessionsOf(wsId).slice(0, VISIBLE)
+  return sessionsOf(wsId).slice(0, limitOf(wsId))
+}
+function remainingCount(wsId) {
+  return Math.max(0, sessionsOf(wsId).length - limitOf(wsId))
 }
 function hasMore(wsId) {
-  return !expand[wsId] && sessionsOf(wsId).length > VISIBLE
+  return remainingCount(wsId) > 0
 }
-function moreCount(wsId) {
-  return sessionsOf(wsId).length - VISIBLE
+function isExpanded(wsId) {
+  return limitOf(wsId) > VISIBLE
+}
+function expandMore(wsId) {
+  expand[wsId] = limitOf(wsId) + BATCH
+}
+function collapse(wsId) {
+  delete expand[wsId]
+}
+function moreLabel(wsId) {
+  const rest = remainingCount(wsId)
+  return rest <= BATCH ? `展开其余 ${rest} 个会话` : `展开更多（还有 ${rest} 个会话）`
 }
 
 // 拉应用 + 一次批量拉全部应用的会话填 sessionsByWs（逐应用发 N 个请求会随应用数线性变慢）。
@@ -271,13 +288,15 @@ async function doDelete() {
               </a-popconfirm>
             </div>
           </template>
-          <a v-if="hasMore(app.workspace_id)" class="zc-more" @click="expand[app.workspace_id] = true">
-            展开其余 {{ moreCount(app.workspace_id) }} 个会话
-          </a>
-          <a v-else-if="expand[app.workspace_id] && sessionsOf(app.workspace_id).length > VISIBLE"
-             class="zc-more" @click="expand[app.workspace_id] = false">
-            收起
-          </a>
+          <div v-if="hasMore(app.workspace_id) || isExpanded(app.workspace_id)" class="zc-more-row">
+            <a v-if="hasMore(app.workspace_id)" class="zc-more" @click="expandMore(app.workspace_id)">
+              {{ moreLabel(app.workspace_id) }}
+            </a>
+            <a v-if="isExpanded(app.workspace_id)" class="zc-more zc-more-collapse"
+               @click="collapse(app.workspace_id)">
+              收起
+            </a>
+          </div>
         </div>
       </div>
       <template v-if="sharedApps.length">
@@ -314,14 +333,15 @@ async function doDelete() {
               </span>
               <span class="zc-time">{{ relativeTime(s.updated_at) }}</span>
             </div>
-            <a v-if="hasMore(app.workspace_id)" class="zc-more"
-               @click="expand[app.workspace_id] = true">
-              展开其余 {{ moreCount(app.workspace_id) }} 个会话
-            </a>
-            <a v-else-if="expand[app.workspace_id] && sessionsOf(app.workspace_id).length > VISIBLE"
-               class="zc-more" @click="expand[app.workspace_id] = false">
-              收起
-            </a>
+            <div v-if="hasMore(app.workspace_id) || isExpanded(app.workspace_id)" class="zc-more-row">
+              <a v-if="hasMore(app.workspace_id)" class="zc-more" @click="expandMore(app.workspace_id)">
+                {{ moreLabel(app.workspace_id) }}
+              </a>
+              <a v-if="isExpanded(app.workspace_id)" class="zc-more zc-more-collapse"
+                 @click="collapse(app.workspace_id)">
+                收起
+              </a>
+            </div>
           </div>
         </div>
       </template>
@@ -669,6 +689,12 @@ async function doDelete() {
 }
 .zc-session:hover .zc-del {
   opacity: 1;
+}
+.zc-more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 2px;
 }
 .zc-more {
   display: inline-block;
