@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ZeroCode 首次安装操作版装配线。
+"""造坞首次安装操作版装配线。
 
 narration.md + plan.json → edge-tts 旁白与句级 VTT → 分段变速画面 → ASS 字幕与倍速角标 → 成片。
 口径见 docs/adr/0074：音频是主时间轴，等待最高 3×，关键操作回原速，长等待用等待卡。
@@ -175,7 +175,7 @@ def card_png(path, heading, lines, revealed, kind="title"):
                 break
             dr.text((200, y), ln, font=body, fill=(158, 174, 194))
             y += 64
-        dr.text((200, H - 120), "ZeroCode · 开源 AI 应用工厂 · 首次安装操作版", font=small, fill=(86, 100, 120))
+        dr.text((200, H - 120), "造坞 · 开源 AI 应用工厂 · 首次安装操作版", font=small, fill=(86, 100, 120))
     elif kind == "chapter":
         dr.rectangle([150, 300, 162, 300 + 40 * min(revealed, 2)], fill=(58, 134, 255))
         dr.text((200, 286), heading, font=head, fill=(240, 244, 250))
@@ -185,7 +185,7 @@ def card_png(path, heading, lines, revealed, kind="title"):
                 break
             dr.text((200, y), ln, font=body, fill=(158, 174, 194))
             y += 64
-        dr.text((200, H - 120), "ZeroCode · 首次安装操作版", font=small, fill=(86, 100, 120))
+        dr.text((200, H - 120), "造坞 · 首次安装操作版", font=small, fill=(86, 100, 120))
     else:
         dr.rectangle([150, 300, 162, 300 + 40 * min(revealed, 4)], fill=(255, 210, 74))
         dr.text((200, 286), heading, font=head, fill=(240, 244, 250))
@@ -363,7 +363,7 @@ def do_render():
                 if it["stage"] == "chapter":
                     head = f"{it.get('chapter', '')} · {it.get('chapterTitle', '')}"
                 else:
-                    head = {"title": "ZeroCode 首次安装操作版", "outro": "装完了，还差三件事"}[it["stage"]]
+                    head = {"title": "造坞首次安装操作版", "outro": "装完了，还差三件事"}[it["stage"]]
                 body = acts[r["id"]]["lines"]
                 for k, (s, e, _b) in enumerate(cues):
                     png = WORK / f"{r['id']}_{i:02d}_{k}.png"

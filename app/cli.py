@@ -46,7 +46,7 @@ async def _amain(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m app.cli", description="zerocode 运维命令")
+    parser = argparse.ArgumentParser(prog="python -m app.cli", description="造坞运维命令")
     sub = parser.add_subparsers(dest="command", required=True)
     p_reset = sub.add_parser("reset-password", help="按昵称重置登录口令")
     p_reset.add_argument("nickname")

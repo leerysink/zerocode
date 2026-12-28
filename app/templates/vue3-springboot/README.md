@@ -1,6 +1,6 @@
 # {{APP_NAME}}（{{SLUG}}）
 
-zerocode 大型应用（Vue3 + Spring Boot 3.2.5 管理后台），自带登录 / 部门 / 用户 / 角色 / 菜单 / 字典 /
+造坞大型应用（Vue3 + Spring Boot 3.2.5 管理后台），自带登录 / 部门 / 用户 / 角色 / 菜单 / 字典 /
 操作日志 / 登录日志全套 RBAC 基座，业务页面在这套基座上往上加。
 
 - 本机访问（dev 预览）：http://localhost:{{DEV_PORT}}
@@ -31,7 +31,7 @@ zerocode 大型应用（Vue3 + Spring Boot 3.2.5 管理后台），自带登录 
 - `backend/` — Spring Boot 3.2.5，包名固定 `com.zerocode.app`
 - `schema/schema.sql` — **结构真相**（声明式目标态，每次预览/发布前全量重放）→ 细则见 `schema/README.md`
 - `sqlchange/` — **数据轨**（幂等种子与回填，一经应用不得回改）→ 细则见 `sqlchange/README.md`
-- `deploy/` 与 `app.json` — 由 zerocode 平台生成与管理，请勿手改
+- `deploy/` 与 `app.json` — 由造坞平台生成与管理，请勿手改
 
 ## 三条最容易踩的规矩
 

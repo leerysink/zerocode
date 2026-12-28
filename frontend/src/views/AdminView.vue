@@ -409,7 +409,7 @@ async function refreshActive () {
           <div class="zc-panel zc-admin-panel zc-im-panel" data-test="admin-im-channels">
             <h3 class="zc-group-title">IM 渠道</h3>
             <p class="zc-im-note">
-              群内 @ 机器人提问/指派 → ZeroCode Agent 在应用的专用会话里执行 → 最终回答回到群里，
+              群内 @ 机器人提问/指派 → 造坞 Agent 在应用的专用会话里执行 → 最终回答回到群里，
               并私聊指派人完整汇报（含自评待确认）。
               渠道<b>默认关闭</b>；凭据只写不读，留空表示不改。外部客户群仅飞书可用。
             </p>

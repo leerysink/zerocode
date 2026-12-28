@@ -93,7 +93,7 @@ function openSession(s) {
         </svg>
       </div>
       <h1 class="zc-home-title">把想法变成应用</h1>
-      <p class="zc-home-sub">在 <b>zerocode</b>，用一句话描述你的应用</p>
+      <p class="zc-home-sub">在<b>造坞</b>，用一句话描述你的应用</p>
     </header>
 
     <section class="zc-panel zc-home-card" data-test="home-activity">

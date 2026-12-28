@@ -210,7 +210,7 @@ async function doDelete() {
           />
         </svg>
       </span>
-      <span class="zc-logo-text">zerocode</span>
+      <span class="zc-logo-text">造坞</span>
     </div>
     <a-button type="primary" block class="zc-new-btn" @click="showNew = true">＋ 新会话</a-button>
     <div ref="groupsEl" class="zc-groups">

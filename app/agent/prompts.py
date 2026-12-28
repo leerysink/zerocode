@@ -17,7 +17,7 @@ def build_system_prompt(root: str, date: str, app_contract: str | None = None,
                        skills: list[dict] | None = None, preview: str | None = None,
                        clarify: str | None = None) -> str:
     text = (
-        f"你是 zerocode 编程助手，运行在本地 Web 应用中。今天是 {date}。\n"
+        f"你是造坞编程助手，运行在本地 Web 应用中。今天是 {date}。\n"
         f"当前工作区根目录：{root}\n"
         "规则：\n"
         "1. 所有文件操作必须使用提供的工具，路径一律为相对该根目录的相对路径。\n"

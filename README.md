@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="frontend/public/favicon.svg" width="60" height="58" alt="ZeroCode Logo" />
+<img src="frontend/public/favicon.svg" width="60" height="58" alt="造坞 Logo" />
 
-# ZeroCode
+# 造坞
 
 **团队级私有化 AI 软件交付平台**  
 从一句话生成、既有工程纳管、IM 群协同，到多端预览、失败自动回退与独立实例分发
@@ -33,19 +33,19 @@
 > **免安装在线体验**：直达 **[公共演示站](http://159.75.185.70:8100/)**（账号 `tsadmin` / 口令 `tsadmin`；共享环境请勿删除存量应用与会话，数据定期重置）。想先花一分半钟建立整体印象，可看 **[B 站功能速览（01:29）](https://www.bilibili.com/video/BV1Nkyxz1EYK/)**，后续演示持续更新在 **[UP 主空间](https://space.bilibili.com/597875241)**。
 
 <div align="center">
-  <img src="docs/images/interface-map.png" width="98%" alt="ZeroCode 三栏控制台全景" />
+  <img src="docs/images/interface-map.png" width="98%" alt="造坞三栏控制台全景" />
   <p><sub><b>三栏一体控制台</b>：左侧管理多应用会话 · 中间由 Agent 完成编码、数据库断言与浏览器真机验收 · 右侧实时查看文件树、Diff 变更与工作区记忆</sub></p>
 </div>
 
 ---
 
-## 为什么选择 ZeroCode
+## 为什么选择造坞
 
 成熟的 AI 编程工具擅长把代码写出来，但环境供给、数据库迁移、预览联调、发布回滚与多租户分发仍卡在交付最后一公里。
 
-ZeroCode 把 Agent 装进一套**完全运行在你自己服务器上**的软件交付流水线：业务成员可通过对话直接交付可用系统，研发团队可导入存量多服务工程并在 IM 群内协同演进。整套平台唯一出网的动作是调用你配置的模型 API，生成产物均为标准前后端源码，无专有 DSL 锁定，随时打包带走。
+造坞把 Agent 装进一套**完全运行在你自己服务器上**的软件交付流水线：业务成员可通过对话直接交付可用系统，研发团队可导入存量多服务工程并在 IM 群内协同演进。整套平台唯一出网的动作是调用你配置的模型 API，生成产物均为标准前后端源码，无专有 DSL 锁定，随时打包带走。
 
-| 交付环节 | 纯编码 Agent / 传统低代码 | ZeroCode 全链路交付 |
+| 交付环节 | 纯编码 Agent / 传统低代码 | 造坞全链路交付 |
 | :--- | :--- | :--- |
 | **工程起点** | 仅从零生成代码片段，或锁死黑盒低代码配置 | **五档标准工程模板 + 上传 ZIP 纳管既有项目**，产物均为可独立维护的标准源码 |
 | **需求与写盘** | 模糊需求直接盲写，易误改本地工作区 | **首轮澄清门禁**（带推荐项选择题）+ **逐文件 Diff 确认落盘** + 单路径随时回滚 |
@@ -108,7 +108,7 @@ ZeroCode 把 Agent 装进一套**完全运行在你自己服务器上**的软件
 - **免重构秒级回滚**：按 `keep-5` 保留历史版本镜像与结构快照，发布历史页点击回滚即刻切回旧版，无需重跑构建。
 
 <div align="center">
-  <img src="docs/images/release-pipeline.png" width="96%" alt="ZeroCode 七步发布流水线与失败自动回退机制" />
+  <img src="docs/images/release-pipeline.png" width="96%" alt="造坞七步发布流水线与失败自动回退机制" />
 </div>
 
 ### 4. 应用共享与应用商店：一次开发，全团队独立实例复用
@@ -256,7 +256,7 @@ cd build-output && bash deploy.sh
 
 <div align="center">
 
-**ZeroCode — 把 AI 写代码变成可预览、可回退、可协同的软件交付流水线**
+**造坞 — 把 AI 写代码变成可预览、可回退、可协同的软件交付流水线**
 
 [官方网站](https://www.leerysink.com) · [Gitee 主仓](https://gitee.com/leerys/zerocode.git) · [GitHub 镜像](https://github.com/leerysink/zerocode) · [B 站视频空间](https://space.bilibili.com/597875241)
 

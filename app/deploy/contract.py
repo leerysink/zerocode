@@ -228,7 +228,7 @@ def _build_imported_contract(meta: dict) -> str:
         "`CREATE INDEX IF NOT EXISTS`）——写进 `dev/` 会让线上缺表。")
 
     return (
-        f"\n\n【应用契约】当前工作区是 zerocode **导入的外部项目**「{meta.get('name')}」"
+        f"\n\n【应用契约】当前工作区是造坞**导入的外部项目**「{meta.get('name')}」"
         f"（{meta.get('slug')}；服务：{names}；dev 预览端口 {ports.get('dev')}）。\n"
         "1) 这是别人写好的工程，不是平台生成的脚手架：技术栈、目录结构、UI 库、代码风格"
         "**一律以项目现状为准**。不要引入平台的页面规范、后台基座、菜单/权限表或目录约定；"
@@ -285,7 +285,7 @@ def build_app_contract(root: Path) -> str | None:
             health = {}
         no_db = stack in _NO_DB_STACKS
         return (
-            f"\n\n【应用契约】当前工作区是 zerocode 应用工程「{meta.get('name')}」（{meta.get('slug')}，"
+            f"\n\n【应用契约】当前工作区是造坞应用工程「{meta.get('name')}」（{meta.get('slug')}，"
             f"{STACK_LABEL.get(stack, stack)}，dev 预览端口 {ports.get('dev')}）。\n"
             # 库事实对 static 不注入：纯前端够不着 PG，列出库名只会邀请模型去设计「假装能连库」的前端
             + ("" if no_db else _db_facts(meta.get("database"))) +

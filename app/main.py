@@ -181,7 +181,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
     from app.api.config_api import router as config_router
     from app.api import workspaces, sessions, files, models
     from app.api.ws import router as ws_router
-    app = FastAPI(title="zerocode", lifespan=lifespan)
+    app = FastAPI(title="造坞", lifespan=lifespan)
     # 控制台由本进程直接托管（不起 nginx），消息接口的大会话首包可达 ~1 MB；没有这层压缩，
     # 公网上就是原样传输。全仓无 SSE/StreamingResponse，压缩不存在缓冲流式响应的风险。
     from fastapi.middleware.gzip import GZipMiddleware

@@ -109,13 +109,13 @@ function handleEvent(ev) {
   if (ev.type === 'migrate_result') {
     if ((ev.env || 'dev') !== env.value) return      // 另一侧库的迁移结果不属于当前段
     push([{ seq: 0, ts: new Date().toISOString(), source: 'platform', service: '平台',
-            line: `[zerocode] ${ev.ok ? '✓' : '✗'} 迁移${ev.ok ? '成功' : '失败'}（${ev.env || 'dev'}）` }])
+            line: `[造坞] ${ev.ok ? '✓' : '✗'} 迁移${ev.ok ? '成功' : '失败'}（${ev.env || 'dev'}）` }])
     return
   }
   if (ev.type === 'dev_reset_result') {
     if (env.value !== 'dev') return                  // 重建 dev 库是 dev 专属动作
     push([{ seq: 0, ts: new Date().toISOString(), source: 'platform', service: '平台',
-            line: `[zerocode] ${ev.ok ? '✓' : '✗'} dev 库重建${ev.ok ? '完成' : '失败'}（${ev.env || 'dev'}）` }])
+            line: `[造坞] ${ev.ok ? '✓' : '✗'} dev 库重建${ev.ok ? '完成' : '失败'}（${ev.env || 'dev'}）` }])
     return
   }
   const row = rowFromEvent(ev, undefined, env.value)

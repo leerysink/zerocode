@@ -1649,7 +1649,7 @@ def pv_seams(monkeypatch):
         await eng._set_status(sf_, app["id"], "running")
         if notify:
             notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
-                               "line": "[zerocode] ✓ 预览已就绪"})
+                               "line": "[造坞] ✓ 预览已就绪"})
         return {"status": "running"}
 
     monkeypatch.setattr(eng, "preflight_docker", preflight_ok)
@@ -1891,7 +1891,7 @@ async def test_tool_progress_arrives_before_tool_result(test_engine, tmp_path, p
     assert "tool_progress" in types
     assert types.index("tool_progress") < types.index("tool_result")
     prog = next(e for e in rec.events if e["type"] == "tool_progress")
-    assert prog["name"] == "preview_restart" and prog["line"].startswith("[zerocode]")
+    assert prog["name"] == "preview_restart" and prog["line"].startswith("[造坞]")
 
 
 @pytest.mark.asyncio

@@ -69,7 +69,7 @@ describe('ChatHome 头部与活动热力图', () => {
     const { wrapper } = mountHome()
     expect(wrapper.find('.zc-home-art svg').exists()).toBe(true)
     expect(wrapper.find('.zc-home-title').text()).toBe('把想法变成应用')
-    expect(wrapper.find('.zc-home-sub').text()).toBe('在 zerocode，用一句话描述你的应用')
+    expect(wrapper.find('.zc-home-sub').text()).toBe('在造坞，用一句话描述你的应用')
   })
 
   it('默认「会话」页签：摘要与会话热力图格子按当年会话计数', () => {

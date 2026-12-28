@@ -12,7 +12,7 @@
       </div>
       <div class="grid-floor"></div>
       <div class="noise"></div>
-      <div class="edge-word">ZEROCODE</div>
+      <div class="edge-word">造坞</div>
     </div>
 
     <!-- ===== 左侧：品牌叙事 + 生成终端 ===== -->
@@ -24,7 +24,7 @@
             <rect x="17" y="17" width="12" height="12" rx="3" fill="#5b7a9d" />
             <rect x="10" y="3" width="12" height="12" rx="3" fill="#f5b04c" />
           </svg>
-          <span class="brand-word">zerocode</span>
+          <span class="brand-word">造坞</span>
         </div>
         <span class="brand-tag">私有部署 · 数据自主可控</span>
       </header>
@@ -38,13 +38,13 @@
         </div>
         <p class="hero-kicker">ZERO → ONE</p>
         <h1 class="hero-title">一句话，<br />从 <span class="zero">0</span> 到 <span class="one">1</span>。</h1>
-        <p class="hero-sub">描述你想要的东西，zerocode 负责生成、部署、上线。<br />不写一行代码，你的想法直接变成能用的应用。</p>
+        <p class="hero-sub">描述你想要的东西，造坞负责生成、部署、上线。<br />不写一行代码，你的想法直接变成能用的应用。</p>
       </div>
 
       <div class="terminal">
         <div class="term-bar">
           <span class="term-dot r"></span><span class="term-dot y"></span><span class="term-dot g"></span>
-          <span class="term-title">zerocode · 生成实录</span>
+          <span class="term-title">造坞 · 生成实录</span>
           <span class="term-live-flag" :class="{ on: termLive }">{{ termLive ? 'LIVE' : 'BUILDING' }}</span>
         </div>
         <div class="term-body">
@@ -56,7 +56,7 @@
             </div>
           </div>
           <div class="term-url" :class="{ show: termLive }">
-            <i></i>已上线 · booking.zerocode.app
+            <i></i>已上线 · booking.zaowu.app
           </div>
         </div>
       </div>
@@ -111,7 +111,7 @@
 
         <p class="card-foot">{{ mode === 'login' ? (requireInvite ? '还没有账号？注册需要邀请码。' : '还没有账号？切到「注册」即可创建。') : '已有账号？切到「登录」直接进入。' }}</p>
       </div>
-      <p class="side-foot">zerocode · 让每个人都能构建应用</p>
+      <p class="side-foot">造坞 · 让每个人都能构建应用</p>
     </main>
   </div>
 </template>

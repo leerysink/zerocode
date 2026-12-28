@@ -27,7 +27,7 @@ from app.services import attachment_service as att_service
 
 logger = logging.getLogger(__name__)
 
-UNBOUND_DM_HINT = ("该账号尚未绑定 ZeroCode 平台账号：请在平台「设置 → IM 绑定」生成绑定码，"
+UNBOUND_DM_HINT = ("该账号尚未绑定造坞平台账号：请在平台「设置 → IM 绑定」生成绑定码，"
                    "再私聊我发送「绑定 <码>」。")
 UNBOUND_GROUP_HINT = "本群尚未绑定应用，群 ID：{chat_id}（渠道：{channel}）。请在应用页「IM 群绑定」填入该 ID。"
 BOUND_DM_HINT = "请到已绑定的群里 @ 我指派任务；收到汇报后可直接在这里回复继续。"
@@ -153,7 +153,7 @@ async def consume_bind_code(sf, *, channel: str, im_user_id: str, code: str,
                                     {"a": actor_id})).scalar()
         await s.commit()
     label = CHANNEL_LABELS.get(channel, channel)
-    return f"绑定成功：当前 {label} 账号已绑定 ZeroCode 平台账号「{nickname}」。"
+    return f"绑定成功：当前 {label} 账号已绑定造坞平台账号「{nickname}」。"
 
 
 async def handle_inbound(app_state, hub, manager, msg: InboundMessage) -> None:
@@ -767,7 +767,7 @@ def _compose_report(content: str, ctx: dict) -> str:
     if ctx.get("app_name"):
         head += f"\n【应用：{ctx['app_name']}】"
     tail = ("——\n以上为 Agent 自评（改动摘要与验证证据取自本轮最终回复），是否达到客户要求请由你确认；"
-            "未自动发布，上线请在 ZeroCode 平台确认发布。")
+            "未自动发布，上线请在造坞平台确认发布。")
     if ctx.get("limited"):
         tail += "\n（群聊上下文受限：未能读取最近 N 条群消息）"
     return f"{head}\n{(content or '').strip()}\n{tail}"

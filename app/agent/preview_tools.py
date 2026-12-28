@@ -24,7 +24,7 @@ from app.services.memory_service import redact_sensitive
 
 logger = logging.getLogger(__name__)
 
-STEP_PREFIX = engine.LOG_PREFIX        # "[zerocode]"：只有平台步骤行进聊天进度流
+STEP_PREFIX = engine.LOG_PREFIX        # "[造坞]"：只有平台步骤行进聊天进度流
 DEFAULT_WAIT_SECONDS = 240             # agent.preview_wait_seconds 的代码默认值
 WAIT_SECONDS_MAX = 900
 DEFAULT_LOG_LINES = 80                 # agent.preview_log_lines
@@ -276,7 +276,7 @@ async def _drain_progress(ctx, q, last_emit: float, seen: list[str],
     `flush=True` 只用在任务结束后的那一次收尾：节流的意义是「等待期间不把聊天刷成日志流」，
     而任务已经结束了，再把这一批里除最新一条之外的步骤行丢掉，用户看到的流程就断在半路
     （引擎常把「→ 迁移」「预览状态：starting」在同一瞬间连发，落在同一次排空里）。
-    收尾仍限 `RESTART_LOG_LINES` 条——与结果里 `logs` 的行数同口径，几十条 `[zerocode]` 行
+    收尾仍限 `RESTART_LOG_LINES` 条——与结果里 `logs` 的行数同口径，几十条 `[造坞]` 行
     攒在一次排空里时，结束瞬间不该把它们全灌进聊天。
     """
     if q is None:

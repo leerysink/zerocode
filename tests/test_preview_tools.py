@@ -361,7 +361,7 @@ async def test_logs_merges_platform_and_container_lines(sf, tmp_path, monkeypatc
     wid = await _mk_workspace(sf, str(tmp_path / "l1"))
     aid = await _mk_app(sf, wid, "pvlog", dev_port=8257, prod_port=8256)
     hub = DeployHub()
-    hub.publish(aid, {"app_id": aid, "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
+    hub.publish(aid, {"app_id": aid, "type": "runtime_log", "env": "dev", "line": "[造坞] ✓ 预览已就绪"})
     captured = {}
 
     async def fake_collect(session_factory, app, h, env, *, tail=200, since_seq=0, container_timeout=60):
@@ -369,7 +369,7 @@ async def test_logs_merges_platform_and_container_lines(sf, tmp_path, monkeypatc
         return {"lines": [{"source": "container", "service": "backend",
                            "ts": "2026-10-29T10:00:02+08:00", "line": "Uvicorn running"},
                           {"source": "platform", "service": "平台",
-                           "ts": "2026-10-29T10:00:03+08:00", "line": "[zerocode] ✓ 预览已就绪"}],
+                           "ts": "2026-10-29T10:00:03+08:00", "line": "[造坞] ✓ 预览已就绪"}],
                 "note": "", "status": "running", "url": "http://x", "last_seq": 1}
 
     monkeypatch.setattr(pt, "collect_runtime_logs", fake_collect)
@@ -706,7 +706,7 @@ async def test_task_failure_is_shaped_with_status_and_logs(stopped_app, sf, monk
 
     async def boom(sf_, app, notify=None):
         notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
-                           "line": "[zerocode] ✗ 迁移失败，dev 栈不启动"})
+                           "line": "[造坞] ✗ 迁移失败，dev 栈不启动"})
         await eng._set_status(sf_, app["id"], "error")
         raise DeployError("dev 迁移失败（sqlrunner 退出码 1），详情见迁移日志")
 
@@ -866,11 +866,11 @@ async def test_progress_forwards_only_step_lines_and_status_changes(
 
     async def with_steps(sf_, app, notify=None):
         notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
-                           "line": "[zerocode] → 执行 sqlchange 迁移（dev 库 pv_dev）"})
+                           "line": "[造坞] → 执行 sqlchange 迁移（dev 库 pv_dev）"})
         notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev", "line": "Collecting fastapi==0.115"})
         notify(app["id"], {"app_id": app["id"], "type": "dev_status", "status": "starting"})
         await eng._set_status(sf_, app["id"], "running")
-        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev", "line": "[zerocode] ✓ 预览已就绪"})
+        notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev", "line": "[造坞] ✓ 预览已就绪"})
         return {"status": "running"}
 
     monkeypatch.setattr(eng, "start_dev", with_steps)
@@ -946,7 +946,7 @@ async def test_restart_unsubscribes_the_hub_on_every_exit_path(
 
     async def success(sf_, app, notify=None):
         notify(app["id"], {"app_id": app["id"], "type": "runtime_log", "env": "dev",
-                           "line": "[zerocode] ✓ 预览已就绪"})
+                           "line": "[造坞] ✓ 预览已就绪"})
         await eng._set_status(sf_, app["id"], "running")
         return {"status": "running"}
 

@@ -205,7 +205,7 @@ async def _notify(notify, app_id, event) -> None:
         notify(app_id, {"app_id": app_id, **event})
 
 
-LOG_PREFIX = "[zerocode]"
+LOG_PREFIX = "[造坞]"
 
 
 async def _step(app_id, notify, message: str, *, since: float | None = None,
