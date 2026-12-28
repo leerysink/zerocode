@@ -16,13 +16,16 @@
 </p>
 
 <p>
-  <a href="https://www.leerysink.com"><b>官方网站</b></a> ·
-  <a href="http://159.75.185.70:8100/"><b>在线演示站</b></a> ·
-  <a href="https://www.bilibili.com/video/BV1Nkyxz1EYK/"><b>90s 视频速览</b></a> ·
-  <a href="#核心闭环"><b>核心闭环</b></a> ·
-  <a href="#进阶场景"><b>老项目纳管与 IM 协同</b></a> ·
-  <a href="#快速上手"><b>快速上手</b></a> ·
-  <a href="README-tech.md"><b>技术架构与部署</b></a>
+  <a href="https://www.leerysink.com"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9%E7%BD%91%E7%AB%99%20%E2%86%97-4f46e5?style=for-the-badge" alt="官方网站" /></a>
+  <a href="http://159.75.185.70:8100/"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%BC%94%E7%A4%BA%E7%AB%99%20%E2%86%97-0284c7?style=for-the-badge" alt="在线演示站" /></a>
+  <a href="https://www.bilibili.com/video/BV1Nkyxz1EYK/"><img src="https://img.shields.io/badge/90s_%E8%A7%86%E9%A2%91%E9%80%9F%E8%A7%88%20%E2%86%97-fb7299?style=for-the-badge&amp;logo=bilibili&amp;logoColor=white" alt="90s 视频速览" /></a>
+  <a href="README-tech.md"><img src="https://img.shields.io/badge/%E6%8A%80%E6%9C%AF%E6%9E%B6%E6%9E%84%E4%B8%8E%E9%83%A8%E7%BD%B2%20%E2%86%92-0f766e?style=for-the-badge&amp;logo=docker&amp;logoColor=white" alt="技术架构与部署" /></a>
+</p>
+
+<p>
+  <a href="#核心闭环"><img src="https://img.shields.io/badge/%E6%A0%B8%E5%BF%83%E9%97%AD%E7%8E%AF%20%E2%86%93-2563eb?style=for-the-badge" alt="核心闭环" /></a>
+  <a href="#进阶场景"><img src="https://img.shields.io/badge/%E8%80%81%E9%A1%B9%E7%9B%AE%E7%BA%B3%E7%AE%A1%E4%B8%8E%20IM%20%E5%8D%8F%E5%90%8C%20%E2%86%93-2563eb?style=for-the-badge" alt="老项目纳管与 IM 协同" /></a>
+  <a href="#快速上手"><img src="https://img.shields.io/badge/%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B%20%E2%86%93-2563eb?style=for-the-badge" alt="快速上手" /></a>
 </p>
 
 </div>
