@@ -27,8 +27,9 @@ const {
 } = useChatSidePanels({ fixedLeft: NAV_RAIL_WIDTH })
 onMounted(() => store.loadWorkspaces())
 
-// 角色以 GET /workspaces 带回的 role 为准：刷新页面/直接开链接也判得出只读，不靠「从哪点进来」
-const isCollaborator = computed(() => store.currentWorkspaceRole === 'collaborator')
+// 会话级只读以服务端下发的 access 为准（ADR-0102）：被共享者看所有者会话才只读旁观，
+// 看自己创建的独立会话与所有者一样可输入/停止/作答。
+const watchOnly = computed(() => store.currentSessionWatchOnly)
 
 // 提示留一小段再跳：会话此刻已不可读，早跳只会让 toast 一帧都看不清
 watch(() => store.shareRevoked, (v) => {
@@ -64,7 +65,7 @@ watch(() => store.shareRevoked, (v) => {
       />
       <TodoBar v-if="store.todoList.length" :todos="store.todoList" />
       <!-- 只读旁观：不渲染输入区，就没有发送/停止/压缩/切模型/附件入口 -->
-      <div v-if="isCollaborator" class="zc-readonly-bar">共享旁观 · 只读（等待所有者操作）</div>
+      <div v-if="watchOnly" class="zc-readonly-bar">共享旁观 · 只读（等待所有者操作）</div>
       <!-- 发送决策在 chat store（被拦时保留输入框文本 + 给 hint），故不再冒泡 send -->
       <ChatInput v-else :running="store.running" @cancel="store.cancel" />
     </a-layout>
@@ -73,7 +74,8 @@ watch(() => store.shareRevoked, (v) => {
       :workspace-id="store.currentWorkspaceId"
       :width="rightWidth"
       :collapsed="rightCollapsed"
-      :read-only="isCollaborator"
+      :read-only="watchOnly"
+      :can-open-folder="store.currentWorkspaceRole === 'owner'"
     />
     <SidePanelHandle
       v-if="store.currentWorkspaceId"

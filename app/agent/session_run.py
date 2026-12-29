@@ -21,16 +21,20 @@ from app.services import attachment_service
 from app.services import config_service
 
 
-async def config_getter_for(app_state, session_id: int):
-    """会话级配置读取（用户视图）：经 workspace 取 owner，llm.* 读自己的/回落全局。
+async def config_getter_for(app_state, session_id: int,
+                            speaker_user_id: int | None = None):
+    """会话级配置读取（用户视图）：按本轮发言账号读 llm.*（缺省 = 工作区所有者，IM 同旧行为）。
 
     预览工具的平台级默认值也在这里 setdefault（与抽取前 ws 内同一份 DEFAULT_* 字面量）。
     """
     async with app_state.session_factory() as s:
-        uid = (await s.execute(_sql(
-            "SELECT w.owner_user_id FROM chat_session cs "
-            "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id=:i"),
-            {"i": session_id})).scalar()
+        if speaker_user_id is None:
+            uid = (await s.execute(_sql(
+                "SELECT w.owner_user_id FROM chat_session cs "
+                "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id=:i"),
+                {"i": session_id})).scalar()
+        else:
+            uid = speaker_user_id
         cfg = await config_service.get_all(s, owner_user_id=uid)
     cfg.setdefault("agent.preview_wait_seconds", DEFAULT_WAIT_SECONDS)
     cfg.setdefault("agent.preview_log_lines", DEFAULT_LOG_LINES)
@@ -55,7 +59,8 @@ def _reject(message: str, running: bool) -> dict:
 
 async def deliver_user_message(app_state, hub, session_id: int, text,
                                *, attachment_ids=None, client_msg_id=None,
-                               read_only: bool = False) -> dict:
+                               read_only: bool = False,
+                               speaker_user_id: int | None = None) -> dict:
     """投递一条用户消息（文本；可选附件）。
 
     返回 `{"status": "started"|"queued"|"rejected"|"ignored", ...}`：
@@ -66,6 +71,8 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
 
     `read_only=True`（IM 群内问答，规格 2026-12-17-im-group-qa）：运行中一律 rejected、不入队 steering，
     并透传给 run_session_task 走只读工具面。
+    `speaker_user_id`（ADR-0102）：本轮发言账号，模型/技能/embedding 按它解析；
+    WS 传当前连接账号，IM 不传 = 回落工作区所有者（现状不变）。
     """
     text_ = (text or "").strip()
     attachment_ids = list(attachment_ids or [])
@@ -88,7 +95,7 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
             has_image = any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
             if has_image and hub.run_vision.get(session_id) is not True:
                 return _reject("当前模型不支持图片输入，请切换支持视觉的模型", True)
-        cfg_now = await config_getter_for(app_state, session_id)
+        cfg_now = await config_getter_for(app_state, session_id, speaker_user_id)
         cap = int(cfg_now.get("agent.steering_queue_max", 20) or 20)
         item = {"content": text_, "attachment_ids": attachment_ids,
                 "client_msg_id": client_msg_id}
@@ -109,8 +116,9 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
             except attachment_service.AttachmentError as e:
                 hub.running.discard(session_id)
                 return _reject(str(e), False)
-            cfg_now = await config_getter_for(app_state, session_id)
-            model_cfg = await resolve_model(app_state.session_factory, session_id, cfg_now)
+            cfg_now = await config_getter_for(app_state, session_id, speaker_user_id)
+            model_cfg = await resolve_model(app_state.session_factory, session_id, cfg_now,
+                                            speaker_user_id=speaker_user_id)
             if (any(r["kind"] == attachment_service.KIND_IMAGE for r in bound)
                     and not model_cfg.get("supports_vision")):
                 hub.running.discard(session_id)
@@ -121,13 +129,15 @@ async def deliver_user_message(app_state, hub, session_id: int, text,
 
     task = asyncio.create_task(run_session_task(
         app_state, hub, session_id, text_, attachment_ids,
-        cfg_now=cfg_now, model_cfg=model_cfg, read_only=read_only))
+        cfg_now=cfg_now, model_cfg=model_cfg, read_only=read_only,
+        speaker_user_id=speaker_user_id))
     return {"status": "started", "task": task}
 
 
 async def run_session_task(app_state, hub, session_id: int, user_text: str,
                            attachment_ids: list[int], *,
-                           cfg_now=None, model_cfg=None, read_only: bool = False):
+                           cfg_now=None, model_cfg=None, read_only: bool = False,
+                           speaker_user_id: int | None = None):
     """一轮 Agent run 的完整生命周期（与抽取前 ws.run_task 逐字等价）。"""
     hub.running.add(session_id)
     hub.last_outcome.pop(session_id, None)
@@ -138,14 +148,16 @@ async def run_session_task(app_state, hub, session_id: int, user_text: str,
     runner = None
     try:
         async with app_state.session_factory() as s:
-            await s.execute(_sql(
-                "UPDATE chat_session SET status='running', updated_at=now() WHERE id=:i"),
-                {"i": session_id})
+            ws_id = (await s.execute(_sql(
+                "UPDATE chat_session SET status='running', updated_at=now() WHERE id=:i "
+                "RETURNING workspace_id"), {"i": session_id})).scalar()
             await s.commit()
+        hub.set_run(session_id, workspace_id=ws_id, speaker_user_id=speaker_user_id)
         if cfg_now is None:
-            cfg_now = await config_getter_for(app_state, session_id)
+            cfg_now = await config_getter_for(app_state, session_id, speaker_user_id)
         if model_cfg is None:
-            model_cfg = await resolve_model(app_state.session_factory, session_id, cfg_now)
+            model_cfg = await resolve_model(app_state.session_factory, session_id, cfg_now,
+                                            speaker_user_id=speaker_user_id)
         hub.run_vision[session_id] = bool(model_cfg.get("supports_vision"))
         llm = llm_factory_for(app_state, cfg_now, model_cfg)
 
@@ -153,14 +165,15 @@ async def run_session_task(app_state, hub, session_id: int, user_text: str,
             await hub.emit_event(session_id, event)
 
         runner = AgentRunner(app_state.session_factory, llm,
-                             lambda: config_getter_for(app_state, session_id),
+                             lambda: config_getter_for(app_state, session_id, speaker_user_id),
                              send, hub.ask, hub.confirm,
                              hub.pop_pending,
                              deploy_hub=app_state.deploy_hub,
                              dev_tasks=app_state.dev_tasks,
                              model_cfg=model_cfg,
                              clarify_waived=hub.clarify_waived,
-                             read_only=read_only)
+                             read_only=read_only,
+                             speaker_user_id=speaker_user_id)
         await runner.run(session_id, user_text, cancel, attachment_ids=attachment_ids)
     finally:
         if runner is not None:
@@ -172,3 +185,4 @@ async def run_session_task(app_state, hub, session_id: int, user_text: str,
         hub.clear_subruns(session_id)
         hub.running.discard(session_id)
         hub.cancel_events.pop(session_id, None)
+        hub.clear_run(session_id)

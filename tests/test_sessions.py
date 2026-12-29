@@ -207,7 +207,10 @@ async def test_sessions_batch_groups_by_workspace_and_orders(client):
     assert [x["id"] for x in body[str(w2["id"])]] == [other["id"]]
     assert body[str(empty["id"])] == []
     assert set(body[str(w1["id"])][0]) == {
-        "id", "workspace_id", "title", "status", "created_at", "updated_at"}
+        "id", "workspace_id", "title", "status", "created_at", "updated_at",
+        "created_by", "access"}
+    assert body[str(w1["id"])][0]["access"] == "full"
+    assert body[str(w1["id"])][0]["created_by"] is not None
     assert (await client.get("/api/sessions/batch")).json() == {}
     assert (await client.get("/api/sessions/batch",
                               params={"workspace_ids": "abc"})).status_code == 400

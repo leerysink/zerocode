@@ -353,12 +353,12 @@ describe('FilePanel 变更记录的查看具体入口', () => {
   })
 })
 
-describe('FilePanel 共享只读（Ticket 007）', () => {
-  it('只读：隐藏「打开文件夹」与记忆页签，文件预览仍可用', async () => {
-    const wrapper = await mountPanel('auto', [], { readOnly: true })
+describe('FilePanel 共享权限（ADR-0102）', () => {
+  it('被共享者（canOpenFolder=false）：隐藏「打开文件夹」，记忆页签仍可见，文件树可用', async () => {
+    const wrapper = await mountPanel('auto', [], { readOnly: false, canOpenFolder: false })
     const labels = wrapper.findAll('.zc-fp-toolbar')[0].findAll('button').map((b) => b.text().trim())
     expect(labels).toEqual(['刷新'])
-    expect(wrapper.find('.stub-memory').exists()).toBe(false)
+    expect(wrapper.find('.stub-memory').exists()).toBe(true)
     expect(tree).toHaveBeenCalledWith(7)
   })
 

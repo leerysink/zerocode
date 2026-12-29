@@ -452,12 +452,15 @@ export const useChatStore = defineStore('chat', {
     pendingOutbox: {}, // client_msg_id -> {sessionId, text, attachments}：未被后端确认的乐观消息
     retrying: false, // retry 重传中：防止连点并发重复上传
     shareRevoked: false, // 旁观中共享被撤销/自行退出（Ticket 010）：视图提示并回应用页
+    currentSessionAccess: null, // 会话级权限（服务端下发）：full=全权，watch=只读旁观（ADR-0102）
   }),
   getters: {
     // 当前会话所属工作区的角色（GET /workspaces 带回，规格 §5.3）：只读旁观据此收口交互。
     // 列表未加载时给 null——渲染按所有者放行，写操作仍由后端兜底。
     currentWorkspaceRole: (state) =>
       state.workspaces.find((w) => w.id === state.currentWorkspaceId)?.role || null,
+    // 会话级只读判定：以服务端下发的 access 为准（ADR-0102），不再拿工作区角色猜。
+    currentSessionWatchOnly: (state) => state.currentSessionAccess === 'watch',
   },
   actions: {
     async loadWorkspaces() {
@@ -478,6 +481,8 @@ export const useChatStore = defineStore('chat', {
       this._resetOpenState()
       // 缓存命中就立刻摆出来、不显加载态；未命中则清空残余，让「旧内容在等」不再发生
       const cached = this.sessionCache[id]
+      const known = Object.values(this.sessionsByWs || {}).flat().find((x) => x.id === id)
+      this.currentSessionAccess = cached?.access ?? known?.access ?? null
       this.messages = cached ? cached.messages : []
       this.todoList = cached ? cached.todoList : []
       this.currentModelId = cached ? cached.currentModelId : null
@@ -511,6 +516,7 @@ export const useChatStore = defineStore('chat', {
       const detail = await detailP
       if (this.currentSessionId !== id) return
       if (detail) {
+        if (detail.access) this.currentSessionAccess = detail.access
         this.todoList = detail.todo_state || []
         this.currentModelId = detail.model_config_id ?? null
         this.effectiveModel = detail.effective_model || null
@@ -552,6 +558,7 @@ export const useChatStore = defineStore('chat', {
       // connect 之后后端若真在跑，会补发一帧 status(running) 把执行态与「停止」按钮立回来。
       this.running = false
       this.loadedSessionId = null
+      this.currentSessionAccess = null
     },
     // 没成功装入过历史的会话不写缓存：否则切回去会先闪一个「空会话」再去拉真历史
     _rememberSession(id) {
@@ -562,6 +569,7 @@ export const useChatStore = defineStore('chat', {
         currentModelId: this.currentModelId,
         effectiveModel: this.effectiveModel,
         visionSupported: this.visionSupported,
+        access: this.currentSessionAccess,
       }
       this.cacheOrder = this.cacheOrder.filter((x) => x !== id).concat(id)
       while (this.cacheOrder.length > SESSION_CACHE_LIMIT) {

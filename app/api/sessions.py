@@ -30,29 +30,24 @@ async def _require_ws(request: Request, ws_id: int, uid: int) -> str:
     return role
 
 async def _require_session(request: Request, session_id: int, uid: int) -> str:
-    """会话传递隔离（Ticket 005）：会话经 workspace 判权，不加列只走一处；
-    不存在与他人的行同一 404，不给探测留差异。返回角色（Ticket 007 供写端点增权）。"""
-    sf = request.app.state.session_factory
-    async with sf() as s:
-        wid = (await s.execute(text(
-            "SELECT workspace_id FROM chat_session WHERE id = :i"),
-            {"i": session_id})).scalar()
-    role = await app_service.workspace_role(sf, wid, uid) if wid is not None else None
-    if role is None:
+    """会话级判权单点（ADR-0102）：返回 full / watch；不可见或不存在 404。"""
+    access = await app_service.session_access(
+        request.app.state.session_factory, session_id, uid)
+    if access is None:
         raise HTTPException(404, "会话不存在")
-    return role
+    return access
 
-def _require_owner(role: str) -> None:
-    """会话写端点（新建/改名/切模型/删除）仅所有者：已可见但无权 → 403（规格 §5.4）。"""
-    try:
-        app_service.require_owner(role)
-    except DeployError as e:
-        raise HTTPException(e.status, str(e))
+def _require_full(access: str) -> None:
+    """会话写端点（改名/切模型/删除）要求 full：watch（只读旁观）→ 403。"""
+    if access != "full":
+        raise HTTPException(403, "共享旁观为只读")
 
-async def _effective_model_of(app, session_id: int, cfg: dict) -> dict:
+async def _effective_model_of(app, session_id: int, cfg: dict,
+                              speaker_user_id: int | None = None) -> dict:
     """前端只关心「这条会话最终会用哪个模型、会不会看图」：只回五个字段，
-    base_url/api_key 不下发（档案内部凭证不出后端）。"""
-    m = await resolve_model(app.state.session_factory, session_id, cfg)
+    base_url/api_key 不下发（档案内部凭证不出后端）。按查看者（发言账号）视角解析。"""
+    m = await resolve_model(app.state.session_factory, session_id, cfg,
+                            speaker_user_id=speaker_user_id)
     return {k: m.get(k) for k in ("id", "name", "model", "supports_vision", "source")}
 
 async def _pending_steering_of(app, session_id: int, raw: list) -> list[dict]:
@@ -78,22 +73,46 @@ async def _pending_steering_of(app, session_id: int, raw: list) -> list[dict]:
 async def create_session(request: Request, body: SessionIn):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        _require_owner(await _require_ws(request, body.workspace_id, uid))
+        await _require_ws(request, body.workspace_id, uid)
         row = (await s.execute(text(
-            "INSERT INTO chat_session (workspace_id, title) VALUES (:w, :t) RETURNING id, workspace_id, title, status, created_at, updated_at"),
-            {"w": body.workspace_id, "t": body.title or DEFAULT_TITLE})).mappings().first()
+            "INSERT INTO chat_session (workspace_id, title, created_by) "
+            "VALUES (:w, :t, :u) "
+            "RETURNING id, workspace_id, title, status, created_at, updated_at, created_by"),
+            {"w": body.workspace_id, "t": body.title or DEFAULT_TITLE, "u": uid})).mappings().first()
         await s.commit()
-    return dict(row)
+    out = dict(row)
+    out["access"] = "full"
+    return out
+
+def _with_access(rows, owner_id: int, uid: int, *, shared: bool) -> list[dict]:
+    """给会话行补 access 字段（判据统一走 app_service.session_access_of）。"""
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["access"] = app_service.session_access_of(
+            d.get("created_by"), owner_id, uid, shared=shared)
+        out.append(d)
+    return out
 
 @router.get("")
 async def list_sessions(request: Request, workspace_id: int):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        await _require_ws(request, workspace_id, uid)
-        rows = (await s.execute(text(
-            "SELECT id, workspace_id, title, status, created_at, updated_at FROM chat_session "
-            "WHERE workspace_id=:w ORDER BY updated_at DESC"), {"w": workspace_id})).mappings().all()
-    return [dict(r) for r in rows]
+        role = await _require_ws(request, workspace_id, uid)
+        owner_id = (await s.execute(text(
+            "SELECT owner_user_id FROM workspace WHERE id=:i"), {"i": workspace_id})).scalar()
+        if role == "owner":
+            sql = ("SELECT id, workspace_id, title, status, created_at, updated_at, created_by "
+                   "FROM chat_session WHERE workspace_id=:w ORDER BY updated_at DESC")
+            params = {"w": workspace_id}
+        else:
+            sql = ("SELECT id, workspace_id, title, status, created_at, updated_at, created_by "
+                   "FROM chat_session WHERE workspace_id=:w AND ("
+                   "  created_by IS NULL OR created_by = :o OR created_by = :u"
+                   ") ORDER BY updated_at DESC")
+            params = {"w": workspace_id, "o": owner_id, "u": uid}
+        rows = (await s.execute(text(sql), params)).mappings().all()
+    return _with_access(rows, owner_id, uid, shared=(role != "owner"))
 
 @router.get("/live-status")
 async def live_session_status(request: Request):
@@ -110,9 +129,11 @@ async def live_session_status(request: Request):
         # 也要看到共享会话的运行/等待/完成/失败角标，与所有者侧同一份事实。
         ids = [r[0] for r in (await s.execute(text(
             "SELECT cs.id FROM chat_session cs JOIN workspace w ON w.id = cs.workspace_id "
-            "WHERE w.owner_user_id = :u OR EXISTS ("
-            "  SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
-            "  WHERE a.workspace_id = w.id AND sh.user_id = :u)"), {"u": uid})).all()]
+            "WHERE w.owner_user_id = :u OR cs.created_by = :u OR ("
+            "  (cs.created_by IS NULL OR cs.created_by = w.owner_user_id) AND EXISTS ("
+            "    SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
+            "    WHERE a.workspace_id = w.id AND sh.user_id = :u))"),
+            {"u": uid})).all()]
     out = []
     for sid in ids:
         running = sid in hub.running
@@ -153,19 +174,32 @@ async def list_sessions_batch(request: Request, workspace_ids: str = ""):
         return {}
     out: dict[str, list[dict]] = {str(i): [] for i in ids}
     async with request.app.state.session_factory() as s:
-        allowed = [int(r[0]) for r in (await s.execute(text(
-            "SELECT w.id FROM workspace w WHERE w.id = ANY(:ids) AND (w.owner_user_id = :u OR EXISTS ("
+        ws_rows = (await s.execute(text(
+            "SELECT w.id, w.owner_user_id FROM workspace w "
+            "WHERE w.id = ANY(:ids) AND (w.owner_user_id = :u OR EXISTS ("
             "  SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
             "  WHERE a.workspace_id = w.id AND sh.user_id = :u))"),
-            {"ids": ids, "u": uid})).all()]
-        if not allowed:
+            {"ids": ids, "u": uid})).all()
+        if not ws_rows:
             return out
+        allowed = [int(r[0]) for r in ws_rows]
+        owner_of = {int(r[0]): r[1] for r in ws_rows}
         rows = (await s.execute(text(
-            "SELECT id, workspace_id, title, status, created_at, updated_at FROM chat_session "
-            "WHERE workspace_id = ANY(:wids) ORDER BY updated_at DESC"), {"wids": allowed})).mappings().all()
+            "SELECT cs.id, cs.workspace_id, cs.title, cs.status, cs.created_at, "
+            "       cs.updated_at, cs.created_by FROM chat_session cs "
+            "WHERE cs.workspace_id = ANY(:wids) AND ("
+            "  cs.created_by IS NULL OR cs.created_by = :u OR "
+            "  cs.created_by = (SELECT owner_user_id FROM workspace WHERE id = cs.workspace_id)"
+            ") ORDER BY cs.updated_at DESC"), {"wids": allowed, "u": uid})).mappings().all()
     for r in rows:
         d = dict(r)
-        out[str(d["workspace_id"])].append(d)
+        owner_id = owner_of.get(int(d["workspace_id"]))
+        shared = owner_id != uid
+        d["access"] = app_service.session_access_of(
+            d.get("created_by"), owner_id, uid, shared=shared)
+        out[str(d["workspace_id"])].append(
+            {k: d[k] for k in ("id", "workspace_id", "title", "status",
+                               "created_at", "updated_at", "created_by", "access")})
     return out
 
 
@@ -173,15 +207,16 @@ async def list_sessions_batch(request: Request, workspace_ids: str = ""):
 async def session_detail(request: Request, session_id: int):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        await _require_session(request, session_id, uid)
+        access = await _require_session(request, session_id, uid)
         row = (await s.execute(text(
-            "SELECT id, workspace_id, title, status, todo_state, model_config_id "
+            "SELECT id, workspace_id, title, status, todo_state, model_config_id, created_by "
             "FROM chat_session WHERE id=:i"), {"i": session_id})).mappings().first()
         cfg = await config_service.get_all(s, owner_user_id=uid)
     if not row:
         raise HTTPException(404, "会话不存在")
     out = dict(row)
-    out["effective_model"] = await _effective_model_of(request.app, session_id, cfg)
+    out["access"] = access
+    out["effective_model"] = await _effective_model_of(request.app, session_id, cfg, uid)
     # 执行中排队、尚未注入的插话只活在 hub.pending（没落库）：带上它，刷新才不会
     # 把用户刚说出去的话变没（前端还原成「排队中」气泡）
     hub = getattr(request.app.state, "hub", None)
@@ -193,7 +228,7 @@ async def session_detail(request: Request, session_id: int):
 async def rename_session(request: Request, session_id: int, body: TitleIn):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        _require_owner(await _require_session(request, session_id, uid))
+        _require_full(await _require_session(request, session_id, uid))
         r = await s.execute(text("UPDATE chat_session SET title=:t, updated_at=now() WHERE id=:i"), {"t": body.title, "i": session_id})
         await s.commit()
         if r.rowcount == 0:
@@ -204,7 +239,7 @@ async def rename_session(request: Request, session_id: int, body: TitleIn):
 async def set_session_model(request: Request, session_id: int, body: ModelIn):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        _require_owner(await _require_session(request, session_id, uid))
+        _require_full(await _require_session(request, session_id, uid))
         if body.model_config_id is not None:
             # 档案存在性按当前账号验（Ticket 007）：别人的档案与不存在同口径 404，不泄露存在性
             # kind 必限 chat（Ticket 005）：会话只能绑对话档案，否则这里返回 ok、
@@ -222,17 +257,26 @@ async def set_session_model(request: Request, session_id: int, body: ModelIn):
             raise HTTPException(404, "会话不存在")
         cfg = await config_service.get_all(s, owner_user_id=uid)
     return {"ok": True,
-            "effective_model": await _effective_model_of(request.app, session_id, cfg)}
+            "effective_model": await _effective_model_of(request.app, session_id, cfg, uid)}
 
 @router.delete("/{session_id}")
 async def delete_session(request: Request, session_id: int):
     uid = request.state.actor["id"]
     async with request.app.state.session_factory() as s:
-        _require_owner(await _require_session(request, session_id, uid))
+        _require_full(await _require_session(request, session_id, uid))
+        paths = (await s.execute(text(
+            "SELECT storage_path FROM message_attachment WHERE session_id=:i"),
+            {"i": session_id})).scalars().all()
         await s.execute(text("DELETE FROM chat_session WHERE id=:i"), {"i": session_id})
         await s.commit()
-    # 兜底删除附件目录：commit 之后执行，remove_session_dir 自身吞掉 OSError，不影响删除响应
-    await asyncio.to_thread(attachment_service.remove_session_dir, uid, session_id)
+    uids = {uid}
+    for p in paths:
+        parts = (p or "").split("/")
+        if len(parts) >= 2 and parts[0] == "users" and parts[1].isdigit():
+            uids.add(int(parts[1]))
+    # 兜底删除附件目录：commit 之后执行，remove_session_dir 自身吞掉 OSError，不影响删除响应。
+    # 多人续聊同一会话时上传物按上传者分散在多个 uid 目录（ADR-0102），逐一清理。
+    await asyncio.to_thread(attachment_service.remove_session_dirs, session_id, sorted(uids))
     # preview_page 截图同样随会话删除清理（规格 2026-10-31 §7）
     await asyncio.to_thread(browser_shot_service.remove_session_dir, session_id)
     return {"ok": True}

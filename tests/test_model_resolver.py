@@ -60,6 +60,26 @@ async def test_session_model_wins(test_engine, tmp_path):
     assert r["source"] == "session" and r["model"] == "other-model"
 
 
+async def test_speaker_scoped_resolution(test_engine, tmp_path):
+    """ADR-0102：会话绑定档案仅在其所属账号发言时生效；其他发言者回落自己的默认。"""
+    sf = make_session_factory(test_engine)
+    sid = await mk_session(test_engine, tmp_path)
+    a = await _mk_actor(sf, "sp-a")
+    b = await _mk_actor(sf, "sp-b")
+    await _mk_model(sf, name="a-def", model="a-model", is_default=True, owner_user_id=a)
+    b_def = await _mk_model(sf, name="b-def", model="b-model", is_default=True, owner_user_id=b)
+    a_extra = await _mk_model(sf, name="a-extra", model="a-extra-model", owner_user_id=a)
+    await _bind(sf, sid, a_extra)
+
+    ra = await resolve_model(sf, sid, CFG, speaker_user_id=a)
+    assert ra["source"] == "session" and ra["model"] == "a-extra-model"
+    rb = await resolve_model(sf, sid, CFG, speaker_user_id=b)
+    assert rb["source"] == "default" and rb["model"] == "b-model" and rb["id"] == b_def
+    # 不传 speaker 保持旧行为：按工作区所有者（此会话无主 → 全局）
+    r0 = await resolve_model(sf, sid, CFG)
+    assert r0["source"] == "global"
+
+
 # ---- resolve_model_for_user：按账号两级回落（技能 AI 生成链路直接消费）----
 async def test_for_user_returns_owner_default_row(test_engine):
     """主流程：已知 uid 命中自己的默认行，不经过任何 session。"""

@@ -372,3 +372,23 @@ async def test_agent_defaults_alignment_seed(test_engine):
         val = (await conn.execute(text(
             "SELECT value FROM app_config WHERE key = 'agent.max_tool_rounds'"))).scalar()
     assert val == 12
+
+
+async def test_sharing_expansion_migrations_idempotent(test_engine):
+    """ADR-0102：chat_session.created_by 加列 + 存量 pending 发布申请作废（可重放）。"""
+    from pathlib import Path
+    from app.db import split_statements
+    for f in ("V20261229_01_chat_session_creator.sql",
+              "V20261229_02_cancel_pending_publish_requests.sql"):
+        stmts = split_statements(Path("changelog", f).read_text(encoding="utf-8"))
+        async with test_engine.begin() as conn:
+            for st in stmts:
+                await conn.execute(text(st))
+    async with test_engine.connect() as conn:
+        col = (await conn.execute(text(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_name='chat_session' AND column_name='created_by'"))).first()
+        idx = (await conn.execute(text(
+            "SELECT 1 FROM pg_indexes WHERE tablename='chat_session' "
+            "AND indexname='ix_chat_session_workspace_created'"))).first()
+    assert col is not None and idx is not None

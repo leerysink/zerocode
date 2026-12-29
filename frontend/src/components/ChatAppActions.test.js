@@ -7,7 +7,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 vi.mock('../api', () => ({
-  listApps: vi.fn(),
+  listApps: vi.fn(), listSharedApps: vi.fn(),
   getApp: vi.fn(),
   devStart: vi.fn(), devStop: vi.fn(), devRestart: vi.fn(),
   devReset: vi.fn().mockResolvedValue({ data: { ok: true } }),
@@ -24,7 +24,7 @@ vi.mock('ant-design-vue', () => ({
   Modal: { confirm: vi.fn() },
 }))
 
-import { listApps, getApp, devReset, devStart, devRestart, prodStart, prodStop } from '../api'
+import { listApps, listSharedApps, getApp, devReset, devStart, devRestart, prodStart, prodStop } from '../api'
 import { message, Modal } from 'ant-design-vue'
 import ChatAppActions from './ChatAppActions.vue'
 import { useChatStore } from '../stores/chat'
@@ -81,6 +81,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   setActivePinia(createPinia())
   listApps.mockReset().mockResolvedValue({ data: APPS })
+  listSharedApps.mockReset().mockResolvedValue({ data: [] })
   // 桩必须按 id 返回对应应用，否则轮询会把另一个应用的状态盖过来
   getApp.mockReset().mockImplementation((id) => Promise.resolve({ data: APPS.find((a) => a.id === id) }))
   devStart.mockReset().mockResolvedValue({ data: { ok: true } })
@@ -104,6 +105,25 @@ it('会话所属应用可反查时渲染操作条，「更多」里有「启动�
   await flushPromises()
   expect(w.find('.zc-app-actions').exists()).toBe(true)
   expect(w.text()).toContain('启动生产')
+})
+
+it('共享工作区的应用也能反查并渲染操作条（ADR-0102）', async () => {
+  const SHARED = {
+    id: 91, workspace_id: 901, slug: 'sh', stack: 'vue3-fastapi', dev_port: 8391,
+    status_dev: 'running', preview_url: 'http://localhost:8391/', prod_port: 8390,
+    status_prod: 'stopped', prod_url: 'https://sh.example.test',
+    role: 'collaborator', owner_nickname: '老王',
+  }
+  listApps.mockResolvedValue({ data: [] })
+  listSharedApps.mockResolvedValue({ data: [SHARED] })
+  getApp.mockImplementation((id) => Promise.resolve({ data: id === 91 ? SHARED : null }))
+  useChatStore().currentWorkspaceId = 901
+  const w = mountActions()
+  await flushPromises()
+  expect(w.find('.zc-app-actions').exists()).toBe(true)
+  expect(w.find('.zc-act-dev').exists()).toBe(true)
+  expect(w.text()).toContain('发布新版本')
+  expect(w.text()).toContain('重建 dev 库')
 })
 
 // 隐藏而不是置灰：反查不到时用户既无该应用、也无从判断「为什么点不动」，留一个灰按钮只会多问一句。

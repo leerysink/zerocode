@@ -1,5 +1,9 @@
 # 应用共享规格说明
 
+> 注（2026-12-29）：共享已扩权（[ADR-0102](../adr/0102-sharing-collaborator-full-access-and-own-sessions.md)、
+> 规格 `docs/specs/2026-12-29-app-sharing-collaborator-full-access.md`）。本文 §2.2 权限矩阵、
+> §2.3 发布审批、§2.4 只读旁观、§5.2 发布申请接口及冲突用户故事已被取代，原文留作历史记录。
+
 日期：2026-11-16
 上游决策：[ADR-0049](../adr/0049-app-sharing-single-collaborator-readonly-watch.md)、
 [ADR-0050](../adr/0050-publish-approval-owner-approves-and-executes.md)

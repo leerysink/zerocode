@@ -46,14 +46,18 @@ class ChatHub:
         self.clarify_waived: dict[int, bool] = {}
         # 正在执行的委派快照（Ticket 004）：session_id → {"tasks": [{"title"}], "state": {index: {...}}}
         self.subruns: dict[int, dict] = {}
-        self.emits: dict[int, callable] = {}  # session_id → 下行发送器: async (session_id, event) -> None
-        # 只读旁观者（Ticket 008）：session_id → {emit, ...}。绝不动 emits，
-        # 所有者的槽不被夺走；断连只摘自己那一份。
+        # 全权参与者连接（ADR-0102）：session_id → {emit: 元数据}。同一会话可多条连接并存，
+        # 互不覆盖；元数据带 workspace_id/user_id/close，撤销共享时按 (工作区, 用户) 精准关闭。
+        self.emits: dict[int, dict] = {}
+        # 只读旁观者（Ticket 008）：session_id → {emit, ...}。与全权连接分表登记。
         self.watchers: dict[int, set] = {}
         # 旁观连接的归属与断连手段（Ticket 010）：emit → {session_id, workspace_id,
         # user_id, close}。撤销共享时据此按 (工作区, 用户) 精准关闭，别人的旁观连接与
         # 所有者的 emit 槽一概不碰。
         self.watcher_meta: dict = {}
+        # 运行中 run 的归属（ADR-0102）：session_id → {workspace_id, speaker_user_id}。
+        # 撤销共享时据此只取消「被撤销用户发言触发的」run，别人的 run 不动。
+        self.run_meta: dict[int, dict] = {}
 
     def queue(self, session_id, item, max_pending) -> bool:
         """插话入队（保序）。队列满则拒收，由 ws 侧回 busy 非终态提示。"""
@@ -67,13 +71,23 @@ class ChatHub:
         """取空即清：注入权在 runner，避免同一句被重复注入。"""
         return self.pending.pop(session_id, None) or []
 
-    def set_emit(self, session_id, emit):
-        """注入/覆盖同会话的下行发送器（WS 连接建立时调用，同会话后连覆盖）。"""
-        self.emits[session_id] = emit
+    def set_emit(self, session_id, emit, *, workspace_id=None, user_id=None, close=None):
+        """登记全权参与者连接（ADR-0102）：同会话多条连接并存，后连不再覆盖前一条。
+
+        元数据可选：旧调用方（测试/内部）只给 emit 也能工作；ws 连入时带
+        workspace_id/user_id/close，撤销共享据此精准断开。
+        """
+        group = self.emits.setdefault(session_id, {})
+        group[emit] = {"session_id": session_id, "workspace_id": workspace_id,
+                       "user_id": user_id, "close": close}
 
     def drop_emit(self, session_id, emit):
-        """断连清理：仅当当前槽仍是自己注入的 emit 才移除，防误删后连者的槽。"""
-        if self.emits.get(session_id) is emit:
+        """断连清理：只摘掉这一条连接，同会话其他连接不受影响。"""
+        group = self.emits.get(session_id)
+        if not group or emit not in group:
+            return
+        group.pop(emit, None)
+        if not group:
             self.emits.pop(session_id, None)
 
     def add_watcher(self, session_id, emit, *, workspace_id=None, user_id=None, close=None):
@@ -96,6 +110,43 @@ class ChatHub:
         group.discard(emit)
         if not group:
             self.watchers.pop(session_id, None)
+
+    async def close_connections_for(self, *, workspace_id, user_id) -> int:
+        """撤销共享/退出：关闭该用户在该工作区的全部连接（全权 + 旁观），返回关闭数。"""
+        closed = 0
+        for sid, group in list(self.emits.items()):
+            for emit, meta in list(group.items()):
+                if not meta or meta.get("workspace_id") != workspace_id \
+                        or meta.get("user_id") != user_id:
+                    continue
+                closed += 1
+                self.drop_emit(sid, emit)
+                try:
+                    if meta.get("close"):
+                        await meta["close"]()
+                except Exception:
+                    pass  # 已断开/正在收口：撤销本身不因断连失败而失败
+        closed += await self.close_watchers_for(workspace_id=workspace_id, user_id=user_id)
+        return closed
+
+    def set_run(self, session_id, *, workspace_id=None, speaker_user_id=None):
+        """登记本轮 run 的归属（撤销共享时只取消被撤销用户触发的 run）。"""
+        self.run_meta[session_id] = {"workspace_id": workspace_id,
+                                     "speaker_user_id": speaker_user_id}
+
+    def clear_run(self, session_id):
+        self.run_meta.pop(session_id, None)
+
+    async def cancel_runs_for(self, *, workspace_id, user_id) -> int:
+        """取消该用户在该工作区触发的 running run（ADR-0102）；他人的 run 不受影响。"""
+        cancelled = 0
+        for sid, meta in list(self.run_meta.items()):
+            if (meta.get("workspace_id") == workspace_id
+                    and meta.get("speaker_user_id") == user_id
+                    and sid in self.running):
+                cancelled += 1
+                self.cancel(sid)
+        return cancelled
 
     async def close_watchers_for(self, *, workspace_id, user_id) -> int:
         """撤销共享/退出后关闭该工作区下该用户的全部旁观连接（Ticket 010）。
@@ -182,14 +233,12 @@ class ChatHub:
         self.subruns.pop(session_id, None)
 
     async def emit_event(self, session_id, event):
-        """向指定会话的当前连接下发事件；该会话无连接（槽为空）时静默丢弃。
+        """向指定会话的全部在线连接下发事件（全权参与者 + 只读旁观者，ADR-0102 多播）。
 
-        旁观连接（Ticket 008）与 owner 槽各收一份，同一事件同一形状；旁观者发得慢
-        不影响别人的事实语义——发送器自己吞掉断连异常（见 ws.py）。
+        每条连接串行发一份；发送器自己吞掉断连异常（见 ws.py），一条慢连接不阻断别人。
         """
         self._track_subrun(session_id, event)
-        emit = self.emits.get(session_id)
-        if emit:
+        for emit in list(self.emits.get(session_id, ())):
             await emit(session_id, event)
         for watcher in list(self.watchers.get(session_id, ())):
             await watcher(session_id, event)
@@ -207,19 +256,24 @@ class ChatHub:
             self.ask_futures.pop(session_id, None)
             self.pending_asks.pop(session_id, None)
 
-    async def replay_pending(self, session_id):
+    async def replay_pending(self, session_id, emit=None):
         """WS 连入补发挂起中的提问/确认（同一张卡的恢复，不是重复提问、重复确认）。
 
-        两类卡片都画在消息流的调用行上，而**待答**的那次调用还没有 tool 行——工具行要等
-        答案/结果回来才落库。所以刷新或切回会话后历史里根本没有可贴标记的行，只能靠这两份
-        补发让前端合成一条；不补则卡片连同唯一的回答入口一起消失，future 永久挂起、会话卡死。
+        emit 给出时只发给这条新连入连接（ADR-0102：多连接并存时不得向其他在线连接
+        重复广播挂起卡）；缺省走 emit_event 扇出（兼容旧调用）。
         """
+        events = []
         questions = self.pending_asks.get(session_id)
         if questions is not None:
-            await self.emit_event(session_id, {"type": "ask_user", "questions": questions})
+            events.append({"type": "ask_user", "questions": questions})
         payload = self.pending_confirms.get(session_id)
         if payload is not None:
-            await self.emit_event(session_id, {"type": "confirm_request", **payload})
+            events.append({"type": "confirm_request", **payload})
+        for ev in events:
+            if emit is not None:
+                await emit(session_id, ev)
+            else:
+                await self.emit_event(session_id, ev)
 
     async def confirm(self, session_id, payload):
         fut = asyncio.get_running_loop().create_future()

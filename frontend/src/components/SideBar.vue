@@ -307,6 +307,8 @@ async function doDelete() {
             <span class="zc-ws-name">{{ app.name }}</span>
             <span class="zc-owner">{{ app.owner_nickname }}</span>
             <span class="zc-count">{{ sessionsOf(app.workspace_id).length }}</span>
+            <plus-outlined class="zc-add" title="在该应用下新建会话"
+                           @pointerdown.stop @click.stop="addSession(app)" />
           </div>
           <div class="zc-group-body">
             <div v-if="!sessionsOf(app.workspace_id).length" class="zc-none">暂无会话</div>
@@ -332,6 +334,10 @@ async function doDelete() {
                 <close-circle-filled v-else />
               </span>
               <span class="zc-time">{{ relativeTime(s.updated_at) }}</span>
+              <a-popconfirm v-if="s.access === 'full'" title="删除该会话？"
+                            @confirm="removeSession(app.workspace_id, s)">
+                <delete-outlined class="zc-del" @click.stop />
+              </a-popconfirm>
             </div>
             <div v-if="hasMore(app.workspace_id) || isExpanded(app.workspace_id)" class="zc-more-row">
               <a v-if="hasMore(app.workspace_id)" class="zc-more" @click="expandMore(app.workspace_id)">

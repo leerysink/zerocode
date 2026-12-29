@@ -5,19 +5,19 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import {
-  ApiOutlined, AppstoreOutlined, ClockCircleOutlined, CloudUploadOutlined, CopyOutlined, DashboardOutlined,
+  ApiOutlined, AppstoreOutlined, CloudUploadOutlined, CopyOutlined, DashboardOutlined,
   DatabaseOutlined, DeleteOutlined, DisconnectOutlined, EditOutlined,
   EyeOutlined, FolderOpenOutlined, HistoryOutlined, LogoutOutlined, MenuOutlined, MobileOutlined,
   PlayCircleOutlined, PoweroffOutlined, ProfileOutlined, RedoOutlined, ReloadOutlined,
   MessageOutlined, RocketOutlined, ShareAltOutlined, ShopOutlined,
 } from '@ant-design/icons-vue'
 import {
-  addAppShare, appUrls, appMetricsSummary, approvePublishRequest, authMe, createApp,
+  addAppShare, appUrls, appMetricsSummary, authMe, createApp,
   createImportedApp,
-  createPublishRequest, deleteApp, devReset, devRestart, devStart, devStatus, devStop,
+  deleteApp, devReset, devRestart, devStart, devStatus, devStop,
   getAppShare, leaveAppShare, listApps, listSharedApps, listUsers, openFolder, prodStart,
-  prodStop, rejectPublishRequest, releaseToStore, removeAppShare, renameApp, storeAddShot,
-  storeLink, storeUninstall, storeUnlink, storeUpgrade, storeFork, validateAppSlug, withdrawPublishRequest,
+  prodStop, releaseToStore, removeAppShare, renameApp, storeAddShot,
+  storeLink, storeUninstall, storeUnlink, storeUpgrade, storeFork, validateAppSlug,
 } from '../api'
 import { fmtBytes, fmtPct } from '../utils/metricsFormat'
 import PublishHistory from '../components/PublishHistory.vue'
@@ -65,10 +65,9 @@ const urlsCache = reactive({})
 const copyFail = reactive({ key: '', url: '' })
 const rename = reactive({ open: false, app: null, name: '' })
 const del = reactive({ open: false, app: null })
-// 共享管理弹框：members 来自 GET share，users 是选人下拉（已剔掉自己，后端也挡自共享）；
-// pendingReq 是待审发布申请（S4 审批区块），rejectReason 是驳回理由草稿
+// 共享管理弹框：members 来自 GET share，users 是选人下拉（已剔掉自己，后端也挡自共享）
 const shareM = reactive({ open: false, app: null, members: [], users: [], pick: undefined,
-                          pendingReq: null, rejectReason: '', loading: false, busy: false })
+                          loading: false, busy: false })
 const openingFolder = ref(false)
 const cfg = useConfigStore()
 // 上架弹窗的分类下拉读字典（ADR-0061 §4），不再用写死的镜像数组
@@ -360,11 +359,10 @@ const fmtShareTime = (iso) => (iso ? new Date(iso).toLocaleString('zh-CN', { hou
 
 async function openShare(a) {
   Object.assign(shareM, { open: true, app: a, members: [], users: [], pick: undefined,
-    pendingReq: null, rejectReason: '', loading: true, busy: false })
+    loading: true, busy: false })
   try {
     const [mem, users, me] = await Promise.all([getAppShare(a.id), listUsers(), authMe()])
     shareM.members = mem.data?.members || []
-    shareM.pendingReq = mem.data?.pending_request || null
     // 自己不进候选：后端对自共享回 400，这里提前把这条路从界面上去掉
     shareM.users = (users.data || []).filter((u) => u.id !== me.data?.id)
   } catch (e) {
@@ -376,7 +374,6 @@ async function openShare(a) {
 async function refreshMembers() {
   const { data } = await getAppShare(shareM.app.id)
   shareM.members = data?.members || []
-  shareM.pendingReq = data?.pending_request || null
 }
 async function doShare() {
   if (!shareM.app || !shareM.pick) return
@@ -403,31 +400,7 @@ async function doUnshare(m) {
   }
 }
 
-// ---- 发布申请与审批（规格 §2.3/§5.2，ADR-0050）----
-// 被共享者侧：待审时同一个按钮置灰，卡片上给撤回入口；驳回理由常驻卡片直到下一次申请。
-function rejectedReason(a) {
-  const req = a.publish_request
-  return req && req.status === 'rejected' ? (req.reason || '') : ''
-}
-async function applyPublish(a) {
-  try {
-    await createPublishRequest(a.id)
-    message.success('已提交发布申请，等待所有者审批')
-    await load(true)
-  } catch (e) {
-    message.error(e?.response?.data?.detail || '申请发布失败')
-  }
-}
-async function withdrawPublish(a) {
-  if (!a.publish_request?.id) return
-  try {
-    await withdrawPublishRequest(a.id, a.publish_request.id)
-    message.success('已撤回发布申请')
-    await load(true)
-  } catch (e) {
-    message.error(e?.response?.data?.detail || '撤回失败')
-  }
-}
+// ---- 发布直通（ADR-0102，取代 ADR-0050 审批链）----
 // 退出共享（S13）：只删自己那一行 app_share，不删会话/文件/发布记录；确认后卡片随刷新消失。
 // 所有者重新共享即恢复原样，所以确认文案不写成「永久移除」。
 function askLeaveShare(a) {
@@ -446,47 +419,7 @@ function askLeaveShare(a) {
     },
   })
 }
-// 所有者侧审批：批准即执行（后端先跑与直接发布同一道闸门）；chat_active 的 409 与直接发布
-// 同形状，按 code 弹强制确认后带 force 重试。
-async function doApprove(force = false) {
-  if (!shareM.app || !shareM.pendingReq) return
-  shareM.busy = true
-  try {
-    await approvePublishRequest(shareM.app.id, shareM.pendingReq.id, force)
-    message.success('已批准，正在发布新版本')
-    await refreshMembers()
-    await load(true)
-  } catch (e) {
-    const detail = e?.response?.data?.detail
-    if (e?.response?.status === 409 && detail && detail.code === 'chat_active') {
-      Modal.confirm({
-        title: 'AI 正在修改代码', content: detail.message,
-        okText: '继续发布', cancelText: '等一等',
-        onOk: () => doApprove(true),
-      })
-    } else {
-      message.error(typeof detail === 'string' ? detail : '审批未受理')
-    }
-  } finally {
-    shareM.busy = false
-  }
-}
-async function doReject() {
-  const reason = shareM.rejectReason.trim()
-  if (!shareM.app || !shareM.pendingReq || !reason) return
-  shareM.busy = true
-  try {
-    await rejectPublishRequest(shareM.app.id, shareM.pendingReq.id, reason)
-    message.success('已驳回')
-    shareM.rejectReason = ''
-    await refreshMembers()
-    await load(true)
-  } catch (e) {
-    message.error(e?.response?.data?.detail || '驳回失败')
-  } finally {
-    shareM.busy = false
-  }
-}
+// 所有者侧审批逻辑已随审批链退役（ADR-0102）；被共享者与所有者同样直接发布。
 
 // 打开工程目录：与右栏文件面板同一套判断——本机直开系统文件管理器，
 // 远端访问（服务端开窗用户看不见）或直开失败就当场降级到内置文件管理器整页。
@@ -763,10 +696,7 @@ function openUninstall(a) {
                  :title="testBadge(a).title">{{ testBadge(a).text }}</a-tag>
         </template>
         <template #extra>
-          <!-- S3 待审角标：有 pending 发布申请就在 ☰ 上点一颗红点；随 5s 轮询消失于批准/驳回/撤回之后 -->
-          <a-badge :dot="a.pending_publish" class="zc-pending-badge"
-                   :title="a.pending_publish ? '有发布申请待审批' : ''">
-            <a-dropdown :trigger="['click']" placement="bottomRight">
+          <a-dropdown :trigger="['click']" placement="bottomRight">
               <menu-outlined class="zc-card-menu-btn" title="破坏性操作" @click.stop />
               <template #overlay>
                 <div class="zc-app-menu">
@@ -796,7 +726,6 @@ function openUninstall(a) {
                 </div>
               </template>
             </a-dropdown>
-          </a-badge>
         </template>
         <p class="zc-line">
           预览：{{ statusText(a.status_dev) }} · 端口 {{ a.dev_port }}
@@ -868,9 +797,9 @@ function openUninstall(a) {
                title="生产环境（prod）：跑已发布的版本，独立 prod 端口与 _prod 库">
             <i class="zc-env-dot" :style="{ background: statusColor(a.status_prod) }" />
             <span class="zc-env-name">prod</span>
-            <button type="button" class="zc-env-btn zc-env-btn-prim zc-act-publish" :disabled="!canPublish(a)"
+            <button type="button" class="zc-env-btn zc-env-btn-prim zc-act-publish" :disabled="!canPublish(a) || a.status_prod === 'publishing'"
                     aria-label="发布新版本"
-                    :title="canPublish(a) ? '发布新版本' : '该栈暂不支持发布'"
+                    :title="!canPublish(a) ? '该栈暂不支持发布' : (a.status_prod === 'publishing' ? '应用正在发布中' : '发布新版本')"
                     :aria-busy="a.status_prod === 'publishing' ? 'true' : 'false'"
                     :class="{ 'is-busy': a.status_prod === 'publishing' }" @click="openPublish(a)">
               <reload-outlined v-if="a.status_prod === 'publishing'" spin />
@@ -971,25 +900,14 @@ function openUninstall(a) {
                  title="生产环境（prod）：跑已发布的版本，独立 prod 端口与 _prod 库">
               <i class="zc-env-dot" :style="{ background: statusColor(a.status_prod) }" />
               <span class="zc-env-name">prod</span>
-              <!-- 被共享者没有直接发布权（ADR-0049）：同一位置放「申请发布」，所有者批准即执行（ADR-0050） -->
-              <template v-if="a.publish_request?.status === 'pending'">
-                <button type="button" class="zc-env-btn zc-env-btn-prim" disabled
-                        aria-label="待审批" title="已提交发布申请，等待所有者审批">
-                  <clock-circle-outlined /><span class="zc-tb-label">待审批</span>
-                </button>
-                <button type="button" class="zc-env-btn zc-act-withdraw" aria-label="撤回申请"
-                        title="撤回发布申请" @click="withdrawPublish(a)">
-                  <delete-outlined /><span class="zc-tb-label">撤回申请</span>
-                </button>
-              </template>
-              <button v-else type="button" class="zc-env-btn zc-env-btn-prim zc-act-apply"
-                      :disabled="!canPublish(a) || a.status_prod === 'publishing'"
-                      :aria-label="a.publish_request?.status === 'rejected' ? '重新申请发布' : '申请发布'"
-                      :title="!canPublish(a) ? '该栈暂不支持发布'
-                        : (a.status_prod === 'publishing' ? '应用正在发布中' : '申请发布新版本（需所有者批准）')"
-                      @click="applyPublish(a)">
-                <cloud-upload-outlined /><span class="zc-tb-label">{{
-                  a.publish_request?.status === 'rejected' ? '重新申请' : '申请发布' }}</span>
+              <!-- 发布直通（ADR-0102）：被共享者与所有者同样直接发布，复用同一弹层与闸门 -->
+              <button type="button" class="zc-env-btn zc-env-btn-prim zc-act-publish" :disabled="!canPublish(a) || a.status_prod === 'publishing'"
+                      aria-label="发布新版本"
+                      :title="!canPublish(a) ? '该栈暂不支持发布' : (a.status_prod === 'publishing' ? '应用正在发布中' : '发布新版本')"
+                      :aria-busy="a.status_prod === 'publishing' ? 'true' : 'false'"
+                      :class="{ 'is-busy': a.status_prod === 'publishing' }" @click="openPublish(a)">
+                <reload-outlined v-if="a.status_prod === 'publishing'" spin />
+                <cloud-upload-outlined v-else /><span class="zc-tb-label">发布</span>
               </button>
               <button type="button" class="zc-env-btn" :aria-label="prodToggleLabel(a)" @click="toggleProd(a)">
                 <poweroff-outlined v-if="a.status_prod === 'running'" />
@@ -997,10 +915,6 @@ function openUninstall(a) {
               </button>
             </div>
           </div>
-          <!-- 驳回理由常驻卡片直到下一次申请：toast 刷新就没了，理由必须留在原地 -->
-          <p v-if="rejectedReason(a)" class="zc-line zc-reject-reason">
-            发布申请被驳回：{{ rejectedReason(a) }}
-          </p>
           <div class="zc-toolbar" role="group" aria-label="只读操作">
             <button type="button" class="zc-tb-item zc-menu-preview" @click.stop="openPreview(a)">
               <eye-outlined /><span class="zc-tb-label">预览</span></button>
@@ -1021,6 +935,12 @@ function openUninstall(a) {
             <button v-if="isMobileApp(a)" type="button" class="zc-tb-item zc-menu-mobile"
                     @click.stop="openMobile(a)">
               <mobile-outlined /><span class="zc-tb-label">移动端</span></button>
+            <button v-if="canReleaseToStore(a)" type="button" class="zc-tb-item zc-menu-release"
+                    @click.stop="openRelease(a)">
+              <shop-outlined /><span class="zc-tb-label">发布到商店</span></button>
+            <button v-if="a.store" type="button" class="zc-tb-item zc-menu-upgrade"
+                    @click.stop="openUpgrade(a)">
+              <cloud-upload-outlined /><span class="zc-tb-label">升级</span></button>
           </div>
         </a-card>
       </div>
@@ -1083,22 +1003,6 @@ function openUninstall(a) {
                   placeholder="选择一个账号共享给 TA" style="flex: 1" />
         <a-button type="primary" :disabled="!shareM.pick" :loading="shareM.busy"
                   @click="doShare">共享</a-button>
-      </div>
-      <!-- 待审区块（S4）：申请人 + 时间 + 批准/驳回。批准即执行，驳回必须填理由 -->
-      <div v-if="shareM.pendingReq" class="zc-share-pending">
-        <p class="zc-share-pending-head">
-          <clock-circle-outlined />
-          <b class="zc-share-pending-nick">{{ shareM.pendingReq.requester_nickname }}</b>
-          申请发布新版本
-          <span class="zc-share-pending-time">{{ fmtShareTime(shareM.pendingReq.created_at) }}</span>
-        </p>
-        <div class="zc-share-pending-acts">
-          <a-input v-model:value="shareM.rejectReason" size="small" placeholder="驳回理由（必填）"
-                   class="zc-share-reason" />
-          <a-button size="small" danger :disabled="!shareM.rejectReason.trim()" :loading="shareM.busy"
-                    @click="doReject">驳回</a-button>
-          <a-button size="small" type="primary" :loading="shareM.busy" @click="doApprove()">批准并发布</a-button>
-        </div>
       </div>
       <a-spin v-if="shareM.loading" />
       <a-empty v-else-if="!shareM.members.length" description="还没有共享给任何人" />

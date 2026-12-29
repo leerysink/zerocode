@@ -38,7 +38,7 @@ const appName = computed(() => app.value?.name || workspace.value?.name || '')
 const badgeChar = computed(() => (appName.value ? [...appName.value][0] : ''))
 const status = computed(() => (app.value ? appStatus(app.value) : null))
 const stackTag = computed(() => (app.value ? cardStackTag(app.value) : ''))
-const readOnly = computed(() => store.currentWorkspaceRole === 'collaborator')
+const readOnly = computed(() => store.currentSessionWatchOnly)
 
 function pick(item) {
   store.fillDraft(item.prompt)

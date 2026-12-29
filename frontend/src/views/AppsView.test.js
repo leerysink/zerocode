@@ -21,8 +21,6 @@ const mocks = vi.hoisted(() => ({
     appMetricsSummary: vi.fn(),
     listSharedApps: vi.fn(), listUsers: vi.fn(), getAppShare: vi.fn(),
     addAppShare: vi.fn(), removeAppShare: vi.fn(), leaveAppShare: vi.fn(), authMe: vi.fn(),
-    createPublishRequest: vi.fn(), approvePublishRequest: vi.fn(),
-    rejectPublishRequest: vi.fn(), withdrawPublishRequest: vi.fn(),
     wsUrl: vi.fn(() => 'ws://test'),
   },
   antd: { message: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -1007,8 +1005,7 @@ const SHARED_APPS = [
   { id: 91, name: '共享甲', slug: 'shara', stack: 'vue3-fastapi', scale: 'small',
     dev_port: 8391, prod_port: 8491, status_dev: 'running', status_prod: 'stopped',
     current_version: 'b20260920100000', preview_url: 'http://10.0.1.25:8391',
-    workspace_id: 91, owner_nickname: '老王', role: 'collaborator',
-    pending_publish: false, publish_request: null },
+    workspace_id: 91, owner_nickname: '老王', role: 'collaborator' },
 ]
 
 const OWN_USERS = [
@@ -1039,10 +1036,10 @@ describe('AppsView 共享给我与共享管理', () => {
     // S13：协作方唯一的菜单动作是退出共享；删除/重命名/重建/共享管理都不在
     expect(card.find('.zc-card-menu-btn').exists()).toBe(true)
     expect(card.find('.zc-menu-leave').text()).toContain('退出共享')
-    for (const k of ['rename', 'reset', 'del', 'release', 'share']) {
+    for (const k of ['rename', 'reset', 'del', 'share']) {
       expect(card.find(`.zc-menu-${k}`).exists()).toBe(false)
     }
-    expect(card.find('.zc-act-publish').exists()).toBe(false)
+    expect(card.find('.zc-act-publish').exists()).toBe(true)
     expect(card.text()).not.toContain('删除应用')
 
     // 页头统计与「我的应用」徽标只算自有应用：共享块单卡不影响 4
@@ -1068,12 +1065,12 @@ describe('AppsView 共享给我与共享管理', () => {
     // S9：协作方没有「打开工程目录」系统入口，工程文件只走网页工作台
     expect(card.find('.zc-menu-folder').exists()).toBe(false)
     expect(card.text()).not.toContain('打开工程目录')
-    // 重命名 / 重建 dev / 发布 / 上架商店 / 共享管理都不在协作方卡上
+    // 重命名 / 共享管理不在协作方卡上；发布与上架商店按 ADR-0102 开放
     expect(card.find('.zc-menu-rename').exists()).toBe(false)
-    expect(card.find('.zc-menu-reset').exists()).toBe(false)
-    expect(card.find('.zc-act-publish').exists()).toBe(false)
-    expect(card.find('.zc-menu-release').exists()).toBe(false)
-    // dev/prod 胶囊都保留：协作方自己能把预览与生产拉起来（004）；发布按钮仍不在
+    expect(card.find('.zc-menu-share').exists()).toBe(false)
+    expect(card.find('.zc-act-publish').exists()).toBe(true)
+    expect(card.find('.zc-menu-release').exists()).toBe(true)
+    // dev/prod 胶囊都保留
     expect(card.find('.zc-env-dev').exists()).toBe(true)
     expect(card.find('.zc-env-prod').exists()).toBe(true)
   })
@@ -1127,18 +1124,18 @@ describe('AppsView 共享给我与共享管理', () => {
     expect(mocks.api.devRestart).toHaveBeenCalledWith(91)
   })
 
-  it('共享卡 prod 启停直连后端（Ticket 004），发布按钮不在协作方卡上', async () => {
+  it('共享卡 prod 启停直连后端，发布按钮对协作方可见（ADR-0102）', async () => {
     mocks.api.prodStart.mockResolvedValue({ data: { ok: true } })
     mocks.api.listSharedApps.mockResolvedValue({ data: SHARED_APPS })
     const wrapper = await mountView()
 
     const prod = wrapper.find('.zc-shared .zc-env-prod')
-    // 胶囊里第一个按钮现在是「申请发布」，启停始终是最后一个
+    // 启停始终是胶囊里最后一个按钮
     const toggle = prod.findAll('.zc-env-btn').at(-1)
     expect(toggle.attributes('aria-label')).toBe('启动正式')   // status_prod=stopped
     await toggle.trigger('click')
     expect(mocks.api.prodStart).toHaveBeenCalledWith(91)
-    expect(prod.find('.zc-act-publish').exists()).toBe(false)
+    expect(prod.find('.zc-act-publish').exists()).toBe(true)
   })
 
   it('页头统计严格只算自有：共享应用的运行桶与 CPU 都不进页头', async () => {
@@ -1200,407 +1197,57 @@ describe('AppsView 共享给我与共享管理', () => {
   })
 })
 
-// ---------- 发布申请与审批（Ticket 009，ADR-0050）：被共享者申请 → 所有者批准即执行 ----------
-const PENDING_REQ = { id: 55, status: 'pending', reason: null,
-                      created_at: '2026-11-16T08:00:00+00:00' }
-const pendingShare = (over = {}) => ({
-  data: [{ ...SHARED_APPS[0], pending_publish: true, publish_request: PENDING_REQ, ...over }],
-})
+// ---------- 发布直通（ADR-0102，取代 ADR-0050 审批链） ----------
 
-describe('AppsView 发布申请与审批', () => {
-  it('共享卡 prod 段的「发布」位置是「申请发布」：点击调 createPublishRequest', async () => {
-    mocks.api.createPublishRequest.mockResolvedValue({ data: PENDING_REQ })
+describe('AppsView 发布直通', () => {
+  it('共享卡 prod 段是直接「发布」按钮：点击打开 PublishModal', async () => {
     mocks.api.listSharedApps.mockResolvedValue({ data: SHARED_APPS })
     const wrapper = await mountView()
-
-    const apply = wrapper.find('.zc-shared .zc-act-apply')
-    expect(apply.exists()).toBe(true)
-    expect(apply.text()).toContain('申请发布')
-    expect(apply.attributes('aria-label')).toBe('申请发布')
-    await apply.trigger('click')
+    const pub = wrapper.find('.zc-shared .zc-act-publish')
+    expect(pub.exists()).toBe(true)
+    expect(pub.text()).toContain('发布')
+    expect(wrapper.find('.stub-pub-modal').exists()).toBe(false)
+    await pub.trigger('click')
     await flushPromises()
-    expect(mocks.api.createPublishRequest).toHaveBeenCalledWith(91)
+    expect(wrapper.find('.stub-pub-modal').exists()).toBe(true)
   })
 
-  it('栈闸门同样收窄协作方：名单外栈的「申请发布」置灰', async () => {
+  it('栈闸门同样收窄协作方：名单外栈的「发布」置灰', async () => {
     mocks.api.listSharedApps.mockResolvedValue({
       data: [{ ...SHARED_APPS[0], stack: 'vue3-deno' }],
     })
     const wrapper = await mountView()
-    expect(wrapper.find('.zc-shared .zc-act-apply').attributes('disabled')).toBeDefined()
+    const pub = wrapper.find('.zc-shared .zc-act-publish')
+    expect(pub.attributes('disabled')).toBeDefined()
+    expect(pub.attributes('title')).toContain('暂不支持发布')
   })
 
-  it('发布中（publishing）时「申请发布」置灰，理由在 title 上', async () => {
+  it('发布中（publishing）时「发布」置灰', async () => {
     mocks.api.listSharedApps.mockResolvedValue({
       data: [{ ...SHARED_APPS[0], status_prod: 'publishing' }],
     })
     const wrapper = await mountView()
-    const apply = wrapper.find('.zc-shared .zc-act-apply')
-    expect(apply.attributes('disabled')).toBeDefined()
-    expect(apply.attributes('title')).toContain('发布中')
+    expect(wrapper.find('.zc-shared .zc-act-publish').attributes('disabled')).toBeDefined()
   })
 
-  it('待审批：按钮置灰写「待审批」，旁边给撤回入口，点击调 withdrawPublishRequest', async () => {
-    mocks.api.withdrawPublishRequest.mockResolvedValue({ data: { ok: true } })
-    mocks.api.listSharedApps.mockResolvedValue(pendingShare())
+  it('审批链 UI 全退役：共享卡无申请/撤回/驳回理由，共享管理无审批区块，所有者卡无待审红点', async () => {
+    mocks.api.listSharedApps.mockResolvedValue({ data: SHARED_APPS })
+    mocks.api.getAppShare.mockResolvedValue({ data: { members: [], pending_request: null } })
+    mocks.api.listUsers.mockResolvedValue({ data: OWN_USERS })
+    mocks.api.authMe.mockResolvedValue({ data: { id: 1 } })
     const wrapper = await mountView()
 
-    const prod = wrapper.find('.zc-shared .zc-env-prod')
-    expect(prod.find('.zc-act-apply').exists()).toBe(false)
-    const waiting = prod.findAll('.zc-env-btn').find((b) => b.attributes('aria-label') === '待审批')
-    expect(waiting.attributes('disabled')).toBeDefined()
-    expect(waiting.text()).toContain('待审批')
-    await prod.find('.zc-act-withdraw').trigger('click')
-    await flushPromises()
-    expect(mocks.api.withdrawPublishRequest).toHaveBeenCalledWith(91, 55)
-  })
-
-  it('驳回：理由常驻卡片，按钮变「重新申请」', async () => {
-    mocks.api.listSharedApps.mockResolvedValue({
-      data: [{ ...SHARED_APPS[0], publish_request: {
-        id: 56, status: 'rejected', reason: '版本说明太潦草',
-        created_at: '2026-11-16T08:00:00+00:00' } }],
-    })
-    const wrapper = await mountView()
     const card = wrapper.find('.zc-shared .stub-card')
+    expect(card.find('.zc-act-apply').exists()).toBe(false)
+    expect(card.find('.zc-act-withdraw').exists()).toBe(false)
+    expect(card.find('.zc-reject-reason').exists()).toBe(false)
+    expect(card.text()).not.toContain('申请发布')
+    expect(card.text()).not.toContain('待审批')
+    expect(wrapper.find('.zc-pending-badge').exists()).toBe(false)
 
-    expect(card.find('.zc-reject-reason').text()).toContain('版本说明太潦草')
-    const apply = card.find('.zc-act-apply')
-    expect(apply.text()).toContain('重新申请')
-    expect(apply.attributes('aria-label')).toBe('重新申请发布')
-  })
-
-  it('所有者卡片：pending_publish 时 ☰ 上挂红点，没有待审的卡片不挂', async () => {
-    mocks.api.listApps.mockResolvedValue({
-      data: [{ ...APPS[0], pending_publish: true }, APPS[1], APPS[2], APPS[3]],
-    })
-    mocks.api.appMetricsSummary.mockResolvedValue(summaryOf([]))
-    const wrapper = mount(AppsView, { global: { stubs: STUBS } })
-    await flushPromises()
-
-    const badges = wrapper.findAll('.stub-badge')
-    expect(badges).toHaveLength(APPS.length)
-    expect(badges[0].attributes('data-dot')).toBe('true')
-    expect(badges[0].attributes('title')).toContain('待审批')
-    expect(badges[1].attributes('data-dot')).toBe('false')
-  })
-
-  it('共享管理弹框待审区块：申请人 + 时间，批准调 approvePublishRequest(appId, rid)', async () => {
-    let pending = { ...PENDING_REQ, requester_id: 7, requester_nickname: '老王' }
-    mocks.api.getAppShare.mockImplementation(async () => ({ data: { members: [], pending_request: pending } }))
-    mocks.api.listUsers.mockResolvedValue({ data: OWN_USERS })
-    mocks.api.authMe.mockResolvedValue({ data: { id: 1 } })
-    mocks.api.approvePublishRequest.mockImplementation(async () => {
-      pending = null
-      return { data: { ok: true } }
-    })
-
-    const wrapper = await mountView()
     await wrapper.findAll('.zc-menu-share')[0].trigger('click')
     await flushPromises()
-
-    const block = wrapper.find('.zc-share-pending')
-    expect(block.exists()).toBe(true)
-    expect(block.text()).toContain('老王')
-    expect(block.text()).toContain('申请发布新版本')
-
-    await block.findAll('.stub-a-button').find((b) => b.text().includes('批准')).trigger('click')
-    await flushPromises()
-    expect(mocks.api.approvePublishRequest).toHaveBeenCalledWith(1, 55, false)
-    expect(wrapper.find('.zc-share-pending').exists()).toBe(false)   // 刷新后区块消失
-  })
-
-  it('待审区块驳回：理由为空置灰，填了理由才调 rejectPublishRequest(appId, rid, reason)', async () => {
-    let pending = { ...PENDING_REQ, requester_id: 7, requester_nickname: '老王' }
-    mocks.api.getAppShare.mockImplementation(async () => ({ data: { members: [], pending_request: pending } }))
-    mocks.api.listUsers.mockResolvedValue({ data: OWN_USERS })
-    mocks.api.authMe.mockResolvedValue({ data: { id: 1 } })
-    mocks.api.rejectPublishRequest.mockImplementation(async () => {
-      pending = null
-      return { data: { ok: true } }
-    })
-
-    const wrapper = await mountView()
-    await wrapper.findAll('.zc-menu-share')[0].trigger('click')
-    await flushPromises()
-
-    const block = wrapper.find('.zc-share-pending')
-    const rejectBtn = block.findAll('.stub-a-button').find((b) => b.text().includes('驳回'))
-    expect(rejectBtn.attributes('disabled')).toBeDefined()
-
-    wrapper.vm.shareM.rejectReason = '版本说明太潦草'
-    await wrapper.vm.$nextTick()
-    expect(rejectBtn.attributes('disabled')).toBeUndefined()
-    await rejectBtn.trigger('click')
-    await flushPromises()
-    expect(mocks.api.rejectPublishRequest).toHaveBeenCalledWith(1, 55, '版本说明太潦草')
-  })
-
-  it('批准撞上 chat_active（409）：弹确认框，确认后带 force 重试', async () => {
-    mocks.api.getAppShare.mockResolvedValue({ data: {
-      members: [], pending_request: { ...PENDING_REQ, requester_id: 7, requester_nickname: '老王' } } })
-    mocks.api.listUsers.mockResolvedValue({ data: OWN_USERS })
-    mocks.api.authMe.mockResolvedValue({ data: { id: 1 } })
-    mocks.api.approvePublishRequest
-      .mockRejectedValueOnce({ response: { status: 409, data: { detail: {
-        code: 'chat_active', message: 'AI 正在修改代码，稍后再发布' } } } })
-      .mockResolvedValueOnce({ data: { ok: true } })
-
-    const wrapper = await mountView()
-    await wrapper.findAll('.zc-menu-share')[0].trigger('click')
-    await flushPromises()
-
-    await wrapper.find('.zc-share-pending').findAll('.stub-a-button')
-      .find((b) => b.text().includes('批准')).trigger('click')
-    await flushPromises()
-
-    expect(mocks.antd.Modal.confirm).toHaveBeenCalledTimes(1)
-    const opts = mocks.antd.Modal.confirm.mock.calls[0][0]
-    expect(opts.content).toContain('AI 正在修改代码')
-    await opts.onOk()
-    await flushPromises()
-    expect(mocks.api.approvePublishRequest).toHaveBeenLastCalledWith(1, 55, true)
-  })
-})
-
-// ---------- 新建向导提交接线 ----------
-// 纯函数测试只钉得住「判定」，钉不住「调用点」：v-model 名字打错、参数顺序颠倒、输入框挂错步骤、
-// 重置对象漏字段——四种都让功能静默失效而 util 测试全绿。ADR-0088 删掉「仓库地址」「子目录」后，
-// 这三条接手原接线用例的职责（载荷形状、重置），并额外钉住两个字段确实不在第三步上了。
-describe('AppsView 向导提交接线', () => {
-  async function clickBtn(wrapper, label) {
-    const btn = wrapper.findAll('.stub-a-button').find((b) => b.text().includes(label))
-    expect(btn, `找不到按钮 ${label}`).toBeTruthy()
-    await btn.trigger('click')
-    await flushPromises()
-  }
-  async function openWizardToStep3(wrapper) {
-    await clickBtn(wrapper, '新建应用')                 // a-modal 桩 open 后才渲染内容
-    const step1 = wrapper.findAll('input')              // 应用名称 / 应用标识
-    await step1[0].setValue('来料登记')
-    await step1[1].setValue('lailiao')
-    await clickBtn(wrapper, '下一步')                   // nextFrom1 校验 name/slug
-    await clickBtn(wrapper, '下一步')                   // nextFrom2：small 档栈合法，不动 form
-  }
-
-  it('走完三步 → createApp 只收 name/slug/scale/stack', async () => {
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    await openWizardToStep3(wrapper)
-    await clickBtn(wrapper, '创建应用')
-    expect(mocks.api.createApp).toHaveBeenCalledTimes(1)
-    // toStrictEqual 而非 toEqual：多一个 `source` 键（或任何别的键）在这里就得红
-    expect(mocks.api.createApp.mock.calls[0][0]).toStrictEqual({
-      name: '来料登记', slug: 'lailiao', scale: 'small', stack: 'vue3-fastapi',
-    })
-  })
-
-  it('第三步只剩「技术栈」一项：仓库地址与子目录已下线（ADR-0088）', async () => {
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    await openWizardToStep3(wrapper)
-    const labels = wrapper.findAll('.stub-a-form-item')
-      .map((i) => i.attributes('label')).filter(Boolean)
-    expect(labels).toEqual(['技术栈'])
-  })
-
-  it('创建成功后重置 → 重开向导第一步两个输入框是空的', async () => {
-    mocks.api.listApps.mockResolvedValue({ data: STORE_APPS })
-    mocks.api.createApp.mockResolvedValue({ data: { id: 1, slug: 'lailiao' } })
-    const wrapper = mount(AppsView, { global: { stubs: STORE_STUBS } })
-    await flushPromises()
-    await openWizardToStep3(wrapper)
-    await clickBtn(wrapper, '创建应用')
-    await clickBtn(wrapper, '新建应用')                 // 重开：current 已回到第一步
-    const step1 = wrapper.findAll('input')
-    expect(step1[0].element.value).toBe('')
-    expect(step1[1].element.value).toBe('')
-  })
-})
-
-describe('AppsView hero 几何与面卡口径（整页层级统一）', () => {
-  const style = TEMPLATE.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
-  const hero = style.match(/\.zc-hero\s*\{([^}]*)\}/)?.[1] ?? ''
-  const chip = style.match(/\.zc-hero \.zc-back\s*\{([^}]*)\}/)?.[1] ?? ''
-
-  it('hero 圆角与留白走 token：与其他页的面卡同一档几何', () => {
-    expect(hero).toContain('border-radius: var(--zc-radius-card)')
-    expect(hero).toMatch(/padding:\s*var\(--zc-space-4\)/)
-    expect(hero).not.toMatch(/padding:[^;]*[0-9]+px/)
-    expect(hero).not.toMatch(/border-radius:\s*[0-9]+px/)
-  })
-
-  it('渐变底保留：应用页仍留一档强调，不并进中性面卡（ADR-0048 D）', () => {
-    expect(hero).toContain('linear-gradient')
-  })
-
-  it('hero 里的返回胶囊几何同样走 token', () => {
-    expect(chip).toContain('border: 1px solid var(--zc-border)')
-    expect(chip).toContain('border-radius: var(--zc-radius-pill)')
-    expect(chip).not.toMatch(/padding:[^;]*[0-9]+px/)
-  })
-})
-
-// ---------- 列表分页（ADR-0071）：每页 6 张卡，统计口径仍是全量 ----------
-const appFixture = (n, from = 1) => Array.from({ length: n }, (_, i) => ({
-  id: from + i, name: `应用${from + i}`, slug: `pg${from + i}`, stack: 'vue3-fastapi', scale: 'small',
-  dev_port: 8300 + from + i, prod_port: 8400 + from + i, status_dev: 'stopped', status_prod: 'stopped',
-  current_version: null, preview_url: `http://10.0.1.25:${8300 + from + i}`, workspace_id: from + i,
-}))
-
-describe('AppsView 列表分页', () => {
-  // 每页条数是本机一份全局偏好，用例之间必须各起各的
-  beforeEach(() => { window.localStorage.clear() })
-
-  async function mountMany(own, shared = 0) {
-    mocks.api.listApps.mockResolvedValue({ data: appFixture(own) })
-    mocks.api.listSharedApps.mockResolvedValue({ data: appFixture(shared, 201) })
-    mocks.api.appMetricsSummary.mockResolvedValue(summaryOf([]))
-    const w = mount(AppsView, { global: { stubs: STUBS } })
-    await flushPromises()
-    return w
-  }
-  const names = (nodes) => nodes.map((c) => c.find('.zc-card-name').text())
-
-  it('我的应用每页只出 6 张卡，分页条标的是全量 13', async () => {
-    const w = await mountMany(13)
-    expect(names(w.findAll('.zc-grid')[0].findAll('.stub-card')))
-      .toEqual(['应用1', '应用2', '应用3', '应用4', '应用5', '应用6'])
-    const bar = w.findAll('.zc-pager')[0]
-    expect(bar.find('.stub-pager').attributes('data-total')).toBe('13')
-    expect(bar.find('.stub-pager').attributes('data-size')).toBe('6')
-    expect(bar.find('.stub-pager').attributes('data-size-changer')).toBe('on')
-    expect(bar.find('.stub-total').text()).toBe('共 13 条')
-  })
-
-  it('页头统计与「我的应用」计数用全量，不跟着页码缩水', async () => {
-    const w = await mountMany(13)
-    expect(w.find('.zc-hero-count').text()).toBe('13')
-    expect(w.findAll('.zc-stat-value')[0].text()).toBe('13')
-  })
-
-  it('翻到第 2 页换下一批，末页只剩余量', async () => {
-    const w = await mountMany(13)
-    await w.findAll('.zc-pager')[0].find('.stub-next').trigger('click')
-    expect(names(w.findAll('.zc-grid')[0].findAll('.stub-card')))
-      .toEqual(['应用7', '应用8', '应用9', '应用10', '应用11', '应用12'])
-    await w.findAll('.zc-pager')[0].find('.stub-next').trigger('click')
-    expect(names(w.findAll('.zc-grid')[0].findAll('.stub-card'))).toEqual(['应用13'])
-    expect(w.findAll('.zc-pager')[0].find('.stub-pager').attributes('data-current')).toBe('3')
-  })
-
-  it('「共享给我」自己一条分页，不跟着自有列表翻页', async () => {
-    const w = await mountMany(13, 9)
-    await w.findAll('.zc-pager')[0].find('.stub-next').trigger('click')
-    expect(names(w.find('.zc-shared').findAll('.stub-card')))
-      .toEqual(['应用201', '应用202', '应用203', '应用204', '应用205', '应用206'])
-    expect(w.findAll('.zc-pager')[1].find('.stub-pager').attributes('data-current')).toBe('1')
-    expect(w.findAll('.zc-pager')[1].find('.stub-pager').attributes('data-total')).toBe('9')
-  })
-
-  it('共享块标题上的计数是全量条数，分页只影响眼下这几张卡', async () => {
-    const w = await mountMany(1, 9)
-    expect(w.find('.zc-shared-count').text()).toBe('9')
-    await w.findAll('.zc-pager')[1].find('.stub-next').trigger('click')
-    expect(names(w.find('.zc-shared').findAll('.stub-card')))
-      .toEqual(['应用207', '应用208', '应用209'])
-    expect(w.find('.zc-shared-count').text()).toBe('9')
-  })
-  it('商店入口的判据排除导入应用（真闸门在 app/store/release.py 的闸门 0b）', () => {
-    // 断言判据而不是断言某个 DOM 位置：菜单项要不要展开、在哪个弹层里，都是布局的事；
-    // 会漂的是「排除条件有没有跟着 predicate 走」，这条钉的就是它。
-    const line = TEMPLATE.split('\n').find((l) => l.includes('const canReleaseToStore'))
-    expect(line).toBeTruthy()
-    expect(line).toContain('!isImported(a)')
-  })
-})
-
-describe('导入现有项目入口（票 003）', () => {
-  // 挂真实子组件而不是桩：要验的就是父↦子这条接线（v-if 的挂载时机、载荷原样转发、
-  // 失败时向导留着），换成桩这些全退化成「组件存在吗」。
-  const entry = (w) => w.findAll('button').find((b) => b.text().includes('导入现有项目'))
-
-  it('入口按钮在卡面工具条上，且向导只在点开后挂载', async () => {
-    const w = await mountView()
-    expect(w.findComponent(ImportWizard).exists()).toBe(false)
-    await entry(w).trigger('click')
-    expect(w.findComponent(ImportWizard).exists()).toBe(true)
-  })
-
-  it('确认清单的载荷原样送后端，成功后关向导并刷新列表', async () => {
-    const w = await mountView()
-    await entry(w).trigger('click')
-    mocks.api.createImportedApp.mockResolvedValue({ data: { id: 9, name: '订单中心' } })
-    const payload = { probe_id: 't1', name: '订单中心', slug: 'order', services: [], infra: [] }
-    w.findComponent(ImportWizard).vm.$emit('confirmed', payload)
-    await flushPromises()
-    expect(mocks.api.createImportedApp).toHaveBeenCalledWith(payload)
-    expect(w.findComponent(ImportWizard).exists()).toBe(false)
-    // 列表要重取：新卡片不刷新就看不见，用户会以为没建成又点一次
-    expect(mocks.api.listApps.mock.calls.length).toBeGreaterThan(1)
-  })
-
-  it('后端给了中文原因就用它，且失败时向导留着让人改一格再提交', async () => {
-    const w = await mountView()
-    await entry(w).trigger('click')
-    mocks.api.createImportedApp.mockRejectedValue({
-      response: { data: { detail: '导入清单还有未解决的问题：入口服务必须恰好一个' } },
-    })
-    w.findComponent(ImportWizard).vm.$emit('confirmed', { probe_id: 't', name: 'n', slug: 's' })
-    await flushPromises()
-    expect(mocks.antd.message.error).toHaveBeenCalledWith(expect.stringContaining('入口服务'))
-    expect(w.findComponent(ImportWizard).exists()).toBe(true)
-  })
-})
-
-// 测试徽章（规格 2026-12-24 §2.6，ADR-0098）：卡片只渲染，判定全在 utils/testBadge。
-// 这里钉的是「接线」——四态文案上卡、hover 带明细、导入应用不亮。四态本身由 testBadge.test.js 覆盖。
-describe('AppsView 测试徽章', () => {
-  const arm = (over = {}) => ({ passed: null, exit_code: null, tested_at: null, stale: false, ...over })
-  const withStatus = (over) => [{
-    id: 1, name: '甲', slug: 'aaa', stack: 'vue3-fastapi', scale: 'small', dev_port: 8301,
-    prod_port: 8401, status_dev: 'stopped', status_prod: 'running', current_version: null,
-    preview_url: 'http://10.0.1.25:8301', workspace_id: 11, ...over,
-  }]
-
-  const tags = (w) => w.findAll('.stub-a-tag').filter((t) => t.text().startsWith('测试'))
-
-  it('跑过测试档时卡片标题栏亮出前后端两臂', async () => {
-    const w = await mountView(null, withStatus({
-      test_status: { backend: arm({ passed: true, exit_code: 0 }), frontend: arm({ passed: false, exit_code: 1 }) },
-    }))
-    const badge = tags(w)[0]
-    expect(badge.text()).toContain('后端✓')
-    expect(badge.text()).toContain('前端✗')
-    expect(badge.attributes('color')).toBe('red')
-  })
-
-  it('hover 逐栈给出状态与时间，过期说明保留上次结果', async () => {
-    const w = await mountView(null, withStatus({
-      test_status: {
-        backend: arm({ passed: true, stale: true, tested_at: '2026-12-24T02:00:00+00:00' }),
-        frontend: arm(),
-      },
-    }))
-    const title = tags(w)[0].attributes('title')
-    expect(title).toContain('后端：已过期（上次通过')
-    expect(title).toContain('前端：未跑')
-  })
-
-  it('导入应用没有 test_status，不亮徽章', async () => {
-    const w = await mountView(null, withStatus({ stack: 'imported', origin: 'imported', test_status: null }))
-    expect(tags(w)).toHaveLength(0)
-  })
-
-  it('共享列表卡片同形渲染', async () => {
-    // 默认自有列表 APPS 全都没有 test_status（不亮徽章），所以页面上出现徽章就只可能来自共享卡
-    mocks.api.listSharedApps.mockResolvedValue({ data: withStatus({
-      name: '共享甲', test_status: { backend: arm({ passed: true }), frontend: arm() },
-    }) })
-    const w = await mountView()
-    expect(w.text()).toContain('测试 后端✓')
+    expect(wrapper.find('.zc-share-pending').exists()).toBe(false)
+    expect(wrapper.find('.zc-share-members, .stub-a-empty, .zc-share-add').exists()).toBe(true)
   })
 })

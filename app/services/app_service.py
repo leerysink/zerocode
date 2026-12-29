@@ -647,6 +647,55 @@ def require_owner(role: str) -> None:
         raise DeployError("仅应用所有者可执行此操作", status=403)
 
 
+async def session_access(session_factory, session_id: int,
+                         user_id: int | None) -> str | None:
+    """会话级判权的唯一入口（ADR-0102）：返回 `full` / `watch` / `None`。
+
+    - owner（工作区所有者）看任何会话都是 full；
+    - 被共享者看自己创建的独立会话（created_by = 自己）是 full；
+    - 被共享者看所有者会话（created_by 为空或是工作区所有者）是 watch（只读旁观）；
+    - 被共享者看其他被共享者的独立会话、陌生人、不存在会话一律 None（调用方 404）。
+    `user_id=None` 是创始人 bypass（与 workspace_role 同语义）→ full。
+    """
+    async with session_factory() as s:
+        row = (await s.execute(text(
+            "SELECT cs.workspace_id, cs.created_by, w.owner_user_id "
+            "FROM chat_session cs JOIN workspace w ON w.id = cs.workspace_id "
+            "WHERE cs.id = :i"), {"i": session_id})).first()
+        if row is None:
+            return None
+        ws_id, created_by, owner_id = row
+        if user_id is None or owner_id == user_id:
+            return "full"
+        hit = (await s.execute(text(
+            "SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
+            "WHERE a.workspace_id = :w AND sh.user_id = :u"),
+            {"w": ws_id, "u": user_id})).first()
+    if hit is None:
+        return None
+    if created_by == user_id:
+        return "full"
+    if created_by is None or created_by == owner_id:
+        return "watch"
+    return None
+
+
+def session_access_of(created_by, owner_user_id, user_id, *, shared: bool) -> str | None:
+    """行级纯函数版会话判权（列表已取到 owner/created_by 时用，避免逐行查库）。
+
+    与 `session_access` 同一判据，别写第二套分支。
+    """
+    if user_id is None or owner_user_id == user_id:
+        return "full"
+    if not shared:
+        return None
+    if created_by == user_id:
+        return "full"
+    if created_by is None or created_by == owner_user_id:
+        return "watch"
+    return None
+
+
 async def get_app_by_workspace(session_factory, workspace_id: int, *,
                                owner_user_id: int | None = None) -> dict | None:
     """按工作区反查唯一应用行（Agent 预览工具的身份来源，规格 2026-10-29 §5.1）。

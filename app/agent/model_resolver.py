@@ -43,12 +43,22 @@ async def resolve_embedding_for_user(s, uid) -> dict | None:
     return {"base_url": row[0], "api_key": row[1] or "", "model": row[2], "source": "embedding"}
 
 
-async def resolve_model(sf, session_id: int, cfg: dict) -> dict:
+async def resolve_model(sf, session_id: int, cfg: dict,
+                        speaker_user_id: int | None = None) -> dict:
+    """会话级模型解析（ADR-0102：按本轮发言账号解析）。
+
+    speaker_user_id 缺省（存量调用/IM）按工作区所有者解析，行为与旧版逐字一致；
+    传入时：会话绑定的 model_config 仅在其所属账号 = speaker 时生效，否则回落 speaker 的
+    默认 chat 档案 → 全局 llm.*（cfg 也是 speaker 视角的那份）。
+    """
     async with sf() as s:
-        uid = (await s.execute(text(
-            "SELECT w.owner_user_id FROM chat_session cs "
-            "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id=:i"),
-            {"i": session_id})).scalar()
+        if speaker_user_id is None:
+            uid = (await s.execute(text(
+                "SELECT w.owner_user_id FROM chat_session cs "
+                "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id=:i"),
+                {"i": session_id})).scalar()
+        else:
+            uid = speaker_user_id
         mid = (await s.execute(text(
             "SELECT model_config_id FROM chat_session WHERE id=:i"), {"i": session_id})).scalar()
         if mid is not None:

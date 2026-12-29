@@ -9,7 +9,7 @@ import {
   ProfileOutlined, RedoOutlined, SelectOutlined, SyncOutlined,
 } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
-import { devReset, devRestart, devStart, listApps, prodStart, prodStop } from '../api'
+import { devReset, devRestart, devStart, listApps, listSharedApps, prodStart, prodStop } from '../api'
 import { useChatStore } from '../stores/chat'
 import { useDevStatus } from '../composables/useDevStatus'
 import { devActionLabel, findAppByWorkspace, isDevBusy } from '../utils/appLookup'
@@ -133,7 +133,12 @@ function onDevSettled(kind) {
 }
 
 async function loadApps() {
-  apps.value = (await listApps()).data
+  // 共享工作区也渲染操作条（ADR-0102）：自有 + 共享应用一起反查（同 findAppByWorkspace 判据）
+  const [own, shared] = await Promise.all([
+    listApps(),
+    listSharedApps().catch(() => ({ data: [] })),
+  ])
+  apps.value = [...(own?.data || []), ...(shared?.data || [])]
 }
 onMounted(loadApps)
 

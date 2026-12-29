@@ -595,15 +595,33 @@ describe('SideBar 共享给我（Ticket 007）', () => {
     expect(listSessionsBatch).toHaveBeenCalledWith([1, 5])
   })
 
-  it('共享分组只读：无 +、无 ⋯ 菜单、会话行无删除', async () => {
-    const { wrapper } = await mountSideBar({ sharedRows: [SHARED] })
+  it('共享分组有 + 新建会话，无 ⋯ 菜单；会话行删除图标仅 access=full 渲染', async () => {
+    const { wrapper } = await mountSideBar({
+      sharedRows: [SHARED],
+      sessionRows: [
+        { id: 100, workspace_id: 5, title: '我的会话', updated_at: '2026-12-29T10:00:00Z', access: 'full' },
+        { id: 101, workspace_id: 5, title: '所有者会话', updated_at: '2026-12-29T09:00:00Z', access: 'watch' },
+      ],
+    })
     const group = wrapper.find('.zc-shared-group')
-    expect(group.find('.zc-add').exists()).toBe(false)
+    expect(group.find('.zc-add').exists()).toBe(true)
     expect(group.find('.zc-menu-btn').exists()).toBe(false)
-    expect(group.find('.zc-del').exists()).toBe(false)
+    expect(group.findAll('.zc-session')).toHaveLength(2)
+    expect(group.findAll('.zc-del')).toHaveLength(1)
   })
 
-  it('点共享会话打开只读聊天（openSession 带共享工作区 id）', async () => {
+  it('点共享分组 + 在该工作区新建会话并打开', async () => {
+    createSession.mockResolvedValue({
+      data: { id: 200, workspace_id: 5, title: '新会话', access: 'full' },
+    })
+    const { wrapper, store } = await mountSideBar({ sharedRows: [SHARED], sessionRows: [] })
+    await wrapper.find('.zc-shared-group .zc-add').trigger('click')
+    await flushPromises()
+    expect(createSession).toHaveBeenCalledWith({ workspace_id: 5 })
+    expect(store.openSession).toHaveBeenCalledWith(200, 5)
+  })
+
+  it('点共享会话打开会话（openSession 带共享工作区 id）', async () => {
     const { wrapper, store } = await mountSideBar({ sharedRows: [SHARED] })
     await wrapper.find('.zc-shared-group .zc-session').trigger('click')
     expect(store.openSession).toHaveBeenCalledWith(100, 5)

@@ -105,6 +105,8 @@ class ToolContext:
     # 分派入口据此拦下未挂载工具的点名调用（ADR-0097 后果项）。None = 不启用该闸（handler 级
     # 单测直连 execute_tool 时的缺省，不受影响）。
     mounted_tools: frozenset[str] | None = None
+    # 本轮发言账号（ADR-0102）：记忆 embedding 等按它解析；None = 按工作区所有者（旧行为）
+    speaker_user_id: int | None = None
 
 def _unified_diff(path: str, before: str, after: str) -> str:
     return "".join(difflib.unified_diff(
@@ -607,13 +609,14 @@ async def _handle_memory_write(ctx: ToolContext, args: dict, *, confirmed: bool 
                 # 只该停止往 prompt 里塞记忆，不该连带把防堆积建议一起关掉（故事 10）。
                 similar = await mem.recall_memories(
                     ctx.session_factory, ws, content,
-                    policy=mem.dedupe_policy(MEMORY_DEDUPE_TOP_K))
+                    policy=mem.dedupe_policy(MEMORY_DEDUPE_TOP_K),
+                    embed_user_id=ctx.speaker_user_id)
             row = await mem.create(ctx.session_factory, ws, args.get("type"), content,
-                                   title=title)
+                                   title=title, embed_user_id=ctx.speaker_user_id)
         elif op == "update":
             row = await mem.update(ctx.session_factory, ws, _memory_target_id(args),
                                    type=args.get("type"), content=content,
-                                   title=title)
+                                   title=title, embed_user_id=ctx.speaker_user_id)
         else:
             row = await mem.delete(ctx.session_factory, ws, _memory_target_id(args))
     except DeployError as e:

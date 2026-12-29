@@ -257,13 +257,17 @@ async def snapshot_on_run_close(ctx, *, outcome: str, message_id=None) -> dict |
 
 class AgentRunner:
     def __init__(self, session_factory, llm, config_provider, send, ask, confirm, pop_pending=None,
-                 deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None, read_only=False):
+                 deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None, read_only=False,
+                 speaker_user_id=None):
         self.sf = session_factory
         self.llm = llm
         self.get_config = config_provider
         self.send = send
         self.ask = ask
         self.confirm = confirm
+        # 本轮发言账号（ADR-0102）：技能清单/母本根与记忆 embedding 按它解析；
+        # 缺省 None = 按工作区所有者（IM 与存量调用方保持旧行为）。
+        self.speaker_user_id = speaker_user_id
         # 执行中用户插话（steering）的取空回调：async (session_id) -> list[dict]，
         # 项为 {content, attachment_ids, client_msg_id}（兼容裸字符串）；
         # 缺省 None = 不支持插话（旧调用方与单测保持原签名可用）
@@ -302,30 +306,35 @@ class AgentRunner:
         return Path(row[0])  # DB 返回 str；工具层与 send/file_change 均需 Path（f-string 渲染结果不变）
 
     async def _enabled_skills_of(self, session_id: int) -> list[dict]:
-        """session → workspace.owner_user_id → 该用户已启用技能清单（spec §5 prompt 注入）。
+        """session → 本轮发言账号（缺省 workspace.owner_user_id）→ 该用户已启用技能清单。
 
-        一条 join 反查归属再取 enabled 技能；owner 为 NULL 的历史工作区自然查不到，
-        返回空（不注入空块）。技能目录绝对路径直接给 skill_dir，Agent 用 read_file 读全文。
+        一条 join 反查归属再取 enabled 技能；无主历史工作区自然查不到，返回空（不注入空块）。
+        技能目录绝对路径直接给 skill_dir，Agent 用 read_file 读全文。
         """
         async with self.sf() as s:
+            row = (await s.execute(text(
+                "SELECT w.owner_user_id FROM chat_session cs "
+                "JOIN workspace w ON w.id = cs.workspace_id WHERE cs.id = :i"),
+                {"i": session_id})).first()
+            if row is None:
+                return []
+            uid = self.speaker_user_id if self.speaker_user_id is not None else row[0]
             rows = (await s.execute(text(
                 "SELECT us.name, us.description, us.skill_dir FROM user_skill us "
-                "JOIN workspace w ON w.owner_user_id = us.owner_user_id "
-                "JOIN chat_session cs ON cs.workspace_id = w.id "
-                "WHERE cs.id = :i AND us.enabled ORDER BY us.id"),
-                {"i": session_id})).mappings().all()
+                "WHERE us.owner_user_id = :u AND us.enabled ORDER BY us.id"),
+                {"u": uid})).mappings().all()
         return [{"name": r["name"], "description": r["description"], "path": r["skill_dir"]}
                 for r in rows]
 
     async def _skills_root_of(self, session_id: int):
-        """会话所属用户的技能母本根（受控读面）：session → workspace.owner_user_id。
-
-        owner 为 NULL 的历史工作区返回 None（无读面，与不注入技能一致）。
-        """
+        """会话本轮发言账号的技能母本根（受控读面）：session → speaker（缺省 workspace owner）。"""
         async with self.sf() as s:
-            uid = (await s.execute(text(
+            row = (await s.execute(text(
                 "SELECT w.owner_user_id FROM chat_session cs JOIN workspace w ON w.id = cs.workspace_id "
-                "WHERE cs.id = :i"), {"i": session_id})).scalar()
+                "WHERE cs.id = :i"), {"i": session_id})).first()
+        if row is None:
+            return None
+        uid = self.speaker_user_id if self.speaker_user_id is not None else row[0]
         if uid is None:
             return None
         from app.skills.library import skills_root
@@ -605,7 +614,8 @@ class AgentRunner:
         ws = await _mem.workspace_id_of_session(self.sf, session_id)
         if ws is None:
             return []
-        return await _mem.recall_memories(self.sf, ws, user_text, cfg=cfg)
+        return await _mem.recall_memories(self.sf, ws, user_text, cfg=cfg,
+                                          embed_user_id=self.speaker_user_id)
 
     @staticmethod
     def _memory_line(m: dict) -> str:
@@ -726,7 +736,8 @@ class AgentRunner:
                           skills_root=await self._skills_root_of(session_id),
                           app=app, cfg=cfg, cancel=cancel, deploy_hub=self.deploy_hub,
                           deploy_tasks=self.dev_tasks, run_state=run_state,
-                          model_cfg=self.model_cfg, llm=await self._llm_for(cfg))
+                          model_cfg=self.model_cfg, llm=await self._llm_for(cfg),
+                          speaker_user_id=self.speaker_user_id)
         self._tool_ctx = ctx      # run 收口要用它发浏览器会话的 DELETE（见 run 的 finally）
         # 分派硬闸的判据：本轮实际拼给模型的 schema 名单（与挂载同源，见 ADR-0097 后果项）。
         ctx.mounted_tools = _registry.tool_names(tools)

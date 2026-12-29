@@ -140,23 +140,23 @@ describe('WorkspaceFilesView 整页直链', () => {
   })
 })
 
-describe('WorkspaceFilesView 角色与只读（Ticket 005）', () => {
-  it('被共享者直达页面：角色来自服务端返回的 role，工作台整页只读', async () => {
+describe('WorkspaceFilesView 角色与编辑（ADR-0102）', () => {
+  it('被共享者直达页面：角色来自服务端返回的 role，工作台不再只读、无只读标签', async () => {
     listWorkspaces.mockResolvedValue({ data: [{ id: 7, role: 'collaborator' }] })
 
     const wrapper = await mountView({ id: '7' })
 
     expect(listWorkspaces).toHaveBeenCalledTimes(1)
     const wb = wrapper.findComponent(WorkspaceWorkbench)
-    expect(wb.props('workspaceReadOnly')).toBe(true)
-    expect(wrapper.find('.zc-wsv-head').text()).toContain('只读')
-    expect(wrapper.find('.zc-wsv-head').text()).toContain('被共享')
+    expect(wb.props('workspaceReadOnly')).toBeFalsy()
+    expect(wrapper.find('.zc-wsv-head').text()).not.toContain('只读')
+    expect(wrapper.find('.zc-wsv-ro-tag').exists()).toBe(false)
   })
 
   it('所有者保持可写：自有工作区不带只读开关', async () => {
     const wrapper = await mountView({ id: '7' })
 
-    expect(wrapper.findComponent(WorkspaceWorkbench).props('workspaceReadOnly')).toBe(false)
+    expect(wrapper.findComponent(WorkspaceWorkbench).props('workspaceReadOnly')).toBeFalsy()
     expect(wrapper.find('.zc-wsv-ro-tag').exists()).toBe(false)
   })
 

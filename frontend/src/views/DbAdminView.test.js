@@ -621,46 +621,24 @@ describe('DB 操作台样式单源 db-admin.less', () => {
   })
 })
 
-// ---------- Ticket 006: 被共享者只读 ----------
+// ---------- ADR-0102：被共享者与所有者同权写 ----------
 
-describe('DbAdminView 被共享者只读（Ticket 006）', () => {
-  it('角色来自应用详情：协作者显示只读横幅，所有者不显示', async () => {
-    mocks.api.getApp.mockResolvedValue({ data: { id: 1, role: 'collaborator' } })
-    const w = mount(DbAdminView, { global: { plugins: [createPinia()], stubs: STUBS } })
-    await flushPromises()
-
-    expect(mocks.api.getApp).toHaveBeenCalledWith('1')
-    expect(w.find('.zc-db-ro-banner').exists()).toBe(true)
-    expect(w.find('.zc-db-ro-banner').text()).toContain('共享只读')
-
-    mocks.api.getApp.mockResolvedValue({ data: { id: 1, role: 'owner' } })
-    const own = mount(DbAdminView, { global: { plugins: [createPinia()], stubs: STUBS } })
-    await flushPromises()
-    expect(own.find('.zc-db-ro-banner').exists()).toBe(false)
-  })
-
-  it('协作者：行内编辑按钮禁用、点击不开弹框，提示语指向只读', async () => {
-    mocks.api.getApp.mockResolvedValue({ data: { id: 1, role: 'collaborator' } })
+describe('DbAdminView 共享写面（ADR-0102）', () => {
+  it('不再显示共享只读横幅与提示，行内编辑入口照常可用', async () => {
     const w = mountGrid()
     await flushPromises()
     await w.find('.zc-tree-node').trigger('click')
     await flushPromises()
 
+    expect(w.find('.zc-db-ro-banner').exists()).toBe(false)
+    expect(w.find('.zc-db-ro-hint').exists()).toBe(false)
     const btn = dataGrid(w).find('.zc-db-row-edit')
-    expect(btn.attributes('disabled')).toBeDefined()
-    expect(w.find('.zc-db-row-edit-wrap').attributes('title')).toContain('共享只读')
-    expect(w.find('.zc-db-ro-hint').text()).toContain('仅允许 SELECT')
-
-    await btn.trigger('click')
-    await flushPromises()
-    expect(w.find('.zc-db-modal').exists()).toBe(false)
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(w.find('.zc-db-row-edit-wrap').attributes('title')).toContain('编辑该行')
   })
 
-  it('执行写语句被后端拒绝时，把 403 的「共享只读」原文提示出来', async () => {
-    mocks.api.getApp.mockResolvedValue({ data: { id: 1, role: 'collaborator' } })
-    mocks.api.dbSqlBatch.mockRejectedValue({
-      response: { data: { detail: '共享只读：仅允许 SELECT' } },
-    })
+  it('查询控制台提交写语句直接调用批量接口', async () => {
+    mocks.api.dbSqlBatch.mockResolvedValue({ data: { results: [] } })
     const w = mount(DbAdminView, { global: { plugins: [createPinia()], stubs: STUBS } })
     await flushPromises()
 
@@ -668,6 +646,5 @@ describe('DbAdminView 被共享者只读（Ticket 006）', () => {
     await flushPromises()
 
     expect(mocks.api.dbSqlBatch).toHaveBeenCalledWith('1', 'dev', ['UPDATE widgets SET name = 1'])
-    expect(mocks.antd.message.error).toHaveBeenCalledWith('共享只读：仅允许 SELECT')
   })
 })

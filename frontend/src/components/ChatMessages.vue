@@ -91,8 +91,9 @@ function isWebFetchTool(m) {
   return WEB_FETCH_TOOL_NAMES.includes(m.name || '')
 }
 
-// 只读旁观（Ticket 008）：被共享者的待答卡只展示，不提供任何可点的出口
-const watchOnly = computed(() => store.currentWorkspaceRole === 'collaborator')
+// 只读旁观（ADR-0102）：仅当当前会话 access=watch（被共享者看所有者会话）时，
+// 待答卡只展示、不提供任何可点的出口；自有会话/所有者视角正常作答。
+const watchOnly = computed(() => store.currentSessionWatchOnly)
 
 // 对话流「回到本轮之前」（票 009 / ADR-0099）：按 message_id 对版本线里的提交，
 // 找到之后给这条消息挂入口。没有对应提交（纯读的一轮 / 非应用会话 / 版本线挂了）就不渲染，

@@ -221,33 +221,33 @@ APP_ROWS = [
     ("POST", "/api/apps/{aid}/share", {"json": {"user_id": "{founder_id}"}}, 201, 403),
     ("POST", "/api/apps/{aid}/share/leave", {}, 404, 200),
     ("DELETE", "/api/apps/{aid}/share/{collab_id}", {}, 200, 403),
-    ("POST", "/api/apps/{aid}/publish-requests", {}, 403, 201),
     ("GET", "/api/apps/{aid}/urls", {}, 200, 200),
     ("GET", "/api/apps/{aid}/dev/status", {}, 200, 200),
     ("GET", "/api/apps/{aid}/logs/dev", {}, 200, 200),
+    ("GET", "/api/apps/{aid}/logs/prod", {}, 200, 200),
     ("POST", "/api/apps/{aid}/dev/start", {}, 202, 202),
     ("POST", "/api/apps/{aid}/dev/stop", {}, 202, 202),
     ("POST", "/api/apps/{aid}/dev/restart", {}, 202, 202),
-    ("POST", "/api/apps/{aid}/dev/reset", {}, 202, 403),
+    ("POST", "/api/apps/{aid}/dev/reset", {}, 202, 202),
     ("GET", "/api/apps/{aid}/metrics/current", {}, 200, 200),
     ("GET", "/api/apps/{aid}/metrics/history?window=1h", {}, 200, 200),
     ("GET", "/api/apps/{aid}/records", {}, 200, 200),
     ("GET", "/api/apps/{aid}/sqlchange/files", {}, 200, 200),
     ("GET", "/api/apps/{aid}/sqlchange/records?env=dev", {}, 200, 200),
-    ("POST", "/api/apps/{aid}/sqlchange/apply", {}, 202, 403),
-    ("POST", "/api/apps/{aid}/sqlchange/scaffold-backfill", {}, 400, 403),
+    ("POST", "/api/apps/{aid}/sqlchange/apply", {}, 202, 202),
+    ("POST", "/api/apps/{aid}/sqlchange/scaffold-backfill", {}, 400, 400),
     ("GET", "/api/apps/{aid}/mobile", {}, 400, 400),
     ("GET", "/api/apps/{aid}/mobile/icon", {}, 400, 400),
     ("POST", "/api/apps/{aid}/mobile/apk/rebuild", {}, 400, 400),
     ("GET", "/api/apps/{aid}/mobile/miniprogram/preview", {}, 400, 400),
     ("PUT", "/api/apps/{aid}/mobile/icon",
-     {"files": {"file": ("i.png", b"\x89PNG\r\n\x1a\n", "image/png")}}, 400, 403),
-    ("DELETE", "/api/apps/{aid}/mobile/icon", {}, 400, 403),
+     {"files": {"file": ("i.png", b"\x89PNG\r\n\x1a\n", "image/png")}}, 400, 400),
+    ("DELETE", "/api/apps/{aid}/mobile/icon", {}, 400, 400),
     ("PUT", "/api/apps/{aid}/mobile/miniprogram/credentials",
-     {"data": {"appid": "wx123456"}, "files": {"file": ("key.zip", b"key")}}, 400, 403),
-    ("DELETE", "/api/apps/{aid}/mobile/miniprogram/credentials", {}, 400, 403),
-    ("POST", "/api/apps/{aid}/mobile/miniprogram/preview", {}, 400, 403),
-    ("POST", "/api/apps/{aid}/mobile/miniprogram/upload", {}, 400, 403),
+     {"data": {"appid": "wx123456"}, "files": {"file": ("key.zip", b"key")}}, 400, 400),
+    ("DELETE", "/api/apps/{aid}/mobile/miniprogram/credentials", {}, 400, 400),
+    ("POST", "/api/apps/{aid}/mobile/miniprogram/preview", {}, 400, 400),
+    ("POST", "/api/apps/{aid}/mobile/miniprogram/upload", {}, 400, 400),
     ("GET", "/api/apps/{aid}/db/audit", {}, 200, 200),
     ("GET", "/api/apps/{aid}/db/dev/tables", {}, 200, 200),
     ("GET", "/api/apps/{aid}/db/dev/tables/widgets/schema", {}, 200, 200),
@@ -259,12 +259,12 @@ APP_ROWS = [
     ("POST", "/api/apps/{aid}/prod/stop", {}, 202, 202),
     ("POST", "/api/apps/{aid}/prod/restart", {}, 202, 202),
     ("GET", "/api/apps/{aid}/prod/status", {}, 200, 200),
-    ("POST", "/api/apps/{aid}/publish", {"json": {}}, 202, 403),
+    ("POST", "/api/apps/{aid}/publish", {"json": {}}, 202, 202),
     ("POST", "/api/apps/{aid}/rollback",
-     {"json": {"version": "b20260101000000"}}, 202, 403),
+     {"json": {"version": "b20260101000000"}}, 202, 202),
     # 上架商店仅所有者（release 服务替身；真实闸门在 test_app_sharing 的 FENCED 里钉 403/404）
     ("POST", "/api/apps/{aid}/release",
-     {"json": {"title": "矩阵上架", "summary": ""}}, 201, 403),
+     {"json": {"title": "矩阵上架", "summary": ""}}, 201, 201),
 ]
 
 
@@ -291,7 +291,8 @@ async def test_app_endpoints_owner_and_collaborator_matrix(
     r = await env["collab"].request(method, url, **kwargs)
     assert r.status_code == collab_ok, f"collaborator {method} {url} -> {r.status_code} {r.text}"
     if collab_ok == 403:
-        assert "仅应用所有者" in r.json()["detail"], (method, url, r.text)
+        detail = r.json()["detail"]
+        assert ("仅应用所有者" in detail) or ("共享旁观为只读" in detail), (method, url, r.text)
     await _drain_tasks(env["owner"].app)
     r = await env["owner"].request(method, url, **kwargs)
     assert r.status_code == owner_ok, f"owner {method} {url} -> {r.status_code} {r.text}"
@@ -310,10 +311,10 @@ def _workspace_rows(env) -> list[tuple[str, str, dict, int, int]]:
         ("GET", f"/api/fs/zip?{q}&path=hello.txt", {}, 200, 200),
         ("GET", f"/api/files/read?{q}&path=hello.txt", {}, 200, 200),
         ("PUT", "/api/files/save",
-         {"json": {"workspace_id": wid, "path": "hello.txt", "content": "x"}}, 200, 403),
+         {"json": {"workspace_id": wid, "path": "hello.txt", "content": "x"}}, 200, 200),
         ("POST", "/api/fs/open-folder", {"json": {"workspace_id": wid}}, 200, 403),
         ("GET", f"/api/sessions?{q}", {}, 200, 200),
-        ("POST", "/api/sessions", {"json": {"workspace_id": wid}}, 200, 403),
+        ("POST", "/api/sessions", {"json": {"workspace_id": wid}}, 200, 200),
         ("GET", f"/api/sessions/{sid}", {}, 200, 200),
         ("PATCH", f"/api/sessions/{sid}", {"json": {"title": "矩阵改名"}}, 200, 403),
         ("PATCH", f"/api/sessions/{sid}/model", {"json": {"model_config_id": None}}, 200, 403),
@@ -324,82 +325,39 @@ def _workspace_rows(env) -> list[tuple[str, str, dict, int, int]]:
         ("POST", f"/api/sessions/{sid}/attachments",
          {"content": b"", "headers": {"Content-Type": "image/png"}}, 400, 403),
         # 记忆不进共享范围（§2.6）：被共享者与陌生人同为 404，不因共享放宽
-        ("GET", f"/api/workspaces/{wid}/memory", {}, 200, 404),
+        ("GET", f"/api/workspaces/{wid}/memory", {}, 200, 200),
     ]
 
 
 async def test_workspace_endpoints_owner_and_collaborator_matrix(env):
-    """S7/S8/S9/S16：文件/会话族的双角色口径；记忆面板不随共享放宽。"""
+    """文件/会话/记忆族的双角色口径（ADR-0102 扩权后）。"""
     for method, path, kwargs, owner_ok, collab_ok in _workspace_rows(env):
         r = await env["collab"].request(method, path, **kwargs)
         assert r.status_code == collab_ok, f"collaborator {method} {path} -> {r.status_code} {r.text}"
         if collab_ok == 403:
-            assert "仅应用所有者" in r.json()["detail"], (method, path, r.text)
+            detail = r.json()["detail"]
+            assert ("仅应用所有者" in detail) or ("共享旁观为只读" in detail), (method, path, r.text)
         r = await env["owner"].request(method, path, **kwargs)
         assert r.status_code == owner_ok, f"owner {method} {path} -> {r.status_code} {r.text}"
         r2 = await env["stranger"].request(method, path, **kwargs)
         assert r2.status_code == 404, f"stranger {method} {path} -> {r2.status_code} {r2.text}"
 
 
-async def test_db_write_gate_403_for_collaborator(env):
-    """S10：库写面不是 require_owner，而是端点内的角色闸——单钉一例防漏。
-
-    非 SELECT 单条与「含写语句的混合批次」都整批 403；所有者同一语句照常执行（替身 200）。
-    """
+async def test_db_write_open_to_collaborator(env):
+    """ADR-0102：库写面对被共享者开放（替身 200）；陌生人仍 404。"""
     aid = env["aid"]
     r = await env["collab"].post(f"/api/apps/{aid}/db/dev/sql",
                                  json={"sql": "DELETE FROM widgets"})
-    assert r.status_code == 403 and "共享只读" in r.json()["detail"]
+    assert r.status_code == 200, r.text
     r = await env["collab"].post(f"/api/apps/{aid}/db/dev/sql/batch",
                                  json={"statements": ["SELECT 1", "DROP TABLE widgets"]})
-    assert r.status_code == 403 and "仅允许 SELECT" in r.json()["detail"]
+    assert r.status_code == 200, r.text
     r = await env["owner"].post(f"/api/apps/{aid}/db/dev/sql",
                                 json={"sql": "DELETE FROM widgets"})
     assert r.status_code == 200, r.text
     r = await env["stranger"].post(f"/api/apps/{aid}/db/dev/sql",
                                    json={"sql": "SELECT 1"})
     assert r.status_code == 404
-
-
-async def test_publish_request_decision_matrix(env):
-    """S4/S12/S18：申请仅协作、审批仅所有者、撤回仅申请人、陌生人一律 404。"""
-    aid = env["aid"]
-    # 被共享者发起（201），重复申请 409（单待审）
-    r = await env["collab"].post(f"/api/apps/{aid}/publish-requests")
-    assert r.status_code == 201, r.text
-    rid = r.json()["id"]
-    assert (await env["collab"].post(f"/api/apps/{aid}/publish-requests")).status_code == 409
-    # 审批仅所有者：被共享者 403，陌生人 404
-    assert (await env["collab"].post(
-        f"/api/apps/{aid}/publish-requests/{rid}/approve", json={})).status_code == 403
-    assert (await env["collab"].post(
-        f"/api/apps/{aid}/publish-requests/{rid}/reject",
-        json={"reason": "不行"})).status_code == 403
-    assert (await env["stranger"].post(
-        f"/api/apps/{aid}/publish-requests/{rid}/approve", json={})).status_code == 404
-    # 撤回仅申请人：所有者 403，被共享者 200
-    assert (await env["owner"].delete(
-        f"/api/apps/{aid}/publish-requests/{rid}")).status_code == 403
-    assert (await env["collab"].delete(
-        f"/api/apps/{aid}/publish-requests/{rid}")).status_code == 200
-    # 重新申请后所有者批准 → 202，随后申请变 approved（发布本身走发布专项）
-    r = await env["collab"].post(f"/api/apps/{aid}/publish-requests")
-    assert r.status_code == 201
-    rid2 = r.json()["id"]
-    r = await env["owner"].post(
-        f"/api/apps/{aid}/publish-requests/{rid2}/approve", json={})
-    assert r.status_code == 202, r.text
-    await _drain_tasks(env["owner"].app)
-    async with env["owner"].app.state.session_factory() as s:
-        status = (await s.execute(text(
-            "SELECT status FROM app_publish_request WHERE id=:i"), {"i": rid2})).scalar()
-    assert status == "approved"
-    # 已处理的申请不能再驳回/撤回（409），重复批准也 409
-    assert (await env["owner"].post(
-        f"/api/apps/{aid}/publish-requests/{rid2}/reject",
-        json={"reason": "迟了"})).status_code == 409
-    assert (await env["collab"].delete(
-        f"/api/apps/{aid}/publish-requests/{rid2}")).status_code == 409
 
 
 async def test_delete_app_is_owner_only(env):
@@ -427,14 +385,21 @@ async def test_delete_workspace_is_owner_only(env):
 
 
 async def test_store_link_gate_matches_app_gate(env):
-    """商店单实例详情也走同一判权：陌生人「应用不存在」；被共享者可见但无权 → 403；
-    所有者过闸后是「不是商店实例」。"""
+    """商店单实例详情走同一判权（ADR-0102）：陌生人 404；可见者过闸后是「不是商店实例」。"""
     r = await env["stranger"].get(f"/api/store/link/{env['aid']}")
     assert r.status_code == 404 and r.json()["detail"] == "应用不存在"
     r2 = await env["collab"].get(f"/api/store/link/{env['aid']}")
-    assert r2.status_code == 403 and "仅应用所有者" in r2.json()["detail"], r2.text
+    assert r2.status_code == 404 and "不是商店实例" in r2.json()["detail"], r2.text
     r3 = await env["owner"].get(f"/api/store/link/{env['aid']}")
     assert r3.status_code == 404 and "不是商店实例" in r3.json()["detail"], r3.text
+
+
+async def test_store_uninstall_stays_owner_only(env):
+    """商店卸载 = 删除应用同档，仍仅所有者（ADR-0102）；解绑非破坏性已开放。"""
+    r = await env["collab"].delete(f"/api/store/link/{env['aid']}")
+    assert r.status_code == 403 and "仅应用所有者" in r.json()["detail"], r.text
+    r2 = await env["stranger"].delete(f"/api/store/link/{env['aid']}")
+    assert r2.status_code == 404
 
 
 async def test_seams_unit(env):

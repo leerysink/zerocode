@@ -124,7 +124,8 @@ async def create_memory(request: Request, workspace_id: str, body: MemoryIn):
     try:
         wid = _workspace_id(workspace_id)
         row = await memory_service.create(sf, wid, type=body.type, content=body.content,
-                                          title=body.title, enabled=body.enabled)
+                                          title=body.title, enabled=body.enabled,
+                                          embed_user_id=request.state.actor["id"])
     except DeployError as e:
         raise HTTPException(e.status, str(e))
     return _row_json(row)
@@ -139,7 +140,8 @@ async def update_memory(request: Request, workspace_id: str, memory_id: str, bod
         wid = _workspace_id(workspace_id)
         row = await memory_service.update(sf, wid, memory_id, type=body.type,
                                           content=body.content, title=body.title,
-                                          enabled=body.enabled)
+                                          enabled=body.enabled,
+                                          embed_user_id=request.state.actor["id"])
     except DeployError as e:
         raise HTTPException(e.status, str(e))
     return _row_json(row)

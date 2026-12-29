@@ -352,10 +352,24 @@ describe('预览工具在消息流里的渲染', () => {
     const store = useChatStore()
     store.currentWorkspaceId = 7
     store.workspaces = [{ id: 7, name: '共享应用', role: 'collaborator' }]
+    store.currentSessionAccess = 'watch'
     await nextTick()
     expect(w.find('.zc-confirm').exists()).toBe(true)
     expect(w.find('.zc-confirm-waiting').text()).toContain('等待所有者操作')
     expect(w.findAll('.zc-confirm-actions button')).toHaveLength(0)
+  })
+
+  it('被共享者自有会话（access=full）：待答确认卡照常有批准/拒绝按钮', async () => {
+    const w = mountMessages([
+      { role: 'tool', name: 'write_file', args: { path: 'a.txt', content: 'hi' }, awaitingConfirm: true },
+    ])
+    const store = useChatStore()
+    store.currentWorkspaceId = 7
+    store.workspaces = [{ id: 7, name: '共享应用', role: 'collaborator' }]
+    store.currentSessionAccess = 'full'
+    await nextTick()
+    expect(w.find('.zc-confirm-waiting').exists()).toBe(false)
+    expect(w.findAll('.zc-confirm-actions button')).toHaveLength(2)
   })
 
   it('所有者视角的待答确认卡照旧有批准/拒绝按钮', async () => {
@@ -365,6 +379,7 @@ describe('预览工具在消息流里的渲染', () => {
     const store = useChatStore()
     store.currentWorkspaceId = 7
     store.workspaces = [{ id: 7, name: '自有应用', role: 'owner' }]
+    store.currentSessionAccess = 'full'
     await nextTick()
     expect(w.find('.zc-confirm-waiting').exists()).toBe(false)
     expect(w.findAll('.zc-confirm-actions button')).toHaveLength(2)

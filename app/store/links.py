@@ -16,16 +16,18 @@ from app.services import app_service
 logger = logging.getLogger(__name__)
 
 
-async def _owned_store_app(sf, app_id: int, actor_id: int) -> dict:
+async def _owned_store_app(sf, app_id: int, actor_id: int, *,
+                           owner_only: bool = True) -> dict:
     app, role = await app_service.get_app_for_user(sf, app_id, actor_id)
-    app_service.require_owner(role)
+    if owner_only:
+        app_service.require_owner(role)
     if not app.get("store"):
         raise DeployError("该应用不是商店实例", status=404)
     return app
 
 
 async def unlink(sf, *, app_id: int, actor_id: int) -> dict:
-    await _owned_store_app(sf, app_id, actor_id)
+    await _owned_store_app(sf, app_id, actor_id, owner_only=False)
     async with sf() as s:
         await s.execute(text("DELETE FROM app_instance_link WHERE app_id=:i"), {"i": app_id})
         await s.execute(text("UPDATE app_project SET origin=NULL WHERE id=:i"), {"i": app_id})

@@ -46,7 +46,8 @@ async def _may_see_prod(ws: WebSocket, app_id: int, actor: dict) -> bool:
     except Exception as e:                # 库里查不动也不该把连接打成异常态
         logger.warning("判定 prod 帧可见性失败 app_id=%s: %s", app_id, e)
         return False
-    return role == "owner"
+    # ADR-0102：应用可见者（所有者 + 被共享者）都收全量帧
+    return role in ("owner", "collaborator")
 
 
 @router.websocket("/ws/deploy/{app_id}")

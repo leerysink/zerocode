@@ -19,7 +19,6 @@ const workspaceId = computed(() => normalizeWorkspaceId(route.params.id))
 const role = ref('')
 const roleLoading = ref(false)
 const missing = ref(false)
-const isCollaborator = computed(() => role.value === 'collaborator')
 
 async function loadRole() {
   role.value = ''
@@ -64,8 +63,6 @@ const heading = computed(() => {
   <div class="zc-wsv">
     <div class="zc-wsv-head">
       <h2 :title="heading">{{ heading }}</h2>
-      <span v-if="isCollaborator" class="zc-wsv-ro-tag">只读</span>
-      <span v-if="isCollaborator" class="zc-wsv-ro-hint">被共享：可浏览与下载，不能保存</span>
     </div>
 
     <a-alert
@@ -90,7 +87,6 @@ const heading = computed(() => {
         :workspace-id="workspaceId"
         :workspace-name="workspaceName"
         :initial-file="initialFile"
-        :workspace-read-only="isCollaborator"
       />
     </div>
   </div>

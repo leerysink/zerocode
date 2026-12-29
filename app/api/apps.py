@@ -247,11 +247,8 @@ async def create_imported_app(request: Request, body: ImportIn):
 async def list_all(request: Request):
     sf = request.app.state.session_factory
     items = await app_service.list_apps(sf, owner_user_id=request.state.actor["id"])
-    pending = await app_service.apps_with_pending_requests(sf, [a["id"] for a in items])
     for a in items:
         a["role"] = "owner"
-        # 待审角标（S3）按应用算：存在任何成员的 pending 申请，所有者卡片就亮角标
-        a["pending_publish"] = a["id"] in pending
     await test_result_service.attach_status(sf, items)
     return items
 
@@ -265,14 +262,8 @@ async def list_shared(request: Request):
     sf = request.app.state.session_factory
     uid = request.state.actor["id"]
     items = await app_service.list_shared_apps(sf, uid)
-    # 卡片状态机按**本人**的最近一条申请算：别人的待审申请不该让我的卡片显示「待审批」
-    latest = await app_service.latest_requests_of_user(
-        sf, [a["id"] for a in items], uid)
     for a in items:
         a["role"] = "collaborator"
-        req = latest.get(a["id"])
-        a["publish_request"] = req
-        a["pending_publish"] = bool(req and req["status"] == "pending")
     await test_result_service.attach_status(sf, items)
     return items
 
@@ -322,7 +313,9 @@ async def share_leave(request: Request, app_id: int):
             raise DeployError("共享关系不存在", status=404)
         await app_service.remove_share(sf, app_id=app_id,
                                        user_id=request.state.actor["id"])
-        await request.app.state.hub.close_watchers_for(
+        await request.app.state.hub.close_connections_for(
+            workspace_id=app["workspace_id"], user_id=request.state.actor["id"])
+        await request.app.state.hub.cancel_runs_for(
             workspace_id=app["workspace_id"], user_id=request.state.actor["id"])
     except DeployError as e:
         raise _http(e)
@@ -336,90 +329,16 @@ async def share_remove(request: Request, app_id: int, user_id: int):
     try:
         app = await _require_app_owner(request, app_id)
         await app_service.remove_share(sf, app_id=app_id, user_id=user_id)
-        await request.app.state.hub.close_watchers_for(
+        await request.app.state.hub.close_connections_for(
+            workspace_id=app["workspace_id"], user_id=user_id)
+        await request.app.state.hub.cancel_runs_for(
             workspace_id=app["workspace_id"], user_id=user_id)
     except DeployError as e:
         raise _http(e)
     return {"ok": True}
 
 
-# ---------- 发布申请与审批（规格 §2.3/§5.2，ADR-0050）：被共享者申请，所有者批准即执行 ----------
-
-@router.post("/{app_id}/publish-requests", status_code=201)
-async def create_publish_request(request: Request, app_id: int):
-    """被共享者发起发布申请：待审唯一（S18）、发布中不收（409）；所有者无需申请（403）。"""
-    sf = request.app.state.session_factory
-    try:
-        _app, role = await _require_app(request, app_id)
-        if role != "collaborator":
-            raise DeployError("所有者可直接发布，无需申请", status=403)
-        return await app_service.create_publish_request(
-            sf, app_id=app_id, requester_id=request.state.actor["id"])
-    except DeployError as e:
-        raise _http(e)
-
-
-@router.post("/{app_id}/publish-requests/{request_id}/approve", status_code=202)
-async def approve_publish_request(request: Request, app_id: int, request_id: int,
-                                  body: DecideRequestIn | None = None):
-    """批准即执行（S4/D4）：先跑与直接发布**同一份**闸门（Ticket 001 的 `_publish_gates`），
-    通过后才置 approved 并异步发布；闸门失败申请保持 pending，可重试（D15/S19）。
-
-    `_spawn` 的受理竞态与「闸门失败保 pending」同理：发布没能受理就把申请退回 pending，
-    不留「已批准但从未发布」的假状态。
-    """
-    sf = request.app.state.session_factory
-    hub = request.app.state.deploy_hub
-    body = body or DecideRequestIn()
-    try:
-        app = await _require_app_owner(request, app_id)
-        req = await app_service.get_publish_request(sf, app_id=app_id, request_id=request_id)
-        if req["status"] != "pending":
-            raise DeployError("该申请已处理，无法重复审批", status=409)
-        # chat_active 的 409 detail 是字典：原样上抛，前端按 code 弹强制确认（与直接发布同形状）
-        await _publish_gates(request, app, force=body.force)
-        decided = await app_service.decide_publish_request(
-            sf, request_id=request_id, status="approved",
-            decided_by=request.state.actor["id"])
-        try:
-            _spawn(request, app_id, lambda: prod.publish(
-                sf, app, notify=hub.publish, force=body.force,
-                confirm_destructive=body.confirmDestructive,
-                on_success=lambda: _after_publish(request, app_id)))
-        except DeployError:
-            await app_service.reopen_publish_request(sf, request_id)
-            raise
-    except DeployError as e:
-        raise _http(e)
-    return {"ok": True, "request": decided}
-
-
-@router.post("/{app_id}/publish-requests/{request_id}/reject")
-async def reject_publish_request(request: Request, app_id: int, request_id: int,
-                                 body: RejectRequestIn):
-    """驳回必须填理由（S4）：空理由 400、非 pending 409；理由落库供申请人查看。"""
-    sf = request.app.state.session_factory
-    try:
-        await _require_app_owner(request, app_id)
-        return await app_service.reject_publish_request(
-            sf, app_id=app_id, request_id=request_id, reason=body.reason,
-            decided_by=request.state.actor["id"])
-    except DeployError as e:
-        raise _http(e)
-
-
-@router.delete("/{app_id}/publish-requests/{request_id}")
-async def withdraw_publish_request(request: Request, app_id: int, request_id: int):
-    """申请人撤回（S12）：非本人 403、非 pending 409。"""
-    sf = request.app.state.session_factory
-    try:
-        await _require_app(request, app_id)
-        return await app_service.withdraw_publish_request(
-            sf, app_id=app_id, request_id=request_id,
-            user_id=request.state.actor["id"])
-    except DeployError as e:
-        raise _http(e)
-
+# ---------- 发布直通（ADR-0102，取代 ADR-0050 审批链） ----------
 
 @router.get("/{app_id}")
 async def detail(request: Request, app_id: int):
@@ -465,7 +384,7 @@ async def get_app_components(request: Request, app_id: int):
 async def put_app_components(request: Request, app_id: int, body: ComponentsIn):
     """改写外部组件：人改清单的正规通道（工作台 / AI / 文件 API 三处都禁写 app.json）。"""
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         sf = request.app.state.session_factory
         root = await engine._app_root(sf, app)
         return await app_service.update_components(sf, app, root, body.comps, body.comp_passwords)
@@ -682,7 +601,7 @@ async def mobile_upload_icon(request: Request, app_id: int, file: UploadFile = F
     """上传图标覆盖自动图标：PNG/JPEG 魔数 + ≤2MB；成功即触发重建（prod 未运行则留到下次发布）。"""
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持移动端分发", status=400)
         data = await file.read(shell.MOBILE_ICON_MAX_BYTES + 1)
@@ -706,7 +625,7 @@ async def mobile_reset_icon(request: Request, app_id: int):
     """恢复自动图标（删掉自定义覆盖），同样触发重建。"""
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持移动端分发", status=400)
         removed = apkbuild.delete_icon(app["slug"])
@@ -728,7 +647,7 @@ async def miniprogram_bind(request: Request, app_id: int, appid: str = Form(...)
     """
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持小程序分发", status=400)
         data = await file.read(mpcreds.KEY_MAX_BYTES + 1)
@@ -752,7 +671,7 @@ async def miniprogram_unbind(request: Request, app_id: int):
     """解绑小程序账号：清 DB 行与密钥文件；正在跑的任务按当前轮失败收口。"""
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持小程序分发", status=400)
         await mpcreds.unbind(sf, app)
@@ -769,7 +688,7 @@ async def miniprogram_preview(request: Request, app_id: int):
     """
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持小程序分发", status=400)
         binding = await mpcreds.get_binding(sf, app_id)
@@ -790,7 +709,7 @@ async def miniprogram_upload(request: Request, app_id: int):
     """
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if not mobile.is_mobile(app):
             raise DeployError("仅移动端应用支持小程序分发", status=400)
         binding = await mpcreds.get_binding(sf, app_id)
@@ -867,7 +786,7 @@ async def sql_apply(request: Request, app_id: int):
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         _spawn(request, app_id, lambda: _run_sqlchange(sf, app, hub))
     except DeployError as e:
         raise _http(e)
@@ -917,7 +836,7 @@ async def dev_reset(request: Request, app_id: int):
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         if await _db_mode_of(sf, app) == externaldb.DB_MODE_EXTERNAL:
             raise DeployError("这个应用直连你自己的库，平台不建库、因此也不提供「重建 dev 库」——"
                               "需要清空请到库里操作", status=409)
@@ -986,7 +905,7 @@ async def scaffold_backfill(request: Request, app_id: int):
     from app.deploy import schemadiff
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         root = await engine._app_root(sf, app)
     except DeployError as e:
         raise _http(e)
@@ -1073,7 +992,7 @@ async def publish(request: Request, app_id: int, body: PublishIn):
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         await _publish_gates(request, app, force=body.force)
         _spawn(request, app_id, lambda: prod.publish(sf, app, notify=hub.publish,
                                                      force=body.force,
@@ -1092,7 +1011,7 @@ async def rollback(request: Request, app_id: int, body: RollbackIn):
     sf = request.app.state.session_factory
     hub = request.app.state.deploy_hub
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
         _reject_if_task_running(request, app_id)
         if app["status_prod"] == "publishing":
             # 终审 I-2：与 publish 端点同款二次闸——_spawn 只挡本进程，publishing 可能是
@@ -1157,7 +1076,7 @@ async def delete_record(request: Request, app_id: int, rid: int):
     """
     sf = request.app.state.session_factory
     try:
-        app = await _require_app_owner(request, app_id)
+        app, _role = await _require_app(request, app_id)
     except DeployError as e:
         raise _http(e)
     async with sf() as s:

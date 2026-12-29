@@ -194,7 +194,7 @@ describe('ChatView 侧栏手柄', () => {
   })
 })
 
-describe('ChatView 共享只读（Ticket 007）', () => {
+describe('ChatView 会话级只读（ADR-0102）', () => {
   class FakeWS {
     static opened = []
     constructor(url) { FakeWS.opened.push(url) }
@@ -213,9 +213,10 @@ describe('ChatView 共享只读（Ticket 007）', () => {
   })
   afterEach(() => { globalThis.WebSocket = realWS })
 
-  it('被共享工作区：隐藏输入区、显示「共享旁观 · 只读」，右栏带只读标记', async () => {
+  it('access=watch：隐藏输入区、显示「共享旁观 · 只读」，右栏带只读标记', async () => {
     const { wrapper, store } = await mountView({ workspaceId: 7 })
     store.workspaces = [{ id: 7, name: '订单台账', role: 'collaborator' }]
+    store.currentSessionAccess = 'watch'
     await nextTick()
 
     expect(wrapper.find('.stub-input').exists()).toBe(false)
@@ -224,15 +225,34 @@ describe('ChatView 共享只读（Ticket 007）', () => {
     expect(wrapper.find('.stub-file-panel').attributes('data-read-only')).toBe('true')
   })
 
-  it('被共享工作区打开会话照常连 WS：后端按角色切旁观只读（Ticket 008）', async () => {
+  it('被共享者自有会话（access=full）：显示输入区，打开会话照常连 WS', async () => {
+    getSessionDetail.mockResolvedValue({
+      data: { id: 1, workspace_id: 7, todo_state: [], effective_model: null, access: 'full' },
+    })
+    const { wrapper, store } = await mountView({ workspaceId: 7 })
+    store.workspaces = [{ id: 7, name: '订单台账', role: 'collaborator' }]
+    store.currentSessionAccess = 'full'
+    await nextTick()
+
+    expect(wrapper.find('.stub-input').exists()).toBe(true)
+    expect(wrapper.find('.zc-readonly-bar').exists()).toBe(false)
+    expect(wrapper.find('.stub-file-panel').attributes('data-read-only')).toBe('false')
+
+    await store.openSession(1, 7)
+    expect(FakeWS.opened).toEqual(['ws://test'])
+    expect(store.currentSessionId).toBe(1)
+  })
+
+  it('被共享者看所有者会话（access=watch）：打开照常连 WS，后端按 access 判旁观', async () => {
+    getSessionDetail.mockResolvedValue({
+      data: { id: 1, workspace_id: 7, todo_state: [], effective_model: null, access: 'watch' },
+    })
     const { store } = await mountView({ workspaceId: 7 })
     store.workspaces = [{ id: 7, name: '订单台账', role: 'collaborator' }]
 
     await store.openSession(1, 7)
-
-    // 旁观也走同一个入口：连上后后端只下发事件、任何上行一律只读拒绝
+    expect(store.currentSessionAccess).toBe('watch')
     expect(FakeWS.opened).toEqual(['ws://test'])
-    expect(store.currentSessionId).toBe(1)
   })
 
   it('所有者工作区不受影响：输入区在，打开会话照常连 WS', async () => {

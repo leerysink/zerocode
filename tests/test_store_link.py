@@ -138,14 +138,16 @@ async def test_解绑权限与非商店闸门(sf):
         with pytest.raises(DeployError) as e:
             await links.unlink(sf, app_id=app["id"], actor_id=stranger)
         assert e.value.status == 404
-        # 被共享者可见但非 owner → 403
+        # 被共享者：解绑开放（ADR-0102）；卸载仍仅所有者 → 403
         async with sf() as s:
             await s.execute(text(
                 "INSERT INTO app_share (app_id, user_id, created_by) VALUES (:a, :u, :c)"),
                 {"a": app["id"], "u": stranger, "c": owner})
             await s.commit()
+        res = await links.unlink(sf, app_id=app["id"], actor_id=stranger)
+        assert res["ok"] is True
         with pytest.raises(DeployError) as e:
-            await links.unlink(sf, app_id=app["id"], actor_id=stranger)
+            await links.uninstall(sf, app_id=app["id"], actor_id=stranger)
         assert e.value.status == 403
     finally:
         await _cleanup(sf, app)

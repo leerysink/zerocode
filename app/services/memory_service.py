@@ -368,8 +368,12 @@ def _is_fk_violation(exc: IntegrityError) -> bool:
 
 
 async def create(session_factory, workspace_id: int, type: str, content: str,
-                 title: str | None = None, enabled: bool = True) -> dict:
-    """落一条记忆，返回整行（含 id，BIGINT）。校验不过即抛 DeployError，绝不落半条。"""
+                 title: str | None = None, enabled: bool = True,
+                 embed_user_id: int | None = None) -> dict:
+    """落一条记忆，返回整行（含 id，BIGINT）。校验不过即抛 DeployError，绝不落半条。
+
+    embed_user_id（ADR-0102）：算向量用的账号；缺省 = 工作区所有者（旧行为）。
+    """
     _check_type(type)
     _check_content(content)
     # 净化放在入库之前：库里、日志里、事件流里都不留原始明文（票面红线）。
@@ -388,7 +392,8 @@ async def create(session_factory, workspace_id: int, type: str, content: str,
         # 向量在净化之后、落库之前算（005）。算不出就是 NULL，行照常进：
         # embedding 是可选增强，不能让它把记忆写入带倒（故事 5）。
         # provider 层的维度校验把字面量锁在 EMBEDDING_DIM，不会把异维向量送到定维列上。
-        embedding = await _embedding_literal(s, ws_row[0], title, content)
+        embedding = await _embedding_literal(
+            s, embed_user_id if embed_user_id is not None else ws_row[0], title, content)
         try:
             row = (await s.execute(text(
                 "INSERT INTO workspace_memory (workspace_id, type, title, content, embedding, enabled) "
@@ -412,7 +417,7 @@ async def create(session_factory, workspace_id: int, type: str, content: str,
 
 async def update(session_factory, workspace_id: int, memory_id, *, type: str | None = None,
                  content: str | None = None, title: str | None = None,
-                 enabled: bool | None = None) -> dict:
+                 enabled: bool | None = None, embed_user_id: int | None = None) -> dict:
     """就地改同一行（只 SET 传进来的字段），返回改后的整行。
 
     三个硬规定：① id 不存在或不属于本 workspace → 404，绝不顺手新建（故事 7/8）；
@@ -452,7 +457,7 @@ async def update(session_factory, workspace_id: int, memory_id, *, type: str | N
             # 只改 type/enabled 时不重算：文本没动，既省一次调用也不会把可用向量刷成 NULL。
             # 算不出来就写 NULL：陈旧向量比没向量危险——它会按旧文本把这条召回出来。
             fields["embedding"] = await _embedding_literal(
-                s, cur[2],
+                s, embed_user_id if embed_user_id is not None else cur[2],
                 fields["title"] if "title" in fields else cur[0],
                 fields["content"] if "content" in fields else cur[1])
         # 列名只来自上面几个硬编码分支，不取自模型传入的字段名；值全走绑定参数
@@ -501,12 +506,11 @@ PANEL_LIMIT_MAX = 500
 
 
 async def require_workspace(session_factory, workspace_id: int, owner_user_id) -> None:
-    """归属闸：工作区存在且属于 `owner_user_id` 才放行；传 None = 不看归属（创始人）。
+    """归属闸（ADR-0102）：工作区存在且对 `owner_user_id` 可见才放行；传 None = 创始人 bypass。
 
+    可见 = 工作区所有者本人，或被共享者（经 app_share → app_project.workspace_id 命中）。
     越权与不存在**同一个 404、同一句文案**（沿用 workspaces.delete 的既有口径：
     “工作区不存在”不带 id、不分 403）：拆成 403/404 就等于告诉探测者“这行真的存在”。
-    无主遗留行（owner NULL）对非创始人一律 404：写入侧（002）允许无主工作区落记忆
-    是历史遗留兼容，但面板是权限入口，不能比工具宽松。
 
     本函数是模块 docstring 里那条硬规矩的唯一执行点：HTTP 面上的归属闸挂在
     `app/api/memories.py` 的 **router 级 dependencies** 上（007 二轮 review M-1 定为机械强制，
@@ -514,7 +518,15 @@ async def require_workspace(session_factory, workspace_id: int, owner_user_id) -
     """
     async with session_factory() as s:
         row = await _workspace_owner(s, workspace_id)
-    if row is None or (owner_user_id is not None and row[0] != owner_user_id):
+        if row is None:
+            raise DeployError("工作区不存在", status=404)
+        if owner_user_id is None or row[0] == owner_user_id:
+            return
+        hit = (await s.execute(text(
+            "SELECT 1 FROM app_share sh JOIN app_project a ON a.id = sh.app_id "
+            "WHERE a.workspace_id = :w AND sh.user_id = :u"),
+            {"w": workspace_id, "u": owner_user_id})).first()
+    if hit is None:
         # 文案不拼 workspace_id：两种情形必须逐字节相同，否则“存在但不属于你”就能被探测出来
         raise DeployError("工作区不存在", status=404)
 
@@ -733,7 +745,8 @@ def dedupe_policy(top_k: int | None = None) -> RecallPolicy:
 async def recall_memories(session_factory, workspace_id: int, query: str | None,
                           top_k: int | None = None,
                           cfg: dict | None = None,
-                          policy: RecallPolicy | None = None) -> list[dict]:
+                          policy: RecallPolicy | None = None,
+                          embed_user_id: int | None = None) -> list[dict]:
     """召回收口（006）：开关短路 → 向量路 + 无向量行补齐 → topK 截断 → token 封顶。
 
     三重上限只在这一个接缝里生效，降级路也不例外：侧门不收口等于没收口。
@@ -751,7 +764,8 @@ async def recall_memories(session_factory, workspace_id: int, query: str | None,
     # 总开关关掉：一条 SQL 也不为召回发出去（而不是“查出来再丢弃”）
     if not policy.enabled:
         return []
-    semantic = await _recall_by_vector(session_factory, workspace_id, query, policy)
+    semantic = await _recall_by_vector(session_factory, workspace_id, query, policy,
+                                       embed_user_id=embed_user_id)
     if semantic is None:
         # 这轮根本用不上向量：全量走关键词（包括有向量的行），升级前的行为不比现在差
         rows = await _recall_by_keyword(session_factory, workspace_id, query)
@@ -768,7 +782,8 @@ async def recall_memories(session_factory, workspace_id: int, query: str | None,
 
 
 async def _recall_by_vector(session_factory, workspace_id: int, query: str | None,
-                            policy: RecallPolicy) -> list[dict] | None:
+                            policy: RecallPolicy,
+                            embed_user_id: int | None = None) -> list[dict] | None:
     """余弦距离升序取 topK，相似度阈值在 Python 侧过滤。
 
     **返回 None 与返回 [] 是两种相反语义，混成一个就破功**：
@@ -787,7 +802,8 @@ async def _recall_by_vector(session_factory, workspace_id: int, query: str | Non
         ws_row = await _workspace_owner(s, workspace_id)
         if ws_row is None:
             return None
-        qvec = await _embedding_literal(s, ws_row[0], None, query)
+        qvec = await _embedding_literal(
+            s, embed_user_id if embed_user_id is not None else ws_row[0], None, query)
         if qvec is None:
             return None
         sql = _VECTOR_RECALL_HEAD + "ORDER BY embedding <=> q.v"

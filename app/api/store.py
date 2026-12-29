@@ -233,8 +233,7 @@ async def publish_to_store(request: Request, app_id: int, body: ReleaseIn,
         # 分类校验是全链最便宜的闸（规格 §4.8）：先于所有权与五道闸门，错分类直接 400
         category = await categories.normalize(sf, body.category)
         # 上架仅所有者（规格 2026-11-16 §5.4）：release 服务按 id 直取应用，判权必须在这里先过接缝
-        _app, role = await app_service.get_app_for_user(sf, app_id, actor["id"])
-        app_service.require_owner(role)
+        _app, _role = await app_service.get_app_for_user(sf, app_id, actor["id"])
         return await release_svc.create_release(
             sf, app_id=app_id, title=body.title, summary=body.summary,
             category=category, actor_id=actor["id"])
@@ -259,8 +258,7 @@ async def fork_store_instance(request: Request, app_id: int, body: ForkIn, actor
     sf = request.app.state.session_factory
     try:
         _reject_if_task_running(request, app_id)
-        app, role = await app_service.get_app_for_user(sf, app_id, actor["id"])
-        app_service.require_owner(role)
+        app, _role = await app_service.get_app_for_user(sf, app_id, actor["id"])
         if not app.get("store"):
             raise DeployError("该应用不是商店实例", status=404)
         return await baseline.resolve_fork(sf, app, body.choice)
@@ -279,8 +277,7 @@ async def upgrade_store_instance(request: Request, app_id: int, body: UpgradeIn,
     hub = request.app.state.deploy_hub
     try:
         _reject_if_task_running(request, app_id)
-        app, role = await app_service.get_app_for_user(sf, app_id, actor["id"])
-        app_service.require_owner(role)
+        app, _role = await app_service.get_app_for_user(sf, app_id, actor["id"])
         if not app.get("store"):
             raise DeployError("该应用不是商店实例", status=404)
         _spawn(request, app_id, lambda: upgrade.run_upgrade(
@@ -566,8 +563,7 @@ async def store_link(request: Request, app_id: int, actor: dict = Actor):
     from app.services import app_service
     from app.store import baseline
     try:
-        app, role = await app_service.get_app_for_user(sf, app_id, actor["id"])
-        app_service.require_owner(role)   # 商店绑定不对被共享者开放（规格 §5.4 仅 owner）
+        app, _role = await app_service.get_app_for_user(sf, app_id, actor["id"])
         if not app.get("store"):
             raise DeployError("该应用不是商店实例", status=404)
         return await baseline.upgrade_info(sf, app)

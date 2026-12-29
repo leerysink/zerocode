@@ -27,6 +27,7 @@ function mountStart({
   workspaces = [{ id: 1, name: '测试应用', role: 'owner' }],
   currentWorkspaceId = 1,
   currentSessionId = 15,
+  currentSessionAccess = null,
 } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -35,6 +36,7 @@ function mountStart({
   store.workspaces = workspaces
   store.currentWorkspaceId = currentWorkspaceId
   store.currentSessionId = currentSessionId
+  store.currentSessionAccess = currentSessionAccess
   const wrapper = mount(SessionStart, { global: { plugins: [pinia] } })
   return { wrapper, store }
 }
@@ -116,15 +118,26 @@ describe('会话起始页：示例提问卡', () => {
 })
 
 describe('会话起始页：只读旁观', () => {
-  it('被共享者看到等待提示，不渲染示例提问卡与小提示', () => {
+  it('access=watch（被共享者看所有者会话）看到等待提示，不渲染示例提问卡与小提示', () => {
     const { wrapper } = mountStart({
       apps: [],
       workspaces: [{ id: 1, name: '测试应用', role: 'collaborator' }],
+      currentSessionAccess: 'watch',
     })
     expect(wrapper.find('.zc-start-title').text()).toBe('等待所有者开始对话')
     expect(wrapper.find('.zc-start-sub').text()).toContain('只读旁观')
     expect(wrapper.find('.zc-start-card').exists()).toBe(false)
     expect(wrapper.find('.zc-start-tips').exists()).toBe(false)
     expect(wrapper.find('[data-test="start-context"]').text()).toContain('测试应用')
+  })
+
+  it('被共享者看自己的独立会话（access=full）：正常起始页与示例卡', () => {
+    const { wrapper } = mountStart({
+      apps: [],
+      workspaces: [{ id: 1, name: '共享应用', role: 'collaborator' }],
+      currentSessionAccess: 'full',
+    })
+    expect(wrapper.find('.zc-start-title').text()).toBe('开始你的第一句话吧')
+    expect(wrapper.findAll('.zc-start-card')).toHaveLength(4)
   })
 })

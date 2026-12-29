@@ -285,6 +285,12 @@ def remove_session_dir(uid: int, session_id: int) -> None:
         logger.exception("删除会话附件目录失败 uid=%s session=%s", uid, session_id)
 
 
+def remove_session_dirs(session_id: int, uids) -> None:
+    """删除一个会话在全部上传者（多个 uid）名下的附件目录（ADR-0102：多人续聊同一会话）。"""
+    for uid in uids:
+        remove_session_dir(uid, session_id)
+
+
 async def cleanup_orphans(sf, ttl_hours: int = ORPHAN_TTL_HOURS) -> int:
     removed = 0
     try:

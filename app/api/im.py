@@ -118,19 +118,19 @@ class GroupBindingIn(BaseModel):
     chat_id: str
 
 
-async def _require_app_owner_http(request: Request, app_id: int):
-    """apps.py 的 owner 门禁把 DeployError 抛出来；这里按 apps.py 的既有口径映射成 HTTP。"""
-    from app.api.apps import _require_app_owner
+async def _require_app_http(request: Request, app_id: int):
+    """应用可见性判权（ADR-0102：被共享者与所有者同权）；按 apps.py 口径映射成 HTTP。"""
+    from app.api.apps import _require_app
     from app.deploy.errors import DeployError
     try:
-        return await _require_app_owner(request, app_id)
+        return await _require_app(request, app_id)
     except DeployError as e:
         raise HTTPException(e.status, str(e))
 
 
 @apps_router.get("/{app_id}/im-groups")
 async def list_im_groups(request: Request, app_id: int):
-    await _require_app_owner_http(request, app_id)
+    await _require_app_http(request, app_id)
     sf = request.app.state.session_factory
     async with sf() as s:
         rows = (await s.execute(text(
@@ -141,7 +141,7 @@ async def list_im_groups(request: Request, app_id: int):
 
 @apps_router.post("/{app_id}/im-groups")
 async def add_im_group(request: Request, app_id: int, body: GroupBindingIn):
-    await _require_app_owner_http(request, app_id)
+    await _require_app_http(request, app_id)
     channel = (body.channel or "").strip()
     chat_id = (body.chat_id or "").strip()
     if channel not in CHANNELS:
@@ -165,7 +165,7 @@ async def add_im_group(request: Request, app_id: int, body: GroupBindingIn):
 
 @apps_router.delete("/{app_id}/im-groups/{binding_id}")
 async def delete_im_group(request: Request, app_id: int, binding_id: int):
-    await _require_app_owner_http(request, app_id)
+    await _require_app_http(request, app_id)
     sf = request.app.state.session_factory
     async with sf() as s:
         await s.execute(text(

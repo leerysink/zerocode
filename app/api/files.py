@@ -308,7 +308,7 @@ class SaveIn(BaseModel):
 
 @router.put("/files/save")
 async def files_save(request: Request, body: SaveIn):
-    root = await _root_of(request, body.workspace_id, owner_only=True)
+    root = await _root_of(request, body.workspace_id)
     try:
         f = resolve_in_workspace(root, body.path)
     except Exception as e:
@@ -371,7 +371,7 @@ async def fs_git_diff(request: Request, workspace_id: int, sha: str, path: str |
 async def fs_git_revert(request: Request, body: GitRevertIn):
     """源码回滚 = revert 式新提交；不影响数据库，prod 需重新发布（ADR-0099）。"""
     from app.services import workspace_git as _ws_git
-    root = await _root_of(request, body.workspace_id, owner_only=True)
+    root = await _root_of(request, body.workspace_id)
     if body.path:
         from app.deploy.guard import is_protected
         if is_protected(root, body.path):

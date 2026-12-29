@@ -7,7 +7,7 @@
 依次补发 tool_result({"cancelled": true}) → error("已取消") → status(idle)，
 读 3 条才与「tail 含 error(已取消)+status」断言自洽。
 """
-import asyncio, contextlib, json, secrets, tempfile
+import asyncio, contextlib, json, secrets, tempfile, time
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text as _sql
@@ -1110,7 +1110,7 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
     # 漏接线时工具会静默降级成「没有视觉能力」，全绿但功能不存在。
     sentinel_model_cfg = {"id": "spy-model", "supports_vision": False}
 
-    async def fake_resolve_model(sf, session_id, cfg):
+    async def fake_resolve_model(sf, session_id, cfg, speaker_user_id=None):
         return sentinel_model_cfg
 
     monkeypatch.setattr(session_run, "resolve_model", fake_resolve_model)
@@ -1118,7 +1118,7 @@ def test_ws_injects_deploy_hub_and_task_table(client, monkeypatch):
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
                      deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None,
-                     read_only=False):
+                     read_only=False, speaker_user_id=None):
             self.get_cfg = config_provider
             self.send = send
             captured.update(hub=deploy_hub, tasks=dev_tasks, model_cfg=model_cfg)
@@ -1180,7 +1180,7 @@ def test_ws_confirm_switch_can_be_turned_off_from_config(client, monkeypatch):
     class Spy:
         def __init__(self, sf, llm, config_provider, send, ask, confirm, pop_pending=None,
                      deploy_hub=None, dev_tasks=None, model_cfg=None, clarify_waived=None,
-                     read_only=False):
+                     read_only=False, speaker_user_id=None):
             self.get_cfg = config_provider
             self.send = send
 
@@ -1438,6 +1438,174 @@ def test_ws_collaborator_watcher_replays_pending_confirm(client):
     finally:
         hub.pending_confirms.pop(sid, None)
         _drop_planted_app(client, aid)
+
+
+def test_ws_collaborator_can_chat_in_own_session(client):
+    """被共享者在自己的独立会话上走全权链路（ADR-0102 / 票 001）：能发言、作答、收流。"""
+    owner = client.get("/api/auth/me").json()
+    collab = _register_actor(client, "ws-collab")
+    aid = _plant_shared_app(client, owner_id=owner["id"], collab_id=collab["id"])
+    client.app.state.llm_factory = lambda cfg: ScriptedLLM([
+        done(None, [_ask_tool_call("c1", "选哪个")]), done("协作者答完了")])
+    try:
+        with _acting_as(client, collab["token"]):
+            r = client.post("/api/sessions", json={"workspace_id": client.zc_wsid})
+            assert r.status_code == 200, r.text
+            csid = r.json()["id"]
+            assert r.json()["access"] == "full"
+            with client.websocket_connect(f"/ws/chat/{csid}") as ws:
+                ws.send_json({"type": "user_message", "content": "开始"})
+                for _ in range(8):
+                    if ws.receive_json()["type"] == "ask_user":
+                        break
+                else:
+                    pytest.fail("自有会话应收到提问卡")
+                ws.send_json({"type": "ask_submit",
+                              "answers": [{"question": "选哪个", "answer": "A"}]})
+                got = []
+                for _ in range(12):
+                    ev = ws.receive_json()
+                    got.append(ev)
+                    if ev["type"] == "status":
+                        break
+                assert any(e["type"] == "message_done" and e["content"] == "协作者答完了"
+                           for e in got), got
+        # 消息落库；所有者也能看到该会话并全权打开
+        rows = client.get(f"/api/sessions/{csid}/messages").json()
+        assert any(r0.get("content") == "开始" for r0 in rows)
+        assert client.get(f"/api/sessions/{csid}").json()["access"] == "full"
+    finally:
+        _drop_planted_app(client, aid)
+
+
+def test_ws_multi_participants_same_session_broadcast_and_first_responder(client):
+    """ADR-0102 / 票 003：同一会话所有者与创建者同时在线——都收下行事件（多播），
+    待答卡先响应者生效（另一方的答案不落库），后到者旧上行收 interaction_expired。"""
+    owner = client.get("/api/auth/me").json()
+    collab = _register_actor(client, "ws-collab")
+    aid = _plant_shared_app(client, owner_id=owner["id"], collab_id=collab["id"])
+    hub = client.app.state.hub
+    client.app.state.llm_factory = lambda cfg: ScriptedLLM([
+        done(None, [_ask_tool_call("c1", "选哪个")]), done("双端收尾")])
+    stack = contextlib.ExitStack()
+    try:
+        with _acting_as(client, collab["token"]):
+            csid = client.post("/api/sessions",
+                               json={"workspace_id": client.zc_wsid}).json()["id"]
+            ws_c = stack.enter_context(client.websocket_connect(f"/ws/chat/{csid}"))
+        ws_o = stack.enter_context(client.websocket_connect(f"/ws/chat/{csid}"))
+        assert len(hub.emits.get(csid, {})) == 2
+
+        ws_c.send_json({"type": "user_message", "content": "开始"})
+        ask_c = ask_o = None
+        for _ in range(14):
+            ev = ws_c.receive_json()
+            if ev["type"] == "ask_user":
+                ask_c = ev
+                break
+        for _ in range(14):
+            ev = ws_o.receive_json()
+            if ev["type"] == "ask_user":
+                ask_o = ev
+                break
+        assert ask_c and ask_o
+
+        # 所有者先答；创建者随后补答同一张卡 → 不产生第二份答案
+        ws_o.send_json({"type": "ask_submit", "answers": [{"answer": "A"}]})
+        ws_c.send_json({"type": "ask_submit", "answers": [{"answer": "B"}]})
+        tail_c, tail_o = [], []
+        for _ in range(16):
+            ev = ws_c.receive_json()
+            tail_c.append(ev)
+            if ev["type"] == "status":
+                break
+        for _ in range(16):
+            ev = ws_o.receive_json()
+            tail_o.append(ev)
+            if ev["type"] == "status":
+                break
+        for tail in (tail_c, tail_o):
+            assert any(e["type"] == "message_done" and e["content"] == "双端收尾"
+                       for e in tail), tail
+            assert any(e["type"] == "tool_result"
+                       and e["result"]["answers"] == [{"answer": "A"}] for e in tail), tail
+            assert not any(e["type"] == "tool_result"
+                           and e["result"].get("answers") == [{"answer": "B"}]
+                           for e in tail), tail
+
+        # run 收口后旧卡片再上行 → 只回给这条连接 interaction_expired（不广播）
+        time.sleep(0.1)
+        ws_c.send_json({"type": "ask_submit", "answers": [{"answer": "stale"}]})
+        assert ws_c.receive_json() == {"type": "interaction_expired"}
+    finally:
+        stack.close()
+        _drop_planted_app(client, aid)
+
+
+def test_ws_revoke_shared_collab_closes_full_and_cancels_run(client):
+    """ADR-0102 / 票 003：撤销共享立即断开被撤销用户的全权连接（share_revoked+4404），
+    并取消其发言触发的 running run；同会话所有者连接不受影响。"""
+    owner = client.get("/api/auth/me").json()
+    collab = _register_actor(client, "ws-collab")
+    aid = _plant_shared_app(client, owner_id=owner["id"], collab_id=collab["id"])
+    hub = client.app.state.hub
+    client.app.state.llm_factory = lambda cfg: _busy_hanging_llm()
+    stack = contextlib.ExitStack()
+    try:
+        with _acting_as(client, collab["token"]):
+            csid = client.post("/api/sessions",
+                               json={"workspace_id": client.zc_wsid}).json()["id"]
+            ws_c = stack.enter_context(client.websocket_connect(f"/ws/chat/{csid}"))
+        ws_c.send_json({"type": "user_message", "content": "挂起"})
+        for _ in range(10):
+            if ws_c.receive_json()["type"] == "ask_user":
+                break
+        else:
+            pytest.fail("被共享者自有会话应挂起提问")
+        assert csid in hub.running
+
+        with client.websocket_connect(f"/ws/chat/{csid}") as ws_o:
+            for _ in range(10):
+                ev = ws_o.receive_json()
+                if ev["type"] == "ask_user":
+                    break
+            # 撤销共享
+            r = client.delete(f"/api/apps/{aid}/share/{collab['id']}")
+            assert r.status_code == 200
+            assert ws_c.receive_json() == {"type": "share_revoked"}
+            with pytest.raises(WebSocketDisconnect) as ei:
+                ws_c.receive_json()
+            assert ei.value.code == 4404
+
+            tail = []
+            for _ in range(16):
+                ev = ws_o.receive_json()
+                tail.append(ev)
+                if ev["type"] == "status":
+                    break
+            assert any(e["type"] == "error" and e["message"] == "已取消" for e in tail), tail
+            assert tail[-1]["type"] == "status"
+        for _ in range(40):
+            if csid not in hub.running:
+                break
+            time.sleep(0.05)
+        assert csid not in hub.running
+        assert csid not in hub.run_meta
+    finally:
+        stack.close()
+        _drop_planted_app(client, aid)
+
+
+async def test_hub_cancel_runs_for_selects_speaker():
+    """只取消被撤销用户发言的 run；同工作区他人的 run 不动。"""
+    hub = ChatHub()
+    hub.running.update({1, 2})
+    hub.cancel_events[1] = asyncio.Event()
+    hub.cancel_events[2] = asyncio.Event()
+    hub.set_run(1, workspace_id=5, speaker_user_id=10)
+    hub.set_run(2, workspace_id=5, speaker_user_id=11)
+    assert await hub.cancel_runs_for(workspace_id=5, user_id=10) == 1
+    assert hub.cancel_events[1].is_set() and not hub.cancel_events[2].is_set()
 
 
 def test_ws_stranger_without_share_gets_4404(client):

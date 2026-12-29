@@ -16,11 +16,8 @@ router = APIRouter()
 async def get_browser_shot(request: Request, session_id: int, filename: str):
     uid = request.state.actor["id"]
     sf = request.app.state.session_factory
-    async with sf() as s:
-        wid = (await s.execute(text(
-            "SELECT workspace_id FROM chat_session WHERE id=:i"), {"i": session_id})).scalar()
-    role = await app_service.workspace_role(sf, wid, uid) if wid is not None else None
-    path = shots.resolve(session_id, filename) if role is not None else None
+    access = await app_service.session_access(sf, session_id, uid)
+    path = shots.resolve(session_id, filename) if access is not None else None
     if path is None:
         raise HTTPException(404, "截图不存在")
     return FileResponse(

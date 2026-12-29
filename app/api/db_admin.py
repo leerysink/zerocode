@@ -41,16 +41,8 @@ async def _load_app(request: Request, app_id: int) -> dict:
 
 
 def _require_select_only(role: str, statements: list[str]) -> None:
-    """被共享者只读（规格 2026-11-16 §2.6）：整批全部是 SELECT 才执行。
-
-    逐条 `classify_op`，任一条不是 select（`SELECT ... INTO` 与函数式写归入 other）
-    整批 403——先判完再执行，不出现「前半段成功、后半段被拒」。所有者不受限。
-    """
-    if role == "owner":
-        return
-    for sql in statements:
-        if svc.has_executable_content(sql) and svc.classify_op(sql) != "select":
-            raise HTTPException(403, "共享只读：仅允许 SELECT")
+    """占位保留：ADR-0102 起被共享者与所有者同权写，不再限制 SELECT-only。"""
+    return None
 
 
 @router.get("/{app_id}/db/audit")

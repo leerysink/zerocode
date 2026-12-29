@@ -23,9 +23,10 @@ const props = defineProps({
   workspaceId: { type: Number, required: true },
   width: { type: Number, default: 300 },
   collapsed: { type: Boolean, default: false },
-  // 被共享工作区（Ticket 007）：文件与变更可读，「打开文件夹」与记忆页签收掉——
-  // 后者不属共享范围（规格 §2.6），前者服务端也 403。
+  // 旁观会话（watch）：隐藏引用 @ 菜单（无输入框可填）；记忆页签仍可见（ADR-0102 记忆共享）。
   readOnly: { type: Boolean, default: false },
+  // 「打开文件夹」仅所有者可见（ADR-0102）：被共享者不渲染该宿主入口。
+  canOpenFolder: { type: Boolean, default: true },
 })
 
 const store = useChatStore()
@@ -200,7 +201,7 @@ onUnmounted(() => {
             <template #icon><reload-outlined /></template>
             刷新
           </a-button>
-          <a-button v-if="!readOnly" size="small" :loading="opening" @click="openWorkspaceFolder">
+          <a-button v-if="canOpenFolder" size="small" :loading="opening" @click="openWorkspaceFolder">
             <template #icon><folder-open-outlined /></template>
             打开文件夹
           </a-button>
@@ -267,7 +268,7 @@ onUnmounted(() => {
           />
         </div>
       </a-tab-pane>
-      <a-tab-pane v-if="!readOnly" key="memory" tab="记忆">
+      <a-tab-pane key="memory" tab="记忆">
         <MemoryPanel :workspace-id="props.workspaceId" />
       </a-tab-pane>
     </a-tabs>

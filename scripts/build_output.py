@@ -723,6 +723,11 @@ _UPDATE_DISPOSITIONS = (
      "WHERE id NOT IN (SELECT MIN(id) FROM actor GROUP BY nickname)",
      None,
      "昵称去重（WHERE 自限）"),
+    # V20261229_02：ADR-0102 发布审批链退役，存量 pending 申请一次性作废。
+    # WHERE 自带状态守卫（只命中 pending，跑过一遍后不再命中），原句即自限，保留不改写。
+    ("UPDATE app_publish_request SET status='cancelled' WHERE status='pending'",
+     None,
+     "发布审批退役：存量 pending 一次作废（WHERE 自限：只改 pending）"),
 )
 
 

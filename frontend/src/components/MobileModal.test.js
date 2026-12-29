@@ -665,7 +665,7 @@ describe('MobileModal 小程序预览码（规格 2026-11-09 US-16）', () => {
   })
 })
 
-describe('MobileModal 被共享者边界（Ticket 004）', () => {
+describe('MobileModal 被共享者同权（ADR-0102）', () => {
   async function mountAsCollaborator(over = {}) {
     vi.stubGlobal('location', { hostname: 'localhost' })
     mocks.api.appMobile.mockResolvedValue({ data: { ...INFO, ...over } })
@@ -678,13 +678,12 @@ describe('MobileModal 被共享者边界（Ticket 004）', () => {
     return wrapper
   }
 
-  it('图标覆盖与小程序操作区不渲染，只留只读提示', async () => {
+  it('图标覆盖与小程序操作区照常渲染，无只读提示', async () => {
     const w = await mountAsCollaborator()
-    expect(w.find('.zc-icon-pick').exists()).toBe(false)
-    expect(w.find('.zc-icon-reset').exists()).toBe(false)
-    expect(w.find('.zc-icon-input').exists()).toBe(false)
-    expect(w.find('.zc-mp').exists()).toBe(false)       // 整块小程序面板不挂载
-    expect(w.text()).toContain('被共享者只读')
+    expect(w.find('.zc-icon-pick').exists()).toBe(true)
+    expect(w.find('.zc-icon-input').exists()).toBe(true)
+    expect(w.find('.zc-mp').exists()).toBe(true)
+    expect(w.text()).not.toContain('被共享者只读')
   })
 
   it('地址/二维码照常可用，APK 可重打', async () => {

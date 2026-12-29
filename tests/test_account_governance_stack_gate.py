@@ -149,36 +149,6 @@ async def test_publish_gate_is_synchronous_and_emits_nothing(two_auth_clients):
         await _teardown(sf, target)
 
 
-async def test_approve_publish_request_is_gated_too(two_auth_clients):
-    """第七个入口：`批准发布申请` 即执行发布（ADR-0050），不接这道闸就是最大的绕行面。"""
-    admin, member = two_auth_clients
-    owner_uid = await _uid(member, "bob")
-    sf, occupied, target = await _gate_case(
-        member.app, owner_uid, limit=1, dev="running", prod="stopped", app_tag="appr")
-    try:
-        async with sf() as s:
-            req_id = (await s.execute(text(
-                "INSERT INTO app_publish_request (app_id, requester_id, status) "
-                "VALUES (:a, :r, 'pending') RETURNING id"),
-                {"a": target, "r": owner_uid})).scalar()
-            await s.commit()
-        r = await member.post(f"/api/apps/{target}/publish-requests/{req_id}/approve", json={})
-        assert r.status_code == 409, r.text
-        assert "上限" in r.json()["detail"], r.json()
-        async with sf() as s:
-            status = (await s.execute(text(
-                "SELECT status FROM app_publish_request WHERE id=:i"),
-                {"i": req_id})).scalar()
-        assert status == "pending", "闸门失败却已把申请置成 approved"
-    finally:
-        async with sf() as s:
-            await s.execute(text("DELETE FROM app_publish_request WHERE app_id=:i"),
-                            {"i": target})
-            await s.commit()
-        await _teardown(sf, occupied)
-        await _teardown(sf, target)
-
-
 async def test_restart_of_an_already_running_stack_stays_allowed(two_auth_clients, monkeypatch):
     """US-20a 净增规则：刚好跑满额度的人**必须还能重启**自己已有的栈。
 

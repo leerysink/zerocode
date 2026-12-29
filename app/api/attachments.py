@@ -17,17 +17,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _session_role(request: Request, session_id: int) -> str | None:
-    """会话 → 工作区 → 角色的单点判权（Ticket 000）：附件按「所聊会话的可见性」判，
-    会话本身经 workspace_role 收口，不在这里再拼一遍归属 JOIN。"""
-    sf = request.app.state.session_factory
-    async with sf() as s:
-        wid = (await s.execute(text(
-            "SELECT workspace_id FROM chat_session WHERE id=:i"),
-            {"i": session_id})).scalar()
-    if wid is None:
-        return None
-    return await app_service.workspace_role(sf, wid, request.state.actor["id"])
+async def _session_access(request: Request, session_id: int) -> str | None:
+    """会话级判权单点（ADR-0102）：附件按「所聊会话的可见性」判，
+    读写权限判定走 `app_service.session_access`，不在本模块另拼归属查询。"""
+    return await app_service.session_access(
+        request.app.state.session_factory, session_id, request.state.actor["id"])
 
 
 @router.post("/api/sessions/{session_id}/attachments", status_code=201)
@@ -35,12 +29,12 @@ async def upload_attachment(request: Request, session_id: int, filename: str = "
     uid = request.state.actor["id"]
     sf = request.app.state.session_factory
     async with sf() as s:
-        role = await _session_role(request, session_id)
-        if role is None:
+        access = await _session_access(request, session_id)
+        if access is None:
             raise HTTPException(404, "会话不存在")
-        if role != "owner":
-            # 上传仅所有者（规格 §2.6/§5.4）：被共享者已可见会话 → 403 诚实口径
-            raise HTTPException(403, "仅应用所有者可执行此操作")
+        if access != "full":
+            # 上传要求会话全权（ADR-0102）：旁观会话（watch）→ 403
+            raise HTTPException(403, "共享旁观为只读")
 
     # 类型不再准入（ADR-0076 决策 1）：先按较大档收字节，拿到头部才能用魔数定档。
     # 这个顺序是刻意的——图片的 5MB 闸因此是后置的，别当 bug 挪到流式循环里。
@@ -83,7 +77,7 @@ async def get_attachment(request: Request, attachment_id: int):
         row = (await s.execute(text(
             "SELECT a.storage_path, a.mime, a.filename, a.kind, a.session_id "
             "FROM message_attachment a WHERE a.id=:i"), {"i": attachment_id})).mappings().first()
-        role = await _session_role(request, row["session_id"]) if row else None
+        role = await _session_access(request, row["session_id"]) if row else None
     if not row or role is None:
         raise HTTPException(404, "附件不存在")
     path = att.resolve_storage_path(row["storage_path"])

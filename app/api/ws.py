@@ -128,8 +128,9 @@ async def ws_chat(ws: WebSocket, session_id: int):
         wid = (await s.execute(_sql(
             "SELECT workspace_id FROM chat_session WHERE id=:i"),
             {"i": session_id})).scalar()
-    role = await app_service.workspace_role(sf, wid, actor["id"]) if wid is not None else None
-    if role is None:
+    access = (await app_service.session_access(sf, session_id, actor["id"])
+              if wid is not None else None)
+    if access is None:
         await ws.accept()
         await ws.close(code=4404)
         return
@@ -138,7 +139,7 @@ async def ws_chat(ws: WebSocket, session_id: int):
     app = ws.app
     hub = app.state.hub
 
-    if role == "collaborator":
+    if access == "watch":
         await _watch_only(ws, session_id, hub,
                           workspace_id=wid, user_id=actor["id"])
         return
@@ -149,14 +150,25 @@ async def ws_chat(ws: WebSocket, session_id: int):
         except Exception:
             pass  # 连接已断开等场景：静默丢弃（单用户场景无回压需求）
 
+    async def close():
+        """撤销共享/退出时服务端主动收口：先推 share_revoked 帧再 4404（与旁观一致）。"""
+        try:
+            await ws.send_text(json.dumps({"type": "share_revoked"}, ensure_ascii=False))
+        except Exception:
+            pass
+        try:
+            await ws.close(code=4404)
+        except Exception:
+            pass
+
     async def reject(message: str, client_msg_id=None, running: bool = False):
         """非终态拒绝：带 client_msg_id（前端摘掉乐观气泡）与 running
         （false=根本没开跑，可解锁；true=仍在执行中，保持「停止」按钮）。"""
         await emit(session_id, {"type": "busy", "message": message,
                                 "client_msg_id": client_msg_id, "running": running})
 
-    # 按会话分槽注入：同会话后连覆盖，跨会话互不影响（终审修复轮2）
-    hub.set_emit(session_id, emit)
+    # 全权连接登记（ADR-0102）：同会话可多条并存；带元数据供撤销共享时精准关闭
+    hub.set_emit(session_id, emit, workspace_id=wid, user_id=actor["id"], close=close)
     # 重连状态自洽：连入时该会话仍在跑（刷新页面/断线重连/另开标签页），补发一帧
     # status(running) 快照，让前端把「停止」按钮亮回来。不补则前端 openSession 一律
     # 视为空闲 → 输入框解锁而后端仍在执行，用户每发一句都撞拒绝（死循环根因之一）。
@@ -172,7 +184,7 @@ async def ws_chat(ws: WebSocket, session_id: int):
             await emit(session_id, snap)
     # 挂起中的提问/确认在重连时补发：切走、刷新、另开标签页后卡片不消失，
     # ask/confirm future 不会永久挂起（否则会话卡死，用户既答不了也停不掉）。
-    await hub.replay_pending(session_id)
+    await hub.replay_pending(session_id, emit)
 
     try:
         while True:
@@ -202,7 +214,8 @@ async def ws_chat(ws: WebSocket, session_id: int):
                 # rejected 映射回自己的 busy 帧，文案原样带回
                 outcome = await deliver_user_message(
                     app.state, hub, session_id, text_,
-                    attachment_ids=attachment_ids, client_msg_id=cid)
+                    attachment_ids=attachment_ids, client_msg_id=cid,
+                    speaker_user_id=actor["id"])
                 if outcome["status"] == "rejected":
                     await reject(outcome["message"], cid, running=outcome["running"])
             elif t == "ask_submit":
@@ -237,7 +250,7 @@ async def ws_chat(ws: WebSocket, session_id: int):
                     try:
                         # compacting 起始帧由 compaction_service.compact 单点下发（skip 分支不发）：
                         # 这里再发一次，聊天流就会叠两条「压缩中」，而自动压缩路径本来没有这帧，两处发帧迟早对不上
-                        cfg = await config_getter_for(app.state, session_id)
+                        cfg = await config_getter_for(app.state, session_id, actor["id"])
                         llm = llm_factory_for(app.state, cfg)
                         keep = int(cfg.get("agent.compact_keep_recent", 8))
                         await compaction_service.compact(
