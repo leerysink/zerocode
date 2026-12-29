@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/favicon.svg" width="60" height="58" alt="造坞 Logo" />
-
-# 造坞
+# <img src="frontend/public/favicon.svg" width="40" height="39" alt="造坞 Logo" align="absmiddle" /> 造坞
 
 **团队级私有化 AI 软件交付平台**  
 从一句话生成、既有工程纳管、IM 群协同，到多端预览、失败自动回退与独立实例分发
