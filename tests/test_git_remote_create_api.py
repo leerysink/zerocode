@@ -56,7 +56,8 @@ async def test_create_repo_request_shapes_and_failure_mapping():
     assert gh_req[1]["authorization"] == "Bearer tok-h"
     assert gh_req[2] == {"name": "my-app", "private": False, "auto_init": False}
     g_req = [x for x in seen if "gitee.com" in x[0]][0]
-    assert "access_token=tok-g" in g_req[0]
+    assert "access_token" not in g_req[0], "令牌不得进查询串"
+    assert g_req[1]["authorization"] == "Bearer tok-g"
     assert g_req[2] == {"name": "my-app", "private": True, "auto_init": False}
 
     with pytest.raises(git_remote.GitRemoteError) as ei:

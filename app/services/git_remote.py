@@ -30,6 +30,45 @@ REMOTE_KEY_PREFIX = "gitremote."
 _HTTP_TIMEOUT = 10.0
 _USER_AGENT = "zerocode-git-remote"
 
+_TOKEN_QUERY_RE = re.compile(r"(access_token|private_token)=([^&\s\"']+)")
+
+
+def _redact_token_query(value):
+    if isinstance(value, str):
+        return _TOKEN_QUERY_RE.sub(r"\1=<redacted>", value)
+    try:
+        text = str(value)
+    except Exception:
+        return value
+    redacted = _TOKEN_QUERY_RE.sub(r"\1=<redacted>", text)
+    return redacted if redacted != text else value
+
+
+class _TokenLogFilter(logging.Filter):
+    """httpx 的 INFO 请求日志会带完整 URL：查询串里的 access_token/private_token 一律遮掉。"""
+
+    def filter(self, record):
+        try:
+            if isinstance(record.msg, str):
+                record.msg = _TOKEN_QUERY_RE.sub(r"\1=<redacted>", record.msg)
+            if isinstance(record.args, tuple):
+                record.args = tuple(_redact_token_query(a) for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: _redact_token_query(v) for k, v in record.args.items()}
+        except Exception:
+            pass
+        return True
+
+
+def _install_httpx_log_redaction() -> None:
+    for name in ("httpx", "httpx2"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, _TokenLogFilter) for f in lg.filters):
+            lg.addFilter(_TokenLogFilter())
+
+
+_install_httpx_log_redaction()
+
 
 class GitRemoteError(Exception):
     """远端能力的可读失败：`code` 给调用方分流，`detail` 给人看（绝不含令牌）。"""
@@ -81,18 +120,15 @@ async def verify_token(provider: str, token: str, *, transport=None) -> str:
     token = (token or "").strip()
     if not token:
         raise GitRemoteError("invalid", "令牌不能为空")
-    headers = {"User-Agent": _USER_AGENT}
+    headers = {"User-Agent": _USER_AGENT, "Authorization": f"Bearer {token}"}
     if provider == "gitee":
         url = "https://gitee.com/api/v5/user"
-        params = {"access_token": token}
     else:
         url = "https://api.github.com/user"
-        params = None
-        headers["Authorization"] = f"Bearer {token}"
         headers["Accept"] = "application/vnd.github+json"
     try:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, transport=transport) as client:
-            resp = await client.get(url, params=params, headers=headers)
+            resp = await client.get(url, headers=headers)
     except httpx.HTTPError as e:
         raise _request_error(provider, e) from e
     if resp.status_code != 200:
@@ -396,20 +432,16 @@ async def create_repo(provider: str, token: str, name: str, *, private: bool = T
     token = (token or "").strip()
     if not token:
         raise GitRemoteError("invalid", "令牌不能为空")
-    headers = {"User-Agent": _USER_AGENT}
+    headers = {"User-Agent": _USER_AGENT, "Authorization": f"Bearer {token}"}
     if provider == "gitee":
         url = "https://gitee.com/api/v5/user/repos"
-        params = {"access_token": token}
-        payload = {"name": name, "private": bool(private), "auto_init": False}
     else:
         url = "https://api.github.com/user/repos"
-        params = None
-        headers["Authorization"] = f"Bearer {token}"
         headers["Accept"] = "application/vnd.github+json"
-        payload = {"name": name, "private": bool(private), "auto_init": False}
+    payload = {"name": name, "private": bool(private), "auto_init": False}
     try:
         async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
-            resp = await client.post(url, params=params, headers=headers, json=payload)
+            resp = await client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as e:
         raise _request_error(provider, e) from e
     if resp.status_code not in (200, 201):

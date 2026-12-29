@@ -94,10 +94,12 @@ async def test_tokens_are_isolated_per_account(two_auth_clients, monkeypatch):
 @pytest.mark.asyncio
 async def test_verify_token_maps_platform_responses():
     def handler(request: httpx.Request) -> httpx.Response:
+        # 令牌只走 Authorization 头，绝不进查询串（查询串会被 httpx INFO 日志打出来）
+        assert "access_token" not in str(request.url)
         if "gitee.com" in str(request.url):
-            if "bad" in str(request.url):
-                return httpx.Response(401, json={"error": "invalid_token"})
-            return httpx.Response(200, json={"login": "gitee-user"})
+            if request.headers.get("authorization") == "Bearer good-token":
+                return httpx.Response(200, json={"login": "gitee-user"})
+            return httpx.Response(401, json={"error": "invalid_token"})
         if request.headers.get("authorization") == "Bearer good-token":
             return httpx.Response(200, json={"login": "octo"})
         return httpx.Response(401, json={"message": "Bad credentials"})
@@ -132,3 +134,19 @@ async def test_get_cred_returns_decrypted_credentials_or_none(client, monkeypatc
     await client.put("/api/git/tokens", json={"provider": "gitee", "token": "gitee-token-9999"})
     cred = await git_remote.get_cred(sf, uid, "gitee")
     assert cred == {"username": "u1", "token": "gitee-token-9999"}
+
+
+def test_httpx_log_filter_redacts_token_query(caplog):
+    """真机走查发现：httpx 的 INFO 请求日志会带完整 URL，查询串里的 access_token 会落日志。
+    本过滤在日志出口统一遮掉（即便将来又有代码把令牌放进查询串）。"""
+    import logging
+    from app.services import git_remote as gr  # import 即安装过滤器
+
+    assert any(isinstance(f, gr._TokenLogFilter)
+               for f in logging.getLogger("httpx").filters)
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        logging.getLogger("httpx").info(
+            "HTTP Request: POST https://gitee.com/api/v5/user/repos?access_token=secret-xyz&x=1")
+    assert "secret-xyz" not in caplog.text
+    assert "access_token=<redacted>" in caplog.text
+    assert "x=1" in caplog.text
