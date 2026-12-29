@@ -356,7 +356,10 @@ def _history(root: Path, limit: int, offset: int) -> dict:
             "session_id": tr.get("ZeroCode-Session"),
             "message_id": tr.get("ZeroCode-Message"),
         })
-    _, dirty, _ = _run(root, "status", "--porcelain")
+    # 读路径（历史轮询）不在 lock_for 里：`GIT_OPTIONAL_LOCKS=0` 让 status 不去刷新索引、
+    # 不抢 index.lock——否则面板轮询与 debounce 快照的 `add -A` 会撞锁（真机走查复现过
+    # 「无法落版本线：Unable to create index.lock」）。
+    _, dirty, _ = _run(root, "status", "--porcelain", env={"GIT_OPTIONAL_LOCKS": "0"})
     pending = bool(dirty.strip())
     blocked: list[str] = []
     if pending:

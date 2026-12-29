@@ -432,3 +432,27 @@ def test_workspace_can_be_removed_after_commits(tmp_path):
     asyncio.run(git.snapshot(root, kind="run", session_id=1))
     shutil.rmtree(root)          # 不带 ignore_errors：删不掉就该红
     assert not root.exists()
+
+
+@pytest.mark.asyncio
+async def test_history_status_never_takes_optional_index_lock(tmp_path, monkeypatch):
+    """真机走查复现：历史面板轮询（history 不在 lock_for 里）的 status 刷新索引会与写盘快照
+    的 `add -A` 撞 index.lock，导致快照提交失败。读路径必须带 GIT_OPTIONAL_LOCKS=0。"""
+    root = _worktree(tmp_path)
+    await git.ensure_repo(root)
+    (root / "src.txt").write_text("dirty\n", encoding="utf-8", newline="")
+    captured = []
+    real_run = subprocess.run
+
+    def spy_run(cmd, **kwargs):
+        captured.append((list(cmd), dict(kwargs.get("env") or {})))
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    res = await git.history(root)
+    assert res["pending"] is True
+    status_calls = [(cmd, env) for cmd, env in captured
+                    if "status" in cmd and "--porcelain" in cmd]
+    assert status_calls, "history 必须查工作区状态"
+    assert all(env.get("GIT_OPTIONAL_LOCKS") == "0" for _, env in status_calls), \
+        "读路径 status 不得抢可选的 index.lock"
