@@ -654,6 +654,7 @@ watch(() => props.workspaceId, async () => {
           ref="historyRef"
           :workspace-id="workspaceId"
           :read-only="workspaceReadOnly"
+          :workspace-name="workspaceName"
           @rolled-back="onRolledBack"
         />
       </div>

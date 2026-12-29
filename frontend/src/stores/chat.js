@@ -11,6 +11,7 @@
 // / session_title(首条消息自动命名，就地更新侧栏标题)
 // / interaction_expired(后端已无这次确认/回答的挂起点：把待答卡收口成已中断并解锁输入)；
 // / share_revoked(共享被撤销/自行退出：服务端随后以 4404 关闭旁观连接，视图提示并回应用页)；
+// / git_autopush_offer(run 收口自动推确认：瞬态载荷，聊天页据它弹确认卡，确认/拒绝后清空)；
 // 终态 = error / status(idle|error)，busy、status(running) 与 steering_done 都不是。
 // message_done 是**轮次收口**而非终态：工具轮在派发工具前也发一次，一次执行可以有多条。
 // compacting / compaction_done / notice 三者驱动聊天流里同一枚压缩标记：开始放一枚，终态就地定稿
@@ -408,6 +409,10 @@ export function applyEvent(store, ev) {
         }
       }
       break
+    case 'git_autopush_offer':
+      // 自动推确认（ADR-0103）：run 收口落了提交且该工作区开着 auto_push 才发；瞬态不落库不补发
+      store.gitAutoPushOffer = ev
+      break
     case 'share_revoked':
       // 撤销/退出（Ticket 010）：服务端推完这一帧就以 4404 关闭旁观连接。
       // 视图层据此提示「共享已撤销」并回应用页；连接本身由 onclose 的 4404 分支安静收掉。
@@ -452,6 +457,7 @@ export const useChatStore = defineStore('chat', {
     pendingOutbox: {}, // client_msg_id -> {sessionId, text, attachments}：未被后端确认的乐观消息
     retrying: false, // retry 重传中：防止连点并发重复上传
     shareRevoked: false, // 旁观中共享被撤销/自行退出（Ticket 010）：视图提示并回应用页
+    gitAutoPushOffer: null, // run 收口自动推确认（ADR-0103）：瞬态事件载荷，确认/拒绝后清空
     currentSessionAccess: null, // 会话级权限（服务端下发）：full=全权，watch=只读旁观（ADR-0102）
   }),
   getters: {
@@ -465,6 +471,9 @@ export const useChatStore = defineStore('chat', {
   actions: {
     async loadWorkspaces() {
       this.workspaces = (await listWorkspaces()).data
+    },
+    clearGitAutoPushOffer() {
+      this.gitAutoPushOffer = null
     },
     async openSession(id, workspaceId = null) {
       // 离开旧会话：把当前内容留成快照，下次切回先摆出来（只在已成功装入过历史时留）

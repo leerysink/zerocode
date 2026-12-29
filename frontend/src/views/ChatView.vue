@@ -9,8 +9,10 @@
 // 撤销/退出（Ticket 010）：后端推 share_revoked 后以 4404 断开；此处提示并整页回应用页——
 // 全量重载顺便清掉本页缓存的协作方数据（会话快照/权限态），比原地路由切换干净。
 import { computed, onMounted, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
+import { gitPush } from '../api'
 import { useChatStore } from '../stores/chat'
+import { autoPushConfirmText, pushFailText, scanConfirmText } from '../utils/gitRemote'
 import { useChatSidePanels } from '../composables/useChatSidePanels'
 import SideBar from '../components/SideBar.vue'
 import NavRail, { NAV_RAIL_WIDTH } from '../components/NavRail.vue'
@@ -36,6 +38,49 @@ watch(() => store.shareRevoked, (v) => {
   if (!v) return
   message.warning('共享已撤销，已退出旁观')
   setTimeout(() => window.location.assign('/apps'), 600)
+})
+
+// 自动推确认（ADR-0103）：run 收口确实落了提交且工作区开着 auto_push 时，后端发瞬态事件
+// `git_autopush_offer`；这里弹确认卡，批准才推（可能再遇推前扫描的二次确认），拒绝/关闭清空。
+async function submitAutoPush(offer, confirm = false) {
+  try {
+    const { data } = await gitPush({ workspace_id: offer.workspace_id, confirm })
+    if (data?.ok) {
+      store.clearGitAutoPushOffer()
+      if (data.pushed) message.success('已推送到远端')
+      else message.info('远端已是最新')
+      return
+    }
+    if (data?.code === 'needs_confirm') {
+      Modal.confirm({
+        title: '仍要推送吗？',
+        content: scanConfirmText(data.blocked),
+        okText: '仍要推送',
+        okType: 'danger',
+        cancelText: '取消',
+        onOk: () => submitAutoPush(offer, true),
+        onCancel: () => store.clearGitAutoPushOffer(),
+      })
+      return
+    }
+    store.clearGitAutoPushOffer()
+    message.error(pushFailText(data?.code, data?.detail))
+  } catch (e) {
+    store.clearGitAutoPushOffer()
+    message.error(e?.response?.data?.detail || '推送失败')
+  }
+}
+
+watch(() => store.gitAutoPushOffer, (offer) => {
+  if (!offer || !offer.workspace_id) return
+  Modal.confirm({
+    title: '把本轮提交推送到远端？',
+    content: autoPushConfirmText(offer),
+    okText: '推送',
+    cancelText: '本轮不推',
+    onOk: () => submitAutoPush(offer, false),
+    onCancel: () => store.clearGitAutoPushOffer(),
+  })
 })
 </script>
 

@@ -15,6 +15,8 @@ describe('originLabel', () => {
     expect(originLabel('baseline')).toBe('基线')
     expect(originLabel('revert')).toBe('回滚')
     expect(originLabel('model')).toBe('模型存版')
+    expect(originLabel('push')).toBe('推送前快照')
+    expect(originLabel('pull')).toBe('拉取前快照')
   })
 
   it('没带 trailer 的提交一律标成本机提交，不冒充平台产生', () => {

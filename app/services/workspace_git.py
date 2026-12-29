@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -30,6 +31,9 @@ GIT_BIN = "git"
 # 单次 git 调用的兜底上限。run 收口路径上的阻塞会拖住 status 帧（客户端靠它停转圈），
 # 所以宁可超时降级也不能无限等。
 GIT_TIMEOUT = 60
+# 远端操作走网络：fetch / 状态查询给短上限，推送给宽上限（大仓库首推可能传不少对象）。
+FETCH_TIMEOUT = 30
+PUSH_TIMEOUT = 120
 _AUTHOR_NAME = "zerocode"
 _AUTHOR_EMAIL = "zerocode@localhost"
 _BASELINE_SUBJECT = "基线：纳入版本管理"
@@ -38,12 +42,17 @@ _EXCLUDE_BEGIN = "# >>> zerocode version line（平台维护，手改会被覆�
 _EXCLUDE_END = "# <<< zerocode version line <<<"
 
 
-def _run(root: Path, *args: str, timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
-    """跑一条 git 命令，返回 (退出码, stdout, stderr)。永远不抛——降级由调用方决定。"""
+def _run(root: Path, *args: str, timeout: float = GIT_TIMEOUT,
+         env: dict | None = None) -> tuple[int, str, str]:
+    """跑一条 git 命令，返回 (退出码, stdout, stderr)。永远不抛——降级由调用方决定。
+
+    `env` 只用于给单个子进程附加环境（远端凭据经此注入：不进 argv、不进 `.git/config`）。
+    """
     cmd = [GIT_BIN, "-c", f"safe.directory={Path(root).as_posix()}", *args]
+    full_env = {**os.environ, **env} if env else None
     try:
         p = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout, env=full_env)
         return p.returncode, p.stdout, p.stderr.strip()
     except FileNotFoundError as e:
         return 127, "", f"git 不可用：{e}"
@@ -180,7 +189,7 @@ async def ensure_repo(root: Path) -> dict:
 # ---------- 提交 ----------
 
 _KIND_SUBJECTS = {"run": "对话收口", "save": "手动保存", "model": "模型存版", "revert": "回滚",
-                  "baseline": _BASELINE_SUBJECT}
+                  "push": "推送前快照", "pull": "拉取前快照", "baseline": _BASELINE_SUBJECT}
 _OUTCOME_TAGS = {"cancelled": "中断收口", "error": "异常收口"}
 _locks: dict[str, asyncio.Lock] = {}
 
@@ -506,3 +515,250 @@ async def flush_pending_save(root: Path) -> dict:
     if task is not None and not task.done():
         task.cancel()
     return await snapshot(root, kind="save", label=None)
+
+
+# ---------- 远端同步（ADR-0103 / 票 004）：状态、推送、仅快进拉取 ----------
+# 只收显式 url / cred 参数，不碰平台库、不写 `.git/config`（平台库是远端配置的唯一事实源）；
+# 凭据只在 git 子进程的环境里出现（Basic 认证头 + 禁交互提示），不进 argv、不进日志。
+
+def _auth_env(cred: dict | None) -> dict[str, str]:
+    env = {"GIT_TERMINAL_PROMPT": "0"}
+    if cred and cred.get("token"):
+        raw = f"{cred.get('username') or ''}:{cred['token']}".encode("utf-8")
+        header = "Authorization: Basic " + base64.b64encode(raw).decode("ascii")
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
+        env["GIT_CONFIG_VALUE_0"] = header
+    return env
+
+
+def _branch(root: Path) -> str | None:
+    code, out, _ = _run(root, "symbolic-ref", "--short", "HEAD")
+    return out.strip() if code == 0 and out.strip() else None
+
+
+def _classify_git_error(stderr: str) -> tuple[str, str]:
+    """把 git 的 stderr 归到可读类别：(code, 人话摘要)。绝不回传原始 stderr（可能带地址/凭据痕迹）。"""
+    low = (stderr or "").lower()
+    if any(x in low for x in ("authentication failed", "invalid username or password",
+                              "could not read username", "could not read password",
+                              "permission denied", "full authentication is required",
+                              "401", "403")):
+        return "auth", "远端鉴权失败：令牌无效、过期或没有该仓库权限"
+    if any(x in low for x in ("repository not found", "does not appear to be a git repository",
+                              "repository does not exist", "not found", "404")):
+        return "not_found", "远端仓库不存在，或当前令牌无权访问"
+    if any(x in low for x in ("non-fast-forward", "updates were rejected", "fetch first",
+                              "rejected", "not possible to fast-forward")):
+        return "non_fast_forward", "远端有本地没有的提交（非快进被拒）：请先拉取，或到托管平台处理"
+    if any(x in low for x in ("could not resolve host", "failed to connect", "timed out",
+                              "timeout", "unable to access", "ssl", "connection refused",
+                              "network is unreachable", "early eof")):
+        return "network", "连不上远端：请检查网络或仓库地址"
+    return "unknown", "git 操作失败"
+
+
+def _fetch_remote(root: Path, url: str, branch: str, cred: dict | None) -> dict:
+    """fetch 远端分支到 FETCH_HEAD（只进对象库与 FETCH_HEAD，不动工作区分支）。"""
+    code, _out, err = _run(root, "fetch", "--no-tags", url, f"refs/heads/{branch}",
+                           timeout=FETCH_TIMEOUT, env=_auth_env(cred))
+    if code == 0:
+        return {"ok": True, "remote_has_branch": True}
+    low = (err or "").lower()
+    if "couldn't find remote ref" in low or "could not find remote ref" in low:
+        return {"ok": True, "remote_has_branch": False}
+    c, d = _classify_git_error(err)
+    return {"ok": False, "code": c, "detail": d, "remote_has_branch": False}
+
+
+def _rev_counts(root: Path) -> tuple[int, int]:
+    """(ahead, behind)：HEAD 相对 FETCH_HEAD 的领先 / 落后提交数。"""
+    code, out, _ = _run(root, "rev-list", "--left-right", "--count", "HEAD...FETCH_HEAD")
+    parts = out.split()
+    if code != 0 or len(parts) < 2:
+        return 0, 0
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return 0, 0
+
+
+def _scan_outgoing(root: Path, range_spec: str) -> list[str]:
+    """推前扫描（票 004）：扫「将外发的提交集合」里的全部 blob，按 blob 去重。
+
+    命中只回**路径**（排序去重），不回原文；跳过二进制与超 200KB，与提交前扫描同一口径
+    （`_secret_kinds` + `_looks_like_literal_secret`）。基线未扫、历史旧内容平台没有改写手段，
+    所以命中只告警交人二次确认（由调用方决定）。
+    """
+    code, out, _ = _run(root, "rev-list", "--objects", range_spec)
+    if code != 0:
+        return []
+    oid_paths: dict[str, set[str]] = {}
+    for line in out.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2:
+            continue
+        oid, rel = parts[0], parts[1].strip()
+        if rel:
+            oid_paths.setdefault(oid, set()).add(rel)
+    if not oid_paths:
+        return []
+    query = ("\n".join(oid_paths.keys()) + "\n").encode("ascii")
+    cmd = [GIT_BIN, "-c", f"safe.directory={Path(root).as_posix()}", "cat-file", "--batch"]
+    try:
+        proc = subprocess.run(cmd, cwd=str(root), input=query, capture_output=True,
+                              timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    buf = proc.stdout
+    pos = 0
+    hits: set[str] = set()
+    while pos < len(buf):
+        nl = buf.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = buf[pos:nl].decode("utf-8", "replace").split()
+        pos = nl + 1
+        if len(header) < 3 or header[1] == "missing":
+            continue
+        oid, otype, osize = header[0], header[1], int(header[2])
+        content = buf[pos:pos + osize]
+        pos += osize + 1  # 内容后跟一个换行
+        if otype != "blob" or osize > _MAX_SCAN_BYTES:
+            continue
+        if b"\x00" in content[:4096]:
+            continue
+        if _secret_kinds(content.decode("utf-8", errors="ignore")):
+            hits.update(oid_paths.get(oid, ()))
+    return sorted(hits)
+
+
+def _remote_status(root: Path, url: str, cred: dict | None) -> dict:
+    root = Path(root)
+    if not has_repo(root):
+        return {"ok": False, "known": False, "code": "no_repo", "detail": "工作区尚未纳入版本线"}
+    branch = _branch(root)
+    if not branch:
+        return {"ok": False, "known": False, "code": "no_branch", "detail": "无法确定当前分支"}
+    f = _fetch_remote(root, url, branch, cred)
+    if not f["ok"]:
+        return {"ok": False, "known": False, "code": f["code"], "detail": f["detail"],
+                "branch": branch}
+    if not f["remote_has_branch"]:
+        code, out, _ = _run(root, "rev-list", "--count", "HEAD")
+        ahead = int(out.strip()) if code == 0 and out.strip().isdigit() else 0
+        return {"ok": True, "known": True, "ahead": ahead, "behind": 0,
+                "branch": branch, "remote_has_branch": False}
+    ahead, behind = _rev_counts(root)
+    return {"ok": True, "known": True, "ahead": ahead, "behind": behind,
+            "branch": branch, "remote_has_branch": True}
+
+
+def _push(root: Path, url: str, cred: dict | None, confirm: bool) -> dict:
+    root = Path(root)
+    ensure = _ensure_repo(root)
+    if not ensure.get("ok"):
+        return {"ok": False, "code": "no_repo",
+                "detail": ensure.get("detail") or "工作区尚未纳入版本线"}
+    code, dirty, _ = _run(root, "status", "--porcelain")
+    if code == 0 and dirty.strip():
+        snap = _snapshot(root, kind="push", session_id=None, message_id=None,
+                         label=None, outcome=None)
+        if not snap.get("ok"):
+            return {"ok": False, "code": "unknown", "detail": snap.get("detail") or "推送前快照失败"}
+    branch = _branch(root)
+    if not branch:
+        return {"ok": False, "code": "no_branch", "detail": "无法确定当前分支"}
+    f = _fetch_remote(root, url, branch, cred)
+    if not f["ok"]:
+        return {"ok": False, "code": f["code"], "detail": f["detail"]}
+    ahead, behind = _rev_counts(root) if f["remote_has_branch"] else (None, 0)
+    if f["remote_has_branch"] and ahead == 0 and behind == 0:
+        _code, sha, _ = _run(root, "rev-parse", "--short", "HEAD")
+        return {"ok": True, "pushed": False, "reason": "up-to-date", "sha": sha.strip()}
+    scan_range = "FETCH_HEAD..HEAD" if f["remote_has_branch"] else "HEAD"
+    blocked = _scan_outgoing(root, scan_range)
+    if blocked and not confirm:
+        return {"ok": False, "code": "needs_confirm", "blocked": blocked,
+                "detail": f"历史中发现 {len(blocked)} 个疑似含凭据的文件，推送会把它们外发"}
+    if blocked:
+        logger.warning("推送前扫描命中 %d 个疑似凭据文件（用户已确认仍要推送）：%s",
+                       len(blocked), "、".join(blocked))
+    code, _out, err = _run(root, "push", url, f"HEAD:refs/heads/{branch}",
+                           timeout=PUSH_TIMEOUT, env=_auth_env(cred))
+    if code != 0:
+        c, d = _classify_git_error(err)
+        return {"ok": False, "code": c, "detail": d}
+    _code, sha, _ = _run(root, "rev-parse", "--short", "HEAD")
+    return {"ok": True, "pushed": True, "sha": sha.strip(), "branch": branch}
+
+
+def _pull(root: Path, url: str, cred: dict | None) -> dict:
+    root = Path(root)
+    ensure = _ensure_repo(root)
+    if not ensure.get("ok"):
+        return {"ok": False, "code": "no_repo",
+                "detail": ensure.get("detail") or "工作区尚未纳入版本线"}
+    code, dirty, _ = _run(root, "status", "--porcelain")
+    if code == 0 and dirty.strip():
+        snap = _snapshot(root, kind="pull", session_id=None, message_id=None,
+                         label=None, outcome=None)
+        if not snap.get("ok"):
+            return {"ok": False, "code": "unknown", "detail": snap.get("detail") or "拉取前快照失败"}
+    # 快照后仍脏 = 有被凭据扫描拦下的文件留在工作区：不拉取（避免覆盖），明确拒绝
+    code, dirty, _ = _run(root, "status", "--porcelain")
+    if code == 0 and dirty.strip():
+        return {"ok": False, "code": "dirty",
+                "detail": "工作区有被凭据扫描拦下、未入版本线的改动，请先处理后重试"}
+    branch = _branch(root)
+    if not branch:
+        return {"ok": False, "code": "no_branch", "detail": "无法确定当前分支"}
+    f = _fetch_remote(root, url, branch, cred)
+    if not f["ok"]:
+        return {"ok": False, "code": f["code"], "detail": f["detail"]}
+    if not f["remote_has_branch"]:
+        return {"ok": False, "code": "no_remote_branch", "detail": "远端还没有可拉取的分支"}
+    ahead, behind = _rev_counts(root)
+    if ahead == 0 and behind == 0:
+        _c, sha, _ = _run(root, "rev-parse", "--short", "HEAD")
+        return {"ok": True, "pulled": False, "reason": "up-to-date", "sha": sha.strip()}
+    anc = _run(root, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")[0]
+    if anc != 0:
+        if behind == 0:
+            return {"ok": False, "code": "ahead", "ahead": ahead, "behind": behind,
+                    "detail": "本地有未推送的提交：请先推送；分叉时请到托管平台处理（不自动合并）"}
+        return {"ok": False, "code": "diverged", "ahead": ahead, "behind": behind,
+                "detail": "本地与远端已分叉，需人工处理（不自动合并 / 变基）"}
+    code, _out, err = _run(root, "merge", "--ff-only", "FETCH_HEAD")
+    if code != 0:
+        c, d = _classify_git_error(err)
+        return {"ok": False, "code": c, "detail": d}
+    _c, sha, _ = _run(root, "rev-parse", "--short", "HEAD")
+    return {"ok": True, "pulled": True, "commits": behind, "sha": sha.strip(), "branch": branch}
+
+
+def _cancel_pending_save(root: Path) -> None:
+    """推 / 拉前取消挂起的保存 debounce：未提交改动由本操作的快照统一收口一次。"""
+    key = _timer_key(root)
+    task = _save_timers.pop(key, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+async def remote_status(root: Path, url: str, *, cred: dict | None = None) -> dict:
+    async with lock_for(root):
+        return await asyncio.to_thread(_remote_status, Path(root), url, cred)
+
+
+async def push(root: Path, url: str, *, cred: dict | None = None, confirm: bool = False) -> dict:
+    _cancel_pending_save(Path(root))
+    async with lock_for(root):
+        return await asyncio.to_thread(_push, Path(root), url, cred, confirm)
+
+
+async def pull(root: Path, url: str, *, cred: dict | None = None) -> dict:
+    _cancel_pending_save(Path(root))
+    async with lock_for(root):
+        return await asyncio.to_thread(_pull, Path(root), url, cred)

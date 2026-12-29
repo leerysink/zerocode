@@ -117,10 +117,10 @@ describe('设置中心形态', () => {
     expect(w.findAll('[data-test="set-locked-hint"]').length).toBe(0)
   })
 
-  it('八个分区都在左侧导航里，且切换不碰路由', async () => {
+  it('全部分区都在左侧导航里，且切换不碰路由', async () => {
     const w = mountView()
     await flushPromises()
-    expect(SETTINGS_SECTIONS).toHaveLength(9)
+    expect(SETTINGS_SECTIONS).toHaveLength(10)
     for (const s of SETTINGS_SECTIONS) {
       expect(w.find(`[data-test="set-nav-${s.key}"]`).text()).toBe(s.label)
     }
@@ -128,6 +128,34 @@ describe('设置中心形态', () => {
     await flushPromises()
     expect(w.text()).toContain('PostgreSQL')
     expect(mocks.router.push).not.toHaveBeenCalled()
+  })
+
+  it('Git 托管分区：保存令牌后显示掩码与账号名、不显示明文；可清除', async () => {
+    api.gitTokenList.mockResolvedValue({ data: {
+      gitee: { provider: 'gitee', configured: false, username: null, masked: null, updated_at: null },
+      github: { provider: 'github', configured: false, username: null, masked: null, updated_at: null },
+    } })
+    api.gitTokenSave.mockResolvedValue({ data: {
+      provider: 'gitee', configured: true, username: 'gitee-u', masked: '…1234', updated_at: 't',
+    } })
+    api.gitTokenDelete.mockResolvedValue({ data: { ok: true, provider: 'gitee' } })
+    const w = mountView()
+    await flushPromises()
+    await w.find('[data-test="set-nav-git"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="git-tokens-panel"]').exists()).toBe(true)
+    expect(w.find('[data-test="git-token-state-gitee"]').text()).toContain('未配置')
+    await w.find('[data-test="git-token-input-gitee"]').setValue('gitee-secret-token-1234')
+    await w.find('[data-test="git-token-save-gitee"]').trigger('click')
+    await flushPromises()
+    expect(api.gitTokenSave).toHaveBeenCalledWith({ provider: 'gitee', token: 'gitee-secret-token-1234' })
+    expect(w.find('[data-test="git-token-state-gitee"]').text()).toContain('已验证')
+    expect(w.find('[data-test="git-token-state-gitee"]').text()).toContain('…1234')
+    expect(w.text()).not.toContain('gitee-secret-token-1234')
+    await w.find('[data-test="git-token-clear-gitee"]').trigger('click')
+    await flushPromises()
+    expect(api.gitTokenDelete).toHaveBeenCalledWith('gitee')
+    expect(w.find('[data-test="git-token-state-gitee"]').text()).toContain('未配置')
   })
 
   it('配置分区有吸底保存条，模型库/外观/账号没有', async () => {

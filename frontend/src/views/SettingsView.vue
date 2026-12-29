@@ -16,6 +16,7 @@ import {
 } from '@ant-design/icons-vue'
 import { authLogout, deleteModel, createModel, listModels, pgStatus, testLLM, updateModel } from '../api'
 import { imBindings as imBindingsApi, imGenerateBindCode as imGenerateBindCodeApi } from '../api'
+import { gitTokenList, gitTokenSave, gitTokenDelete } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useConfigStore } from '../stores/config'
 import { useThemeStore } from '../stores/theme'
@@ -56,6 +57,59 @@ async function genBindCode() {
     message.error(e.response?.data?.detail || '生成绑定码失败')
   } finally {
     bindCodeLoading.value = false
+  }
+}
+
+// ---- Git 托管（ADR-0103）：Gitee / GitHub 用户级令牌（加密存平台库、永不回显明文） ----
+const GIT_PROVIDERS = [
+  { key: 'gitee', label: 'Gitee', hint: 'gitee.com → 设置 → 私人令牌（需要仓库读写权限）' },
+  { key: 'github', label: 'GitHub', hint: 'github.com → Settings → Developer settings → Personal access tokens（需要 repo 权限）' },
+]
+const emptyGitToken = (provider) => ({ provider, configured: false, username: null, masked: null, updated_at: null })
+const gitTokens = ref({ gitee: emptyGitToken('gitee'), github: emptyGitToken('github') })
+const gitTokenInput = ref({ gitee: '', github: '' })
+const gitTokenBusy = ref({ gitee: false, github: false })
+
+async function loadGitTokens() {
+  try {
+    const res = await gitTokenList()
+    const data = res?.data || {}
+    gitTokens.value = {
+      gitee: data.gitee || emptyGitToken('gitee'),
+      github: data.github || emptyGitToken('github'),
+    }
+  } catch {
+    /* 拉不到就停在未配置默认，不影响设置页其他分区 */
+  }
+}
+
+async function saveGitToken(provider) {
+  const token = (gitTokenInput.value[provider] || '').trim()
+  if (!token) {
+    message.warning('请先填写访问令牌')
+    return
+  }
+  gitTokenBusy.value[provider] = true
+  try {
+    const res = await gitTokenSave({ provider, token })
+    gitTokens.value = { ...gitTokens.value, [provider]: res?.data || emptyGitToken(provider) }
+    gitTokenInput.value[provider] = ''
+    message.success('令牌已保存')
+  } catch (e) {
+    message.error(e?.response?.data?.detail || '令牌保存失败')
+  } finally {
+    gitTokenBusy.value[provider] = false
+  }
+}
+
+async function clearGitToken(provider) {
+  try {
+    await gitTokenDelete(provider)
+    gitTokens.value = { ...gitTokens.value, [provider]: emptyGitToken(provider) }
+    gitTokenInput.value[provider] = ''
+    message.success('已清除令牌')
+  } catch (e) {
+    message.error(e?.response?.data?.detail || '清除令牌失败')
   }
 }
 
@@ -176,6 +230,7 @@ onMounted(async () => {
   }
   await loadModels()
   await loadImBindings()
+  await loadGitTokens()
 })
 
 // 测试连接：用表单当前值发一条最小消息（后端构造 OpenAICompatLLM，10s 超时收集流式回复）
@@ -318,6 +373,44 @@ async function save() {
                   <span class="zc-im-code-hint">10 分钟内有效，过期请重新生成</span>
                 </div>
                 <b class="zc-im-code-value">{{ bindCode }}</b>
+              </div>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="active === 'git'">
+          <div data-test="git-tokens-panel">
+            <p class="zc-set-note">
+              给版本线远端推送 / 代建仓用的访问令牌（HTTPS + PAT）。按当前账号保存，加密存平台库，
+              接口永不回显明文；不配置远端时不使用它们，也不影响任何既有功能。
+            </p>
+            <section class="zc-group">
+              <h3 class="zc-group-title">访问令牌</h3>
+              <div v-for="p in GIT_PROVIDERS" :key="p.key" class="zc-row"
+                   :data-test="`git-token-row-${p.key}`">
+                <div class="zc-row-label">
+                  <span class="zc-row-name">{{ p.label }}</span>
+                  <span class="zc-row-desc">{{ p.hint }}</span>
+                </div>
+                <div class="zc-row-control">
+                  <a-tag :color="gitTokens[p.key]?.configured ? 'green' : 'default'"
+                         :data-test="`git-token-state-${p.key}`">
+                    {{ gitTokens[p.key]?.configured
+                      ? `已验证：${gitTokens[p.key].username || ''} ${gitTokens[p.key].masked || ''}`
+                      : '未配置' }}
+                  </a-tag>
+                  <a-input-password v-model:value="gitTokenInput[p.key]" style="width: 240px"
+                                    :placeholder="gitTokens[p.key]?.configured ? '输入新令牌以覆盖' : '粘贴访问令牌'"
+                                    :data-test="`git-token-input-${p.key}`" />
+                  <a-button type="primary" :loading="gitTokenBusy[p.key]"
+                            :data-test="`git-token-save-${p.key}`" @click="saveGitToken(p.key)">
+                    保存
+                  </a-button>
+                  <a-button v-if="gitTokens[p.key]?.configured"
+                            :data-test="`git-token-clear-${p.key}`" @click="clearGitToken(p.key)">
+                    清除
+                  </a-button>
+                </div>
               </div>
             </section>
           </div>

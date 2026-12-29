@@ -7,6 +7,8 @@ export const ORIGIN_LABEL = {
   save: '手动保存',
   model: '模型存版',
   revert: '回滚',
+  push: '推送前快照',
+  pull: '拉取前快照',
   baseline: '基线',
   external: '本机提交',
 }

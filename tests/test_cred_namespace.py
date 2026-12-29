@@ -84,3 +84,35 @@ async def test_config_get_all_hides_every_credential_kind(test_engine):
     assert not leaked, leaked
     # 正对照 2：不是把整张表挡空
     assert cfg.get("agent.cred_probe") == "ok"
+
+
+def test_git_token_key_shape_is_cred_but_remote_config_is_not():
+    """gitcred.<uid>.<provider> 落在凭据命名空间（自动被读取面过滤）；gitremote.<id> 不是凭据键。"""
+    assert creds.is_cred_key("gitcred.42.gitee")
+    assert creds.is_cred_key("gitcred.42.github")
+    assert not creds.is_cred_key("gitremote.42")
+
+
+async def test_config_read_surfaces_hide_git_remote_and_git_token_keys(two_auth_clients):
+    """红线：gitremote.* 与 gitcred.* 都不得从 /api/config 或管理员配置读取面外显。
+
+    正对照：同批插入的普通键照常可见（防「把整张表挡空」的真空通过）。
+    """
+    from sqlalchemy import text as sql_text
+
+    client, _other = two_auth_clients
+    uid = (await client.get("/api/auth/me")).json()["id"]
+    sf = client.app.state.session_factory
+    async with sf() as s:
+        await s.execute(sql_text(
+            "INSERT INTO app_config (key, value, owner_user_id) VALUES "
+            "('gitremote.7', CAST('{\"url\": \"https://gitee.com/u/r.git\"}' AS JSONB), NULL), "
+            "('gitcred.7.gitee', CAST('{\"ciphertext\": \"x\"}' AS JSONB), :u), "
+            "('agent.gitremote_probe', CAST('\"ok\"' AS JSONB), NULL)"), {"u": uid})
+        await s.commit()
+    cfg = (await client.get("/api/config")).json()
+    assert "gitremote.7" not in cfg and "gitcred.7.gitee" not in cfg
+    assert cfg.get("agent.gitremote_probe") == "ok"
+    acfg = (await client.get("/api/admin/config")).json()
+    assert "gitremote.7" not in acfg and "gitcred.7.gitee" not in acfg
+    assert acfg.get("agent.gitremote_probe") == "ok"

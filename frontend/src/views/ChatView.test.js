@@ -10,12 +10,14 @@ vi.mock('../api', () => ({
   listWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
   getMessages: vi.fn(), getSessionDetail: vi.fn(), listModels: vi.fn(),
   patchSessionModel: vi.fn(), fetchAttachmentBlob: vi.fn(), uploadAttachment: vi.fn(),
+  gitPush: vi.fn(),
   wsUrl: vi.fn(() => 'ws://test'),
 }))
 
 // 视图只调 message.warning 提示撤销；整模块桩掉（本文件模板组件走 STUBS，不依赖真 antd）
 vi.mock('ant-design-vue', () => ({
   message: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() },
+  Modal: { confirm: vi.fn() },
 }))
 
 vi.mock('../components/SideBar.vue', async () => {
@@ -77,7 +79,8 @@ vi.mock('../components/TodoBar.vue', async () => {
 
 import ChatView from './ChatView.vue'
 import { useChatStore } from '../stores/chat'
-import { getMessages, getSessionDetail } from '../api'
+import { getMessages, getSessionDetail, gitPush } from '../api'
+import { message, Modal } from 'ant-design-vue'
 import { PANELS_STORAGE_KEY } from '../composables/useChatSidePanels'
 
 enableAutoUnmount(afterEach)
@@ -295,5 +298,72 @@ describe('ChatView 共享撤销', () => {
       vi.useRealTimers()
       restore()
     }
+  })
+})
+
+describe('ChatView 自动推确认（ADR-0103）', () => {
+  it('收到 git_autopush_offer 弹确认卡；批准后调 push 并清空载荷', async () => {
+    Modal.confirm.mockClear()
+    gitPush.mockReset()
+    gitPush.mockResolvedValue({ data: { ok: true, pushed: true, sha: 'abc1234', branch: 'master' } })
+    const { store } = await mountView({ workspaceId: 7 })
+    store.gitAutoPushOffer = {
+      type: 'git_autopush_offer', workspace_id: 7,
+      url: 'https://gitee.com/u/r.git', sha: 'abc1234',
+    }
+    await nextTick()
+    await flushPromises()
+    expect(Modal.confirm).toHaveBeenCalledTimes(1)
+    const opts = Modal.confirm.mock.calls[0][0]
+    expect(opts.content).toContain('gitee.com/u/r.git')
+    await opts.onOk()
+    await flushPromises()
+    expect(gitPush).toHaveBeenCalledWith({ workspace_id: 7, confirm: false })
+    expect(message.success).toHaveBeenCalledWith('已推送到远端')
+    expect(store.gitAutoPushOffer).toBe(null)
+  })
+
+  it('拒绝确认卡：不调 push，只清空载荷', async () => {
+    Modal.confirm.mockClear()
+    gitPush.mockReset()
+    const { store } = await mountView({ workspaceId: 7 })
+    store.gitAutoPushOffer = {
+      type: 'git_autopush_offer', workspace_id: 7,
+      url: 'https://gitee.com/u/r.git', sha: 'abc1234',
+    }
+    await nextTick()
+    await flushPromises()
+    expect(Modal.confirm).toHaveBeenCalledTimes(1)
+    Modal.confirm.mock.calls[0][0].onCancel()
+    expect(gitPush).not.toHaveBeenCalled()
+    expect(store.gitAutoPushOffer).toBe(null)
+  })
+
+  it('推前扫描命中：先弹二次确认，确认后带 confirm 重试', async () => {
+    Modal.confirm.mockClear()
+    gitPush.mockReset()
+    gitPush.mockResolvedValueOnce({
+      data: { ok: false, code: 'needs_confirm', blocked: ['cfg.py'], detail: '疑似凭据' },
+    })
+    gitPush.mockResolvedValueOnce({
+      data: { ok: true, pushed: true, sha: 'abc1234', branch: 'master' },
+    })
+    const { store } = await mountView({ workspaceId: 7 })
+    store.gitAutoPushOffer = {
+      type: 'git_autopush_offer', workspace_id: 7,
+      url: 'https://gitee.com/u/r.git', sha: 'abc1234',
+    }
+    await nextTick()
+    await flushPromises()
+    const first = Modal.confirm.mock.calls[0][0]
+    await first.onOk()
+    await flushPromises()
+    expect(Modal.confirm).toHaveBeenCalledTimes(2)
+    const second = Modal.confirm.mock.calls[1][0]
+    expect(second.content).toContain('cfg.py')
+    await second.onOk()
+    await flushPromises()
+    expect(gitPush).toHaveBeenLastCalledWith({ workspace_id: 7, confirm: true })
+    expect(store.gitAutoPushOffer).toBe(null)
   })
 })

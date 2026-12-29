@@ -66,6 +66,20 @@ export const gitLog = (workspaceId, params = {}) =>
 export const gitDiff = (workspaceId, sha, path) =>
   http.get('/fs/git/diff', { params: { workspace_id: workspaceId, sha, ...(path ? { path } : {}) } })
 export const gitRevert = (data) => http.post('/fs/git/revert', data) // {workspace_id, sha, path?}
+// 版本线远端仓库（ADR-0103）：用户令牌按账号加密保存，接口永不回显明文
+export const gitTokenList = () => http.get('/git/tokens')
+export const gitTokenSave = (data) => http.put('/git/tokens', data) // {provider, token}
+export const gitTokenDelete = (provider) => http.delete('/git/tokens', { params: { provider } })
+export const gitRemoteGet = (workspaceId) =>
+  http.get('/fs/git/remote', { params: { workspace_id: workspaceId } })
+export const gitRemoteSave = (data) => http.put('/fs/git/remote', data) // {workspace_id, url?, auth_provider?, auto_push?}
+export const gitRemoteDelete = (workspaceId) =>
+  http.delete('/fs/git/remote', { params: { workspace_id: workspaceId } })
+export const gitRemoteStatus = (workspaceId) =>
+  http.post('/fs/git/remote/status', { workspace_id: workspaceId })
+export const gitPush = (data) => http.post('/fs/git/push', data) // {workspace_id, confirm?}
+export const gitPull = (data) => http.post('/fs/git/pull', data) // {workspace_id}
+export const gitRemoteCreate = (data) => http.post('/fs/git/remote/create', data) // {workspace_id, provider, name, private}
 // 内置「类桌面」文件管理器：单层列目录（相对 posix 路径，根为空串）与调起后端本机文件管理器。
 // 下载不走 axios，直接拼 <a href>（见 utils/fsNav.downloadUrl）。
 export const listDir = (workspaceId, path) =>

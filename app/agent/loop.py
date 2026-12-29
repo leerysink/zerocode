@@ -395,10 +395,27 @@ class AgentRunner:
             # 三条出口都要清，否则宿主临时目录会攒成泄漏。内部 ignore_errors，不抛。
             cleanup_run_scratch(self._tool_ctx)
             # 工作区版本线收口（ADR-0099）：三条出口都要落一条，内部全吞。
-            await snapshot_on_run_close(self._tool_ctx, outcome=outcome,
-                                        message_id=self._last_msg_id)
+            snap = await snapshot_on_run_close(self._tool_ctx, outcome=outcome,
+                                               message_id=self._last_msg_id)
+            # 自动推确认（ADR-0103）：本轮确实落了新提交且该工作区开着 auto_push 时，
+            # 在收口末尾发一条瞬态下行事件让网页聊天页弹确认卡。旁路，内部全吞。
+            await self._offer_autopush(snap)
             self.last_outcome = outcome
         return status
+
+    async def _offer_autopush(self, snap) -> None:
+        """发 `git_autopush_offer`（不落库、不补发、不进重放）；任何异常只记日志。"""
+        try:
+            if not (snap and snap.get("ok") and snap.get("committed")) or self._tool_ctx is None:
+                return
+            wid, _uid = await self._workspace_of(self._tool_ctx.session_id)
+            from app.services import git_remote as _git_remote
+            payload = await _git_remote.autopush_payload(self.sf, wid, snap.get("sha"))
+            if payload:
+                await self.send(payload)
+        except Exception:
+            logger.exception("自动推确认事件发送失败 session=%s",
+                             getattr(self._tool_ctx, "session_id", "?"))
 
     async def _set_status(self, session_id, status):
         async with self.sf() as s:

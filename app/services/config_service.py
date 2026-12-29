@@ -17,6 +17,10 @@ USER_PREFIXES = ("llm.", "memory.", "clarify.", "subrun.", "quota.")
 # 放开写就等于让被限的人自己改表（ADR-0068）。
 GOVERNED_PREFIXES = ("quota.",)
 
+# 应用级远端仓库配置（ADR-0103）：`gitremote.<workspace_id>` 是平台内部专用键，与凭据键一样
+# 不进通用配置读取面（/api/config、/api/admin/config）；只由 `/api/fs/git/remote*` 端点读写。
+INTERNAL_PREFIXES = ("gitremote.",)
+
 
 class ConfigPermissionError(Exception):
     """越权写配置：非管理员改动了会影响全平台、或属于治理面的键。"""
@@ -49,8 +53,9 @@ async def get_all(session: AsyncSession, owner_user_id: int | None = None) -> di
         "WHERE (owner_user_id IS NULL OR owner_user_id = :u)"),
         {"u": owner_user_id})).fetchall()
     # 凭据（db 与其它 kind）不走 SQL LIKE 字面量：`creds.is_cred_key` 是唯一判据，
-    # 新增一类凭据时这里不会再漏一个前缀。
-    rows = [r for r in rows if not creds.is_cred_key(r[0])]
+    # 新增一类凭据时这里不会再漏一个前缀。平台内部专用键同理不进通用读取面。
+    rows = [r for r in rows
+            if not creds.is_cred_key(r[0]) and not str(r[0]).startswith(INTERNAL_PREFIXES)]
     # asyncpg 对 JSONB 默认已自动解码为 Python 对象，无需再 json.loads
     glob = {k: v for k, v, o in rows if o is None}
     mine = {k: v for k, v, o in rows if o is not None}

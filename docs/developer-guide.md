@@ -228,7 +228,8 @@ origin  https://gitee.com/leerys/zerocode.git
 - DDL/DML 一律走 `changelog/V<YYYYMMDD>_<序号>_<说明>.sql`，应用启动时自动迁移。
 - 测试：`.venv\Scripts\python.exe -m pytest tests -v`（测试库 `zerocode_test`）；前端 `npx vitest run`（在 `frontend/` 下）。
 - `apps/` 与 `frontend/dist/` 是生成物，已在 `.gitignore`，不入库；但 `apps/<slug>` 内部各有自己的
-  `.git` 版本线（平台自动提交，ADR-0099），宿主上可直接 `git log` 查看。
+  `.git` 版本线（平台自动提交，ADR-0099），宿主上可直接 `git log` 查看；远端仓库（ADR-0103）
+  用「历史」抽屉顶部「远端」区绑定或代建后推送 / 仅快进拉取，配置与凭据只住平台库、不写 `.git/config`。
 - 提交只显式列文件（`git add <路径>`），不用 `git add -A`；提交前确认目标文件 `git diff HEAD` 为空，避免把无关的在途改动混进同一个提交。
 
 ## 领域术语

@@ -96,6 +96,10 @@ async def delete_workspace(request: Request, ws_id: int):
         except DeployError as e:
             raise HTTPException(e.status, str(e))
         r = await s.execute(text("DELETE FROM workspace WHERE id = :i"), {"i": ws_id})
+        # 版本线远端配置（ADR-0103）住 app_config 平台行，不随 workspace FK 级联；同一事务清掉。
+        from app.services import git_remote as _git_remote
+        await s.execute(text("DELETE FROM app_config WHERE owner_user_id IS NULL AND key = :k"),
+                        {"k": _git_remote.remote_key(ws_id)})
         await s.commit()
         if r.rowcount == 0:
             # 闸门与删除之间的并发删除：与从未存在同一 404

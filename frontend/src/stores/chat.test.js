@@ -964,3 +964,25 @@ describe('share_revoked（撤销/退出旁观）', () => {
     expect(s.shareRevoked).toBe(false)
   })
 })
+
+describe('git_autopush_offer（ADR-0103）', () => {
+  it('applyEvent 置 store.gitAutoPushOffer 且不动其他状态', () => {
+    const s = mk()
+    const ev = {
+      type: 'git_autopush_offer', workspace_id: 5,
+      url: 'https://gitee.com/u/r.git', sha: 'abc1234',
+    }
+    applyEvent(s, ev)
+    expect(s.gitAutoPushOffer).toEqual(ev)
+    expect(s.running).toBe(false)
+    expect(s.messages).toEqual([])
+  })
+
+  it('clearGitAutoPushOffer action 清空确认载荷', () => {
+    setActivePinia(createPinia())
+    const store = useChatStore()
+    store.gitAutoPushOffer = { type: 'git_autopush_offer', workspace_id: 5 }
+    store.clearGitAutoPushOffer()
+    expect(store.gitAutoPushOffer).toBe(null)
+  })
+})

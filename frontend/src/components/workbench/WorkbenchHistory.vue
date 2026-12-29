@@ -7,11 +7,13 @@ import { HistoryOutlined } from '@ant-design/icons-vue'
 import { Modal, message } from 'ant-design-vue'
 import { gitLog, gitDiff, gitRevert } from '../../api'
 import { changedFiles, groupCommits, historyNotice, originLabel } from '../../utils/gitHistory'
+import WorkbenchRemote from './WorkbenchRemote.vue'
 
 const props = defineProps({
   workspaceId: { type: [Number, String], required: true },
   // 被共享者只读：看得见历史与 diff，回滚入口不渲染（后端同样 owner_only 判权）
   readOnly: { type: Boolean, default: false },
+  workspaceName: { type: String, default: '' },
 })
 const emit = defineEmits(['rolled-back'])
 
@@ -85,6 +87,12 @@ function confirmRevert(row, path) {
   })
 }
 
+// 拉取把远端提交带进工作区：与回滚同一套刷新链（重读历史 + 让宿主清非脏页签缓冲）
+async function onPulled() {
+  emit('rolled-back')
+  await load()
+}
+
 async function doRevert(sha, path) {
   busy.value = true
   try {
@@ -110,6 +118,8 @@ async function doRevert(sha, path) {
       历史
     </a-button>
     <a-drawer v-model:open="open" title="版本历史" placement="right" :width="720">
+      <WorkbenchRemote :workspace-id="workspaceId" :read-only="readOnly"
+                       :default-repo-name="workspaceName" @pulled="onPulled" />
       <a-alert v-if="notice" type="warning" show-icon :message="notice" class="zc-wb-h-notice" />
       <a-spin :spinning="loading">
         <p v-if="errorText" class="zc-wb-h-error">{{ errorText }}

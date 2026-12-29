@@ -196,6 +196,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
     app.include_router(workspaces.router)
     app.include_router(sessions.router)
     app.include_router(files.router)
+    # 版本线远端仓库（ADR-0103）：/api/git/tokens、/api/fs/git/remote*、/api/fs/git/push|pull
+    from app.api import git_remote as git_remote_api
+    app.include_router(git_remote_api.router)
     app.include_router(models.router)
     # 聊天图片附件（Task 4）：POST /api/sessions/{id}/attachments 上传、GET /api/attachments/{id} 读取
     from app.api import attachments as attachments_api
