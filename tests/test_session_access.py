@@ -148,6 +148,11 @@ async def test_own_session_visibility_and_full_controls(env):
                               params={"workspace_ids": str(wid)})).json()[str(wid)]
     assert sorted((x["id"], x["access"]) for x in batch) == sorted([
         (owner_sid, "watch"), (c_sid, "full")])
+    # 所有者通过 batch 看全部会话（含被共享者创建的，access=full）——走查回归
+    owner_batch = (await owner.get("/api/sessions/batch",
+                                   params={"workspace_ids": str(wid)})).json()[str(wid)]
+    assert sorted((x["id"], x["access"]) for x in owner_batch) == sorted([
+        (owner_sid, "full"), (c_sid, "full"), (c2_sid, "full")])
 
     # 他人独立会话：列表不出现、直取 404（读写均 404，不泄露存在性）
     assert (await collab.get(f"/api/sessions/{c2_sid}")).status_code == 404

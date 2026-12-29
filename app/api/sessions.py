@@ -187,9 +187,10 @@ async def list_sessions_batch(request: Request, workspace_ids: str = ""):
         rows = (await s.execute(text(
             "SELECT cs.id, cs.workspace_id, cs.title, cs.status, cs.created_at, "
             "       cs.updated_at, cs.created_by FROM chat_session cs "
+            "JOIN workspace w ON w.id = cs.workspace_id "
             "WHERE cs.workspace_id = ANY(:wids) AND ("
-            "  cs.created_by IS NULL OR cs.created_by = :u OR "
-            "  cs.created_by = (SELECT owner_user_id FROM workspace WHERE id = cs.workspace_id)"
+            "  w.owner_user_id = :u OR cs.created_by IS NULL OR cs.created_by = :u OR "
+            "  cs.created_by = w.owner_user_id"
             ") ORDER BY cs.updated_at DESC"), {"wids": allowed, "u": uid})).mappings().all()
     for r in rows:
         d = dict(r)
