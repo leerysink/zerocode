@@ -12,7 +12,7 @@
 import { createVNode, computed, onMounted, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import {
-  DeleteOutlined, ExclamationCircleOutlined, MenuOutlined,
+  DeleteOutlined, ExclamationCircleOutlined, GithubOutlined, MenuOutlined,
 } from '@ant-design/icons-vue'
 import { authLogout, deleteModel, createModel, listModels, pgStatus, testLLM, updateModel } from '../api'
 import { imBindings as imBindingsApi, imGenerateBindCode as imGenerateBindCodeApi } from '../api'
@@ -384,25 +384,44 @@ async function save() {
               给版本线远端推送 / 代建仓用的访问令牌（HTTPS + PAT）。按当前账号保存，加密存平台库，
               接口永不回显明文；不配置远端时不使用它们，也不影响任何既有功能。
             </p>
-            <section class="zc-group">
+            <section class="zc-group zc-git-group">
               <h3 class="zc-group-title">访问令牌</h3>
-              <div v-for="p in GIT_PROVIDERS" :key="p.key" class="zc-row"
+              <div v-for="p in GIT_PROVIDERS" :key="p.key" class="zc-git-card"
                    :data-test="`git-token-row-${p.key}`">
-                <div class="zc-row-label">
-                  <span class="zc-row-name">{{ p.label }}</span>
-                  <span class="zc-row-desc">{{ p.hint }}</span>
+                <div class="zc-git-head">
+                  <span class="zc-git-badge" aria-hidden="true">
+                    <github-outlined v-if="p.key === 'github'" />
+                    <template v-else>G</template>
+                  </span>
+                  <div class="zc-git-meta">
+                    <div class="zc-git-title-row">
+                      <span class="zc-git-name">{{ p.label }}</span>
+                      <span class="zc-git-status" :class="{ on: gitTokens[p.key]?.configured }"
+                            :data-test="`git-token-state-${p.key}`">
+                        <span class="zc-git-dot" aria-hidden="true"></span>
+                        <template v-if="gitTokens[p.key]?.configured">
+                          <span>已验证</span>
+                          <span class="zc-git-cred">
+                            <span v-if="gitTokens[p.key].username" class="zc-git-user"
+                                  :title="gitTokens[p.key].username">{{ gitTokens[p.key].username }}</span>
+                            <code class="zc-git-mask">{{ gitTokens[p.key].masked }}</code>
+                          </span>
+                        </template>
+                        <template v-else>未配置</template>
+                      </span>
+                    </div>
+                    <span class="zc-git-hint">{{ p.hint }}</span>
+                  </div>
                 </div>
-                <div class="zc-row-control">
-                  <a-tag :color="gitTokens[p.key]?.configured ? 'green' : 'default'"
-                         :data-test="`git-token-state-${p.key}`">
-                    {{ gitTokens[p.key]?.configured
-                      ? `已验证：${gitTokens[p.key].username || ''} ${gitTokens[p.key].masked || ''}`
-                      : '未配置' }}
-                  </a-tag>
-                  <a-input-password v-model:value="gitTokenInput[p.key]" style="width: 240px"
-                                    :placeholder="gitTokens[p.key]?.configured ? '输入新令牌以覆盖' : '粘贴访问令牌'"
-                                    :data-test="`git-token-input-${p.key}`" />
+                <div class="zc-git-form">
+                  <div class="zc-git-field">
+                    <a-input-password v-model:value="gitTokenInput[p.key]"
+                                      :placeholder="gitTokens[p.key]?.configured ? '输入新令牌以覆盖' : '粘贴访问令牌'"
+                                      :aria-label="`${p.label} 访问令牌`"
+                                      :data-test="`git-token-input-${p.key}`" />
+                  </div>
                   <a-button type="primary" :loading="gitTokenBusy[p.key]"
+                            :disabled="!gitTokenInput[p.key]?.trim()"
                             :data-test="`git-token-save-${p.key}`" @click="saveGitToken(p.key)">
                     保存
                   </a-button>
@@ -679,6 +698,65 @@ async function save() {
 .zc-im-code-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--zc-font-lg); font-weight: 600; letter-spacing: 0.12em;
   line-height: 1.5; color: var(--zc-primary); user-select: all; }
+/* Git 托管：每个平台一张小卡——身份/状态与令牌输入分层，状态与掩码不再和输入框抢同一行 */
+.zc-git-group .zc-group-title { margin: 0 0 var(--zc-space-3); }
+.zc-git-card {
+  padding: var(--zc-space-3) var(--zc-space-4);
+  background: var(--zc-bg-inset);
+  border: 1px solid var(--zc-border-soft);
+  border-radius: var(--zc-radius-card);
+}
+.zc-git-card + .zc-git-card { margin-top: var(--zc-space-3); }
+.zc-git-head { display: flex; align-items: flex-start; gap: var(--zc-space-3); }
+.zc-git-badge {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px;
+  border-radius: var(--zc-radius-inner);
+  background: rgba(var(--zc-primary-rgb), 0.12);
+  color: var(--zc-primary);
+  font-size: var(--zc-font-sm); font-weight: 600;
+}
+.zc-git-badge :deep(.anticon) { font-size: var(--zc-font-md); }
+.zc-git-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--zc-space-1); }
+.zc-git-title-row { display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: var(--zc-space-2); }
+.zc-git-name { font-size: var(--zc-font-sm); font-weight: 600; color: var(--zc-text); }
+.zc-git-hint { font-size: var(--zc-font-xs); color: var(--zc-text-sub); line-height: 1.6; }
+.zc-git-status {
+  display: inline-flex; align-items: center; gap: var(--zc-space-1);
+  padding: var(--zc-space-hair) var(--zc-space-2);
+  border: 1px solid var(--zc-border-soft);
+  border-radius: var(--zc-radius-pill);
+  background: var(--zc-bg-card);
+  font-size: var(--zc-font-xs); line-height: 1.6; color: var(--zc-text-sub);
+  white-space: nowrap;
+}
+.zc-git-status.on {
+  border-color: rgba(var(--zc-success-rgb), 0.3);
+  background: var(--zc-success-bg);
+  color: var(--zc-success-deep);
+}
+.zc-git-dot { flex: none; width: 6px; height: 6px;
+  border-radius: var(--zc-radius-pill); background: var(--zc-neutral); }
+.zc-git-status.on .zc-git-dot { background: var(--zc-success); }
+.zc-git-cred { display: inline-flex; align-items: center; gap: var(--zc-space-1);
+  min-width: 0; margin-left: var(--zc-space-1); }
+.zc-git-user { max-width: 140px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.zc-git-mask {
+  padding: 0 var(--zc-space-1);
+  border-radius: var(--zc-radius-inner);
+  background: rgba(var(--zc-success-rgb), 0.14);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.zc-git-form { display: flex; align-items: center; gap: var(--zc-space-2);
+  margin-top: var(--zc-space-3); padding-left: calc(28px + var(--zc-space-3)); }
+.zc-git-field { flex: 0 1 320px; min-width: 0; }
+.zc-git-field :deep(.ant-input-affix-wrapper) { width: 100%; }
+@media (max-width: 640px) {
+  .zc-git-form { padding-left: 0; flex-wrap: wrap; }
+  .zc-git-field { flex: 1 1 100%; }
+}
 @media (max-width: 900px) {
   .zc-set-body { flex-direction: column; }
   /* 堆叠后分隔线从两栏之间挪到两栏之上 */
