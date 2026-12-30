@@ -1,4 +1,4 @@
-# zerocode 浏览器 sidecar 镜像 —— 独立容器承载 headless Chromium（ADR-0031）。
+# zerocode 浏览器 sidecar 镜像 —— 独立容器承载 headless Chromium（ADR-0031 / ADR-0106）。
 # 无 docker.sock、无平台库凭据；非 root；运行期只读根文件系统（compose 侧约束）。
 # 基础镜像按发行版代号钉死：playwright 的 `install --with-deps` 用 apt 包名表按代号查表，
 # `python:3.12-slim` 是浮动 tag（今天=trixie），代号一变就出现「ttf-unifont 无候选包」这种
@@ -33,8 +33,10 @@ RUN set -eux; \
     if [ -n "$ZEROCODE_PYPI_MIRROR" ]; then pip config set global.index-url "$ZEROCODE_PYPI_MIRROR"; fi; \
     pip install --no-cache-dir -r /tmp/requirements.txt
 
+# 只装 headless shell（--only-shell，ADR-0106）：sidecar 以 headless=True 启动（browser/app.py），
+# Playwright 的无头模式默认就用 chromium-headless-shell，full chromium（约 400MB）从不上场。
 RUN set -eux; \
-    playwright install --with-deps chromium; \
+    playwright install --with-deps --only-shell chromium; \
     rm -rf /var/lib/apt/lists/* /tmp/requirements.txt
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin browser

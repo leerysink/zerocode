@@ -1507,6 +1507,12 @@ def test_repo_browser_base_image_is_codename_pinned():
     assert version >= (1, 50), "1.50 之前没有 Debian 13 的依赖包名表"
 
 
+def test_repo_browser_image_installs_headless_shell_only():
+    """事实核对（ADR-0106）：sidecar 只装 headless shell——headless=True 下 full chromium 从不上场。"""
+    dk = (bo.REPO_ROOT / "browser" / "Dockerfile").read_text(encoding="utf-8")
+    assert "playwright install --with-deps --only-shell chromium" in dk
+
+
 def test_sidecar_addresses_are_runtime_overridable(fake_repo):
     """三个地址位三段同名：后端读取 / compose 插值 / .env.example，README 里也搜得到。
 

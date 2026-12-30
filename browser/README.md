@@ -19,7 +19,9 @@ browser\dev-up.bat
 browser\dev-down.bat
 ```
 
-首次构建要下载 Chromium（默认走 npmmirror），需要数分钟、约 1GB 磁盘。
+首次构建要下载 Chromium headless shell（默认走 npmmirror），需要数分钟、镜像约 1.33GB。
+镜像只装 headless shell（`--only-shell`，ADR-0106）：sidecar 以 `headless=True` 启动，
+Playwright 无头模式默认就用 chromium-headless-shell，full chromium（约 400MB）从不上场。
 
 基础镜像按发行版代号钉成 `python:3.12-slim-trixie`，而不是浮动的 `python:3.12-slim`：
 `playwright install --with-deps` 的 apt 包名表按代号查，代号一换（`ttf-unifont` →
