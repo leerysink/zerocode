@@ -108,6 +108,75 @@ async def test_push_and_status_not_configured_and_status_no_token(client, tmp_pa
     assert calls[0]["cred"]["token"] == "gitee-token-1234"
 
 
+async def test_gitlab_remote_push_status_pull_use_gitlab_token_and_label(client, tmp_path, monkeypatch):
+    wid, root = await _ws(client, tmp_path, with_remote=False)
+
+    async def fake_verify(provider, token, *, instance=None, transport=None):
+        assert provider == "gitlab" and instance == "https://gitlab.corp.example"
+        return "gl-user"
+
+    monkeypatch.setattr(git_remote, "verify_token", fake_verify)
+    r = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "glpat-token-1234",
+        "instance": "https://gitlab.corp.example"})
+    assert r.status_code == 200, r.text
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.corp.example/team/app.git"})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "gitlab" and r.json()["auth_provider"] == "gitlab"
+
+    # 删掉令牌：推送 / 状态提示「GitLab 令牌」
+    assert (await client.delete("/api/git/tokens", params={"provider": "gitlab"})).status_code == 200
+    p0 = await client.post("/api/fs/git/push", json={"workspace_id": wid})
+    assert p0.json()["ok"] is False and p0.json()["code"] == "no_token"
+    assert "GitLab 令牌" in p0.json()["detail"]
+    st0 = await client.post("/api/fs/git/remote/status", json={"workspace_id": wid})
+    assert st0.json()["known"] is False and st0.json()["code"] == "no_token"
+    assert "GitLab 令牌" in st0.json()["detail"]
+
+    # 重新配令牌：推送 / 状态 / 拉取都用该账号 GitLab 凭据
+    r = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "glpat-token-1234",
+        "instance": "https://gitlab.corp.example"})
+    assert r.status_code == 200, r.text
+    calls = []
+
+    async def fake_push(proot, url, *, cred=None, confirm=False):
+        calls.append({"root": str(proot), "url": url, "cred": cred})
+        return {"ok": True, "pushed": True, "sha": "abcdef1", "branch": "master"}
+
+    monkeypatch.setattr(workspace_git, "push", fake_push)
+    p1 = await client.post("/api/fs/git/push", json={"workspace_id": wid})
+    assert p1.status_code == 200 and p1.json()["ok"] is True
+    assert calls[0]["url"] == "https://gitlab.corp.example/team/app.git"
+    assert calls[0]["root"] == str(root)
+    assert calls[0]["cred"]["username"] == "gl-user"
+    assert calls[0]["cred"]["token"] == "glpat-token-1234"
+    assert "glpat-token-1234" not in p1.text
+
+    st_calls = []
+
+    async def fake_status(proot, url, *, cred=None):
+        st_calls.append(cred)
+        return {"ok": True, "known": True, "ahead": 0, "behind": 0,
+                "branch": "master", "remote_has_branch": True}
+
+    monkeypatch.setattr(workspace_git, "remote_status", fake_status)
+    st1 = await client.post("/api/fs/git/remote/status", json={"workspace_id": wid})
+    assert st1.json()["known"] is True and st_calls[0]["token"] == "glpat-token-1234"
+
+    pull_calls = []
+
+    async def fake_pull(proot, url, *, cred=None):
+        pull_calls.append(cred)
+        return {"ok": True, "pulled": False, "branch": "master"}
+
+    monkeypatch.setattr(workspace_git, "pull", fake_pull)
+    pl = await client.post("/api/fs/git/pull", json={"workspace_id": wid})
+    assert pl.status_code == 200 and pl.json()["ok"] is True
+    assert pull_calls[0]["username"] == "gl-user" and pull_calls[0]["token"] == "glpat-token-1234"
+
+
 async def test_push_permissions_stranger_404_and_collaborator_allowed(
         two_auth_clients, tmp_path, monkeypatch):
     alice, bob = two_auth_clients

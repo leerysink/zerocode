@@ -60,15 +60,51 @@ async function genBindCode() {
   }
 }
 
-// ---- Git 托管（ADR-0103）：Gitee / GitHub 用户级令牌（加密存平台库、永不回显明文） ----
+// ---- Git 托管（ADR-0103 / ADR-0104）：Gitee / GitHub / GitLab 用户级令牌（加密存平台库、永不回显明文） ----
 const GIT_PROVIDERS = [
   { key: 'gitee', label: 'Gitee', hint: 'gitee.com → 设置 → 私人令牌（需要仓库读写权限）' },
   { key: 'github', label: 'GitHub', hint: 'github.com → Settings → Developer settings → Personal access tokens（需要 repo 权限）' },
+  { key: 'gitlab', label: 'GitLab', hasInstance: true, hint: '自建或 gitlab.com 实例：填实例地址 + 个人访问令牌（需要 api 权限）' },
 ]
-const emptyGitToken = (provider) => ({ provider, configured: false, username: null, masked: null, updated_at: null })
-const gitTokens = ref({ gitee: emptyGitToken('gitee'), github: emptyGitToken('github') })
-const gitTokenInput = ref({ gitee: '', github: '' })
-const gitTokenBusy = ref({ gitee: false, github: false })
+const DEFAULT_GITLAB_INSTANCE = 'https://gitlab.com'
+const emptyGitToken = (provider) => ({
+  provider, configured: false, username: null, masked: null, updated_at: null,
+  ...(provider === 'gitlab' ? { instance: null } : {}),
+})
+const gitTokens = ref({
+  gitee: emptyGitToken('gitee'),
+  github: emptyGitToken('github'),
+  gitlab: emptyGitToken('gitlab'),
+})
+const gitTokenInput = ref({ gitee: '', github: '', gitlab: '' })
+const gitTokenBusy = ref({ gitee: false, github: false, gitlab: false })
+const gitTokenInstance = ref({ gitlab: DEFAULT_GITLAB_INSTANCE })
+
+// 与后端同款归一（scheme/host 小写、去尾斜杠）：仅用于前端判定「实例地址是否变了」
+function normalizeInstanceInput(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  try {
+    const u = new URL(s)
+    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return s.replace(/\/+$/, '')
+  }
+}
+
+const gitlabInstanceChanged = (token) => (
+  !!token?.configured
+  && normalizeInstanceInput(gitTokenInstance.value.gitlab) !== normalizeInstanceInput(token.instance)
+)
+
+function canSaveGitToken(p) {
+  if (p.key !== 'gitlab') return !!gitTokenInput.value[p.key]?.trim()
+  const inst = (gitTokenInstance.value.gitlab || '').trim()
+  if (!inst) return false
+  if (gitTokenInput.value.gitlab?.trim()) return true
+  return !!gitTokens.value.gitlab?.configured
+    && normalizeInstanceInput(inst) === normalizeInstanceInput(gitTokens.value.gitlab.instance)
+}
 
 async function loadGitTokens() {
   try {
@@ -77,7 +113,9 @@ async function loadGitTokens() {
     gitTokens.value = {
       gitee: data.gitee || emptyGitToken('gitee'),
       github: data.github || emptyGitToken('github'),
+      gitlab: data.gitlab || emptyGitToken('gitlab'),
     }
+    gitTokenInstance.value.gitlab = data.gitlab?.instance || DEFAULT_GITLAB_INSTANCE
   } catch {
     /* 拉不到就停在未配置默认，不影响设置页其他分区 */
   }
@@ -85,14 +123,27 @@ async function loadGitTokens() {
 
 async function saveGitToken(provider) {
   const token = (gitTokenInput.value[provider] || '').trim()
-  if (!token) {
-    message.warning('请先填写访问令牌')
+  const isGitlab = provider === 'gitlab'
+  const instance = isGitlab ? (gitTokenInstance.value.gitlab || '').trim() : undefined
+  if (isGitlab && !instance) {
+    message.warning('请先填写实例地址')
+    return
+  }
+  const keepExisting = isGitlab && !!gitTokens.value.gitlab?.configured
+    && normalizeInstanceInput(instance) === normalizeInstanceInput(gitTokens.value.gitlab.instance)
+  if (!token && !keepExisting) {
+    message.warning(isGitlab && gitTokens.value.gitlab?.configured
+      ? '更换实例地址需重新填写令牌'
+      : '请先填写访问令牌')
     return
   }
   gitTokenBusy.value[provider] = true
   try {
-    const res = await gitTokenSave({ provider, token })
-    gitTokens.value = { ...gitTokens.value, [provider]: res?.data || emptyGitToken(provider) }
+    const payload = isGitlab ? { provider, token, instance } : { provider, token }
+    const res = await gitTokenSave(payload)
+    const next = res?.data || emptyGitToken(provider)
+    gitTokens.value = { ...gitTokens.value, [provider]: next }
+    if (isGitlab) gitTokenInstance.value.gitlab = next.instance || instance
     gitTokenInput.value[provider] = ''
     message.success('令牌已保存')
   } catch (e) {
@@ -107,6 +158,7 @@ async function clearGitToken(provider) {
     await gitTokenDelete(provider)
     gitTokens.value = { ...gitTokens.value, [provider]: emptyGitToken(provider) }
     gitTokenInput.value[provider] = ''
+    if (provider === 'gitlab') gitTokenInstance.value.gitlab = DEFAULT_GITLAB_INSTANCE
     message.success('已清除令牌')
   } catch (e) {
     message.error(e?.response?.data?.detail || '清除令牌失败')
@@ -391,6 +443,7 @@ async function save() {
                 <div class="zc-git-head">
                   <span class="zc-git-badge" aria-hidden="true">
                     <github-outlined v-if="p.key === 'github'" />
+                    <template v-else-if="p.key === 'gitlab'">GL</template>
                     <template v-else>G</template>
                   </span>
                   <div class="zc-git-meta">
@@ -411,7 +464,24 @@ async function save() {
                       </span>
                     </div>
                     <span class="zc-git-hint">{{ p.hint }}</span>
+                    <span v-if="p.hasInstance && gitTokens[p.key]?.configured" class="zc-git-hint"
+                          data-test="git-token-instance-echo">
+                      实例：{{ gitTokens[p.key].instance }}
+                    </span>
                   </div>
+                </div>
+                <div v-if="p.hasInstance" class="zc-git-form zc-git-instance-form">
+                  <div class="zc-git-field">
+                    <a-input v-model:value="gitTokenInstance[p.key]"
+                             :placeholder="DEFAULT_GITLAB_INSTANCE"
+                             :aria-label="`${p.label} 实例地址`"
+                             :data-test="`git-token-instance-${p.key}`" />
+                  </div>
+                  <span v-if="gitlabInstanceChanged(gitTokens[p.key])" class="zc-git-warn"
+                        data-test="git-token-instance-warn-gitlab">
+                    更换实例地址需重新填写令牌
+                  </span>
+                  <span v-else class="zc-git-hint">实例地址（默认 {{ DEFAULT_GITLAB_INSTANCE }}，可带子路径）</span>
                 </div>
                 <div class="zc-git-form">
                   <div class="zc-git-field">
@@ -421,7 +491,7 @@ async function save() {
                                       :data-test="`git-token-input-${p.key}`" />
                   </div>
                   <a-button type="primary" :loading="gitTokenBusy[p.key]"
-                            :disabled="!gitTokenInput[p.key]?.trim()"
+                            :disabled="!canSaveGitToken(p)"
                             :data-test="`git-token-save-${p.key}`" @click="saveGitToken(p.key)">
                     保存
                   </a-button>
@@ -751,8 +821,11 @@ async function save() {
 }
 .zc-git-form { display: flex; align-items: center; gap: var(--zc-space-2);
   margin-top: var(--zc-space-3); padding-left: calc(28px + var(--zc-space-3)); }
+.zc-git-instance-form { margin-top: var(--zc-space-2); flex-wrap: wrap; }
+.zc-git-warn { font-size: var(--zc-font-xs); color: var(--zc-danger-text); }
 .zc-git-field { flex: 0 1 320px; min-width: 0; }
 .zc-git-field :deep(.ant-input-affix-wrapper) { width: 100%; }
+.zc-git-field :deep(.ant-input) { width: 100%; }
 @media (max-width: 640px) {
   .zc-git-form { padding-left: 0; flex-wrap: wrap; }
   .zc-git-field { flex: 1 1 100%; }

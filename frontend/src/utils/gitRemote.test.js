@@ -10,6 +10,7 @@ describe('gitRemote 展示纯函数', () => {
   it('providerLabel：已知平台给名字，未知回落到其它主机', () => {
     expect(providerLabel('gitee')).toBe('Gitee')
     expect(providerLabel('github')).toBe('GitHub')
+    expect(providerLabel('gitlab')).toBe('GitLab')
     expect(providerLabel('custom')).toBe('其它 HTTPS 主机')
     expect(providerLabel('')).toBe('其它 HTTPS 主机')
   })
@@ -17,7 +18,9 @@ describe('gitRemote 展示纯函数', () => {
   it('tokenProviderLabel 与 authLabel：只有 custom 需要展示令牌归属', () => {
     expect(tokenProviderLabel('gitee')).toBe('Gitee 令牌')
     expect(tokenProviderLabel('github')).toBe('GitHub 令牌')
+    expect(tokenProviderLabel('gitlab')).toBe('GitLab 令牌')
     expect(authLabel({ provider: 'gitee', auth_provider: 'gitee' })).toBe('')
+    expect(authLabel({ provider: 'gitlab', auth_provider: 'gitlab' })).toBe('')
     expect(authLabel({ provider: 'custom', auth_provider: 'github' })).toBe('令牌：GitHub 令牌')
   })
 

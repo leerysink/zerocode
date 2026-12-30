@@ -269,6 +269,7 @@ defineExpose({ load })
                   data-test="wb-remote-create-provider">
           <a-select-option value="gitee">Gitee</a-select-option>
           <a-select-option value="github">GitHub</a-select-option>
+          <a-select-option value="gitlab">GitLab</a-select-option>
         </a-select>
       </div>
       <div class="zc-wb-remote-field">
@@ -302,8 +303,8 @@ defineExpose({ load })
           <a-radio value="github">GitHub 令牌</a-radio>
         </a-radio-group>
         <p class="zc-wb-remote-hint">
-          gitee.com / github.com 主机自动使用对应平台令牌；其它 HTTPS 主机需在这里二选一。
-          令牌在「设置 → Git 托管」里配置。
+          gitee.com / github.com 主机自动使用对应平台令牌；GitLab 主机按其已存实例地址自动识别；
+          其它 HTTPS 主机需在这里二选一。令牌在「设置 → Git 托管」里配置。
         </p>
       </div>
       <div class="zc-wb-remote-form-actions">

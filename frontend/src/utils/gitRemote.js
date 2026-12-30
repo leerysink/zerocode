@@ -1,14 +1,16 @@
 // 版本线远端仓库（ADR-0103）的展示层纯函数：provider / 令牌标签、状态、失败文案与确认文案。
 // 组件只管取数与渲染，人话映射收在这里（与 utils/gitHistory.js 同一分层），改口径只改一处。
 
-export const PROVIDER_LABELS = { gitee: 'Gitee', github: 'GitHub', custom: '其它 HTTPS 主机' }
+export const PROVIDER_LABELS = { gitee: 'Gitee', github: 'GitHub', gitlab: 'GitLab', custom: '其它 HTTPS 主机' }
 
 export function providerLabel(provider) {
   return PROVIDER_LABELS[provider] || PROVIDER_LABELS.custom
 }
 
 export function tokenProviderLabel(provider) {
-  return provider === 'github' ? 'GitHub 令牌' : 'Gitee 令牌'
+  if (provider === 'github') return 'GitHub 令牌'
+  if (provider === 'gitlab') return 'GitLab 令牌'
+  return 'Gitee 令牌'
 }
 
 /** 已配置且是自定义主机时展示「令牌：Gitee/GitHub 令牌」；gitee/github 主机本身即令牌归属，不重复显示。 */

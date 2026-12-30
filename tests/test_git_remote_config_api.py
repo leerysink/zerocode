@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import text
 
 from app.deploy import gateway_routes
-from app.services import app_service
+from app.services import app_service, git_remote
 
 pytestmark = pytest.mark.asyncio
 
@@ -113,6 +113,73 @@ async def test_remote_config_permissions_collaborator_and_delete_app_cleanup(
         left = (await s.execute(text("SELECT 1 FROM app_config WHERE key = :k"),
                                 {"k": f"gitremote.{wid}"})).first()
     assert left is None
+
+
+async def test_gitlab_remote_provider_recognition_matrix(client, tmp_path, monkeypatch):
+    async def fake_verify(provider, token, *, instance=None, transport=None):
+        assert provider == "gitlab"
+        return "gl-user"
+
+    monkeypatch.setattr(git_remote, "verify_token", fake_verify)
+    ws = await _ws(client, tmp_path)
+    wid = ws["id"]
+
+    # 未配置 GitLab 令牌：默认实例 https://gitlab.com
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.com/u/r.git"})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "gitlab" and r.json()["auth_provider"] == "gitlab"
+
+    async def _save_gitlab(instance):
+        r = await client.put("/api/git/tokens", json={
+            "provider": "gitlab", "token": "glpat-token-1234", "instance": instance})
+        assert r.status_code == 200, r.text
+
+    # 子路径实例：主机 + 前缀匹配
+    await _save_gitlab("https://example.com/gitlab")
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://example.com/gitlab/team/app.git/"})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "gitlab" and r.json()["auth_provider"] == "gitlab"
+    assert r.json()["url"] == "https://example.com/gitlab/team/app.git"
+
+    # 同主机不同前缀：不匹配，仍走 custom（须二选一 Gitee/GitHub）
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://example.com/other/app.git"})
+    assert r.status_code == 400 and "Gitee 或 GitHub" in r.json()["detail"]
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://example.com/other/app.git", "auth_provider": "github"})
+    assert r.status_code == 200 and r.json()["provider"] == "custom"
+
+    # custom 主机不接受 GitLab 令牌归属
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://git.example.com/u/r.git", "auth_provider": "gitlab"})
+    assert r.status_code == 400 and r.json()["code"] == "invalid"
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://git.example.com/u/r.git", "auth_provider": "github"})
+    assert r.status_code == 200
+    r = await client.put("/api/fs/git/remote", json={"workspace_id": wid, "auth_provider": "gitlab"})
+    assert r.status_code == 400 and r.json()["code"] == "invalid"
+
+    # 单实例互斥：实例是自建时 gitlab.com 不再自动判 gitlab
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.com/u/r.git"})
+    assert r.status_code == 400 and "Gitee 或 GitHub" in r.json()["detail"]
+
+    # 端口也属于实例身份（host+端口须一致）
+    await _save_gitlab("https://gitlab.corp:8443")
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.corp:8443/team/app.git"})
+    assert r.status_code == 200 and r.json()["provider"] == "gitlab"
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.corp/team/app.git", "auth_provider": "gitee"})
+    assert r.status_code == 200 and r.json()["provider"] == "custom"
+
+    # 实例改回默认：gitlab.com 恢复自动识别
+    await _save_gitlab("https://gitlab.com")
+    r = await client.put("/api/fs/git/remote", json={
+        "workspace_id": wid, "url": "https://gitlab.com/u/r.git"})
+    assert r.status_code == 200 and r.json()["provider"] == "gitlab"
 
 
 async def test_delete_workspace_cleans_remote_config(client, tmp_path):

@@ -64,7 +64,7 @@ async def test_invalid_token_is_rejected_and_not_saved(client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_invalid_provider_and_empty_token_rejected(client):
-    r = await client.put("/api/git/tokens", json={"provider": "gitlab", "token": "x" * 12})
+    r = await client.put("/api/git/tokens", json={"provider": "bitbucket", "token": "x" * 12})
     assert r.status_code == 400 and r.json()["code"] == "invalid"
     r2 = await client.put("/api/git/tokens", json={"provider": "gitee", "token": "  "})
     assert r2.status_code == 400 and r2.json()["code"] == "invalid"
@@ -89,6 +89,32 @@ async def test_tokens_are_isolated_per_account(two_auth_clients, monkeypatch):
     bob_own = (await bob.get("/api/git/tokens")).json()
     assert alice_view["github"]["username"] == "alice-login"
     assert bob_own["github"]["username"] == "bob-login"
+
+
+@pytest.mark.asyncio
+async def test_gitlab_token_and_instance_isolated_per_account(two_auth_clients, monkeypatch):
+    alice, bob = two_auth_clients
+
+    async def verify(provider, token, *, instance=None, transport=None):
+        return "alice-gl" if token.startswith("alice") else "bob-gl"
+
+    monkeypatch.setattr(git_remote, "verify_token", verify)
+    r = await alice.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "alice-gl-token-aaaa",
+        "instance": "https://gitlab.alice.example"})
+    assert r.status_code == 200, r.text
+    bob_view = (await bob.get("/api/git/tokens")).json()
+    assert bob_view["gitlab"]["configured"] is False and bob_view["gitlab"]["instance"] is None
+    assert "alice-gl" not in str(bob_view) and "gitlab.alice.example" not in str(bob_view)
+
+    r2 = await bob.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "bob-gl-token-bbbb",
+        "instance": "https://gitlab.bob.example"})
+    assert r2.status_code == 200, r2.text
+    alice_view = (await alice.get("/api/git/tokens")).json()
+    assert alice_view["gitlab"]["instance"] == "https://gitlab.alice.example"
+    assert alice_view["gitlab"]["username"] == "alice-gl"
+    assert "bob-gl" not in str(alice_view)
 
 
 @pytest.mark.asyncio
@@ -134,6 +160,117 @@ async def test_get_cred_returns_decrypted_credentials_or_none(client, monkeypatc
     await client.put("/api/git/tokens", json={"provider": "gitee", "token": "gitee-token-9999"})
     cred = await git_remote.get_cred(sf, uid, "gitee")
     assert cred == {"username": "u1", "token": "gitee-token-9999"}
+
+
+def test_gitlab_instance_normalization_and_matching():
+    assert git_remote.normalize_gitlab_instance("https://gitlab.com/") == "https://gitlab.com"
+    assert git_remote.normalize_gitlab_instance("https://Example.COM/gitlab/") == "https://example.com/gitlab"
+    assert git_remote.normalize_gitlab_instance("https://gitlab.corp:8443") == "https://gitlab.corp:8443"
+    for bad in ("http://gitlab.com", "git@gitlab.com:u/r.git", "https://u:t@gitlab.com",
+                "https://gitlab.com/x?y=1", "https://gitlab.com/x#frag", "", None):
+        with pytest.raises(git_remote.GitRemoteError) as ei:
+            git_remote.normalize_gitlab_instance(bad)
+        assert ei.value.code == "invalid", bad
+
+    inst = "https://example.com/gitlab"
+    assert git_remote.url_under_instance("https://example.com/gitlab/team/app.git", inst)
+    assert git_remote.url_under_instance("https://example.com/gitlab", inst)
+    assert not git_remote.url_under_instance("https://example.com/gitlab2/app.git", inst)
+    assert not git_remote.url_under_instance("https://example.com/other/app.git", inst)
+    assert not git_remote.url_under_instance("https://other.com/gitlab/team/app.git", inst)
+    assert git_remote.url_under_instance("https://gitlab.com/u/r.git", "https://gitlab.com")
+    assert not git_remote.url_under_instance("https://gitlab.com/u/r.git", "https://gitlab.com/gitlab")
+
+
+@pytest.mark.asyncio
+async def test_verify_token_gitlab_uses_instance_and_private_token_header():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("private-token")))
+        assert "private_token" not in str(request.url) and "access_token" not in str(request.url)
+        if request.headers.get("private-token") == "glpat-good":
+            return httpx.Response(200, json={"username": "gl-user", "name": "Git Lab"})
+        return httpx.Response(401, json={"message": "401 Unauthorized"})
+
+    transport = httpx.MockTransport(handler)
+    login = await git_remote.verify_token(
+        "gitlab", "glpat-good", instance="https://gitlab.corp.example/gitlab/", transport=transport)
+    assert login == "gl-user", "GitLab 取 username 而不是显示名 name"
+    assert seen[0] == ("https://gitlab.corp.example/gitlab/api/v4/user", "glpat-good")
+    with pytest.raises(git_remote.GitRemoteError) as ei:
+        await git_remote.verify_token("gitlab", "glpat-bad",
+                                      instance="https://gitlab.corp.example/gitlab", transport=transport)
+    assert ei.value.code == "auth"
+    with pytest.raises(git_remote.GitRemoteError) as ei2:
+        await git_remote.verify_token("gitlab", "glpat-good", transport=transport)
+    assert ei2.value.code == "invalid"
+
+
+@pytest.mark.asyncio
+async def test_gitlab_token_paired_save_semantics_and_instance_echo(client, monkeypatch):
+    seen = []
+
+    async def fake_verify(provider, token, *, instance=None, transport=None):
+        seen.append((provider, token, instance))
+        if token != "glpat-good-1234":
+            raise git_remote.GitRemoteError("auth", "GitLab 令牌无效或权限不足（验证令牌）")
+        return "gl-user"
+
+    monkeypatch.setattr(git_remote, "verify_token", fake_verify)
+    uid = (await client.get("/api/auth/me")).json()["id"]
+
+    r0 = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "", "instance": "https://gitlab.corp.example"})
+    assert r0.status_code == 400 and r0.json()["code"] == "invalid"
+    r0b = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "glpat-good-1234"})
+    assert r0b.status_code == 400 and r0b.json()["code"] == "invalid"
+
+    r1 = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "glpat-good-1234",
+        "instance": "https://gitlab.corp.example/gitlab/"})
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["configured"] is True and b1["username"] == "gl-user"
+    assert b1["masked"] == "…1234" and b1["instance"] == "https://gitlab.corp.example/gitlab"
+    assert "glpat-good-1234" not in r1.text
+    assert seen[-1] == ("gitlab", "glpat-good-1234", "https://gitlab.corp.example/gitlab")
+
+    sf = client.app.state.session_factory
+    async with sf() as s:
+        row = (await s.execute(sql_text(
+            "SELECT value FROM app_config WHERE owner_user_id = :o AND key = :k"),
+            {"o": uid, "k": f"gitcred.{uid}.gitlab"})).first()
+    assert row is not None and row[0]["instance"] == "https://gitlab.corp.example/gitlab"
+    assert row[0]["ciphertext"] and "glpat-good-1234" not in str(row[0])
+
+    cnt = len(seen)
+    r2 = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "", "instance": "https://gitlab.corp.example/gitlab"})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["configured"] is True and len(seen) == cnt, "实例未变留空令牌：保留旧令牌且不重验"
+
+    r3 = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "", "instance": "https://other.example.com"})
+    assert r3.status_code == 400 and r3.json()["code"] == "invalid"
+    assert "重新填写令牌" in r3.json()["detail"]
+
+    lst = (await client.get("/api/git/tokens")).json()
+    assert lst["gitlab"]["configured"] is True
+    assert lst["gitlab"]["instance"] == "https://gitlab.corp.example/gitlab"
+    assert lst["gitee"]["configured"] is False and "instance" not in lst["gitee"]
+    assert lst["github"]["configured"] is False and "instance" not in lst["github"]
+    assert "glpat-good-1234" not in str(lst)
+
+    r4 = await client.put("/api/git/tokens", json={
+        "provider": "gitlab", "token": "glpat-good-1234", "instance": "https://other.example.com"})
+    assert r4.status_code == 200 and r4.json()["instance"] == "https://other.example.com"
+    assert seen[-1][2] == "https://other.example.com"
+
+    cred = await git_remote.get_cred(sf, uid, "gitlab")
+    assert cred == {"username": "gl-user", "token": "glpat-good-1234",
+                    "instance": "https://other.example.com"}
 
 
 def test_httpx_log_filter_redacts_token_query(caplog):

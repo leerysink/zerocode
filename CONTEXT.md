@@ -1476,14 +1476,21 @@ remote 与平台配置无关）；它**不是**发布目标：「推送到远端
 
 ## 远端凭据（git token）
 
-用户级 HTTPS 访问令牌（Gitee / GitHub PAT），Fernet 加密存平台 app_config 专用键、密钥只住部署环境。
+用户级 HTTPS 访问令牌（Gitee / GitHub / GitLab PAT），Fernet 加密存平台 app_config 专用键、密钥只住部署环境。
 按账号保存，永不写进 `.git/config`、对模型不可读、API 不回显明文；解密失败提示重新填写。
-共享工作区下所有参与者同权，各用各自的令牌。
+共享工作区下所有参与者同权，各用各自的令牌。GitLab 令牌按**单实例**保存：与「GitLab 实例地址」
+成对提交、成对验证，一个账号同一时间只有一份 GitLab 令牌和一个实例地址。
+
+## GitLab 实例地址（gitlab instance）
+
+自建或托管 GitLab 的 HTTPS 基址（可带子路径前缀，如 `https://example.com/gitlab`；默认
+`https://gitlab.com`），是 GitLab 令牌归属的实例：验证 / 代建仓 API 基址 = 实例地址 + `/api/v4`，
+仓库 URL 落在该实例地址（同主机 + 路径前缀）之下即自动判为 GitLab 远端并取用该令牌。
 
 ## 代建仓（remote repo creation）
 
-用账号令牌经 Gitee / GitHub API 为应用新建仓库并绑定为远端（默认私有，可勾选公开）；
-任意 HTTPS 已有仓库也可手工绑定。
+用账号令牌经 Gitee / GitHub / GitLab API 为应用新建仓库并绑定为远端（默认私有，可勾选公开；
+GitLab 只给私有/公开两档，不含 internal）；任意 HTTPS 已有仓库也可手工绑定。
 
 ## 远端推送 / 远端拉取（remote push / remote pull）
 

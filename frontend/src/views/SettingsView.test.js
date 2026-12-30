@@ -158,6 +158,57 @@ describe('设置中心形态', () => {
     expect(w.find('[data-test="git-token-state-gitee"]').text()).toContain('未配置')
   })
 
+  it('Git 托管分区 GitLab：实例地址默认值、成对保存、已配置回显与留空规则', async () => {
+    const emptyGitlab = { provider: 'gitlab', configured: false, username: null,
+      masked: null, updated_at: null, instance: null }
+    const saved = { provider: 'gitlab', configured: true, username: 'gl-u',
+      masked: '…1234', updated_at: 't', instance: 'https://gitlab.corp.example/gitlab' }
+    api.gitTokenList.mockResolvedValue({ data: {
+      gitee: { provider: 'gitee', configured: false, username: null, masked: null, updated_at: null },
+      github: { provider: 'github', configured: false, username: null, masked: null, updated_at: null },
+      gitlab: emptyGitlab,
+    } })
+    api.gitTokenSave.mockResolvedValue({ data: saved })
+    const w = mountView()
+    await flushPromises()
+    await w.find('[data-test="set-nav-git"]').trigger('click')
+    await flushPromises()
+    const instInput = () => w.find('[data-test="git-token-instance-gitlab"]')
+    expect(instInput().element.value).toBe('https://gitlab.com')
+    expect(w.find('[data-test="git-token-save-gitlab"]').attributes('disabled')).toBeDefined()
+
+    await instInput().setValue('https://gitlab.corp.example/gitlab/')
+    await w.find('[data-test="git-token-input-gitlab"]').setValue('glpat-secret-1234')
+    await w.find('[data-test="git-token-save-gitlab"]').trigger('click')
+    await flushPromises()
+    expect(api.gitTokenSave).toHaveBeenCalledWith({
+      provider: 'gitlab', token: 'glpat-secret-1234',
+      instance: 'https://gitlab.corp.example/gitlab/',
+    })
+    expect(w.find('[data-test="git-token-state-gitlab"]').text()).toContain('已验证')
+    expect(w.find('[data-test="git-token-instance-echo"]').text())
+      .toContain('https://gitlab.corp.example/gitlab')
+    expect(w.text()).not.toContain('glpat-secret-1234')
+
+    // 实例未变 + 令牌留空：可保存，把空 token 交给后端保留旧令牌
+    api.gitTokenSave.mockClear()
+    await w.find('[data-test="git-token-save-gitlab"]').trigger('click')
+    await flushPromises()
+    expect(api.gitTokenSave).toHaveBeenCalledWith({
+      provider: 'gitlab', token: '', instance: 'https://gitlab.corp.example/gitlab',
+    })
+
+    // 尾斜杠归一后视为同一实例：令牌留空仍可保存且不提示
+    await instInput().setValue('https://gitlab.corp.example/gitlab/')
+    expect(w.find('[data-test="git-token-save-gitlab"]').attributes('disabled')).toBeUndefined()
+    expect(w.find('[data-test="git-token-instance-warn-gitlab"]').exists()).toBe(false)
+
+    // 实例地址改了而令牌留空：按钮禁用并显示重填提示
+    await instInput().setValue('https://other.example.com')
+    expect(w.find('[data-test="git-token-save-gitlab"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="git-token-instance-warn-gitlab"]').text()).toContain('重新填写令牌')
+  })
+
   it('配置分区有吸底保存条，模型库/外观/账号没有', async () => {
     const w = mountView()
     await flushPromises()

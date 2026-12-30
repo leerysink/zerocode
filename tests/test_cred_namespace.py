@@ -90,6 +90,7 @@ def test_git_token_key_shape_is_cred_but_remote_config_is_not():
     """gitcred.<uid>.<provider> 落在凭据命名空间（自动被读取面过滤）；gitremote.<id> 不是凭据键。"""
     assert creds.is_cred_key("gitcred.42.gitee")
     assert creds.is_cred_key("gitcred.42.github")
+    assert creds.is_cred_key("gitcred.42.gitlab")
     assert not creds.is_cred_key("gitremote.42")
 
 
@@ -108,11 +109,12 @@ async def test_config_read_surfaces_hide_git_remote_and_git_token_keys(two_auth_
             "INSERT INTO app_config (key, value, owner_user_id) VALUES "
             "('gitremote.7', CAST('{\"url\": \"https://gitee.com/u/r.git\"}' AS JSONB), NULL), "
             "('gitcred.7.gitee', CAST('{\"ciphertext\": \"x\"}' AS JSONB), :u), "
+            "('gitcred.7.gitlab', CAST('{\"ciphertext\": \"x\", \"instance\": \"https://gitlab.com\"}' AS JSONB), :u), "
             "('agent.gitremote_probe', CAST('\"ok\"' AS JSONB), NULL)"), {"u": uid})
         await s.commit()
     cfg = (await client.get("/api/config")).json()
-    assert "gitremote.7" not in cfg and "gitcred.7.gitee" not in cfg
+    assert "gitremote.7" not in cfg and "gitcred.7.gitee" not in cfg and "gitcred.7.gitlab" not in cfg
     assert cfg.get("agent.gitremote_probe") == "ok"
     acfg = (await client.get("/api/admin/config")).json()
-    assert "gitremote.7" not in acfg and "gitcred.7.gitee" not in acfg
+    assert "gitremote.7" not in acfg and "gitcred.7.gitee" not in acfg and "gitcred.7.gitlab" not in acfg
     assert acfg.get("agent.gitremote_probe") == "ok"

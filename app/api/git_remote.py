@@ -20,6 +20,7 @@ def _err(e: git_remote.GitRemoteError) -> JSONResponse:
 class TokenIn(BaseModel):
     provider: str
     token: str
+    instance: str | None = None
 
 
 @router.get("/git/tokens")
@@ -32,7 +33,8 @@ async def git_tokens_list(request: Request):
 async def git_tokens_save(request: Request, body: TokenIn):
     try:
         return await git_remote.save_token(request.app.state.session_factory,
-                                           request.state.actor["id"], body.provider, body.token)
+                                           request.state.actor["id"], body.provider, body.token,
+                                           instance=body.instance)
     except git_remote.GitRemoteError as e:
         return _err(e)
 

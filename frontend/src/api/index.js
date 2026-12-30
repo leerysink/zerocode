@@ -68,7 +68,7 @@ export const gitDiff = (workspaceId, sha, path) =>
 export const gitRevert = (data) => http.post('/fs/git/revert', data) // {workspace_id, sha, path?}
 // 版本线远端仓库（ADR-0103）：用户令牌按账号加密保存，接口永不回显明文
 export const gitTokenList = () => http.get('/git/tokens')
-export const gitTokenSave = (data) => http.put('/git/tokens', data) // {provider, token}
+export const gitTokenSave = (data) => http.put('/git/tokens', data) // {provider, token, instance?}
 export const gitTokenDelete = (provider) => http.delete('/git/tokens', { params: { provider } })
 export const gitRemoteGet = (workspaceId) =>
   http.get('/fs/git/remote', { params: { workspace_id: workspaceId } })

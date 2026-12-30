@@ -227,6 +227,48 @@ describe('WorkbenchRemote', () => {
     expect(w.find('[data-test="wb-remote-url"]').exists()).toBe(false)
   })
 
+  it('代建仓平台下拉含 GitLab，选 GitLab 提交 provider=gitlab', async () => {
+    gitRemoteCreate.mockResolvedValue({ data: {
+      ok: true, configured: true, url: 'https://gitlab.corp.example/team/my-app.git',
+      provider: 'gitlab', auth_provider: 'gitlab', auto_push: false, updated_at: 't',
+    } })
+    const w = mountRemote({ defaultRepoName: 'My App' })
+    await flushPromises()
+    await w.find('[data-test="wb-remote-create-btn"]').trigger('click')
+    const sel = w.findComponent({ name: 'ASelect' })
+    expect(sel.exists()).toBe(true)
+    await sel.find('.ant-select-selector').trigger('mousedown')
+    await flushPromises()
+    const labels = Array.from(document.querySelectorAll('.ant-select-item-option-content'))
+      .map((el) => el.textContent.trim())
+    expect(labels).toContain('GitLab')
+    await sel.vm.$emit('update:value', 'gitlab')
+    await flushPromises()
+    await w.find('[data-test="wb-remote-create-save"]').trigger('click')
+    await flushPromises()
+    expect(gitRemoteCreate).toHaveBeenCalledWith({
+      workspace_id: 7, provider: 'gitlab', name: 'my-app', private: true,
+    })
+  })
+
+  it('GitLab 远端：展示 GitLab 平台标签；绑定表单提示自动识别且单选仍只有 Gitee/GitHub', async () => {
+    gitRemoteGet.mockResolvedValueOnce({ data: {
+      ok: true, configured: true, url: 'https://gitlab.corp.example/team/app.git',
+      provider: 'gitlab', auth_provider: 'gitlab', auto_push: false, updated_at: 't',
+    } })
+    const w = mountRemote()
+    await flushPromises()
+    expect(w.text()).toContain('GitLab')
+    expect(w.find('[data-test="wb-remote-auth-tag"]').exists()).toBe(false)
+
+    gitRemoteGet.mockResolvedValueOnce({ data: UNCONFIGURED })
+    const w2 = mountRemote()
+    await flushPromises()
+    await w2.find('[data-test="wb-remote-config-btn"]').trigger('click')
+    expect(w2.text()).toContain('GitLab 主机按其已存实例地址自动识别')
+    expect(w2.find('[data-test="wb-remote-auth"]').text()).not.toContain('GitLab')
+  })
+
   it('加载失败显示错误与重试', async () => {
     gitRemoteGet.mockRejectedValueOnce({ response: { data: { detail: '工作区不存在' } } })
     const w = mountRemote()
