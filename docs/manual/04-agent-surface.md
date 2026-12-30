@@ -130,10 +130,13 @@
 
 **`run_shell` 不做命令白名单**：沙箱里的 Python 图灵完备且 `subprocess` 可用，白名单拦不住它、属假围栏；边界由容器触达面成立，不由命令名成立。它**不指**宿主或平台容器的 shell，也不指应用 dev 容器内的 exec。
 
-**依赖安装两档**：
+**依赖安装三档**：
 
 - **Python 包**：运行期 `pip install` 装到 scratch，允许；每次调用重装（容器是一次性的，不保跨调用状态）。常用库与办公三件库已预装进镜像。
-- **系统包**：`apt` 运行期**不支持**（非 root）；git / curl / zip / unzip 等常用 CLI 由平台预装进镜像，新增要改镜像并重建。
+- **Node 包**：运行期 `npm install` 装到 `/tmp` 允许（`/scratch` 有 100MB 总量上限，node_modules 会被判超限）；同样每次重装。node/npm 与 Playwright + Chromium headless shell 已预装进镜像。
+- **系统包**：`apt` 运行期**不支持**（非 root）；git / curl / zip / unzip / node / npm 等常用 CLI 与 headless Chromium 由平台预装进镜像，新增要改镜像并重建。
+
+**浏览器渲染验证（Node.js + Playwright）**：镜像预装 Node.js（含 npm）与 Playwright + Chromium headless shell——Agent 可在沙箱里打开 `file://` 本地 HTML 或公网页面，做真实点击与 DOM 断言。边界不变：沙箱仅公网出口（环回 `127.0.0.1` / `localhost` 也被拒），不能在沙箱里起本地 server 再访问，也访问不到运行中的应用预览（那条路走 `preview_page` / `browser_open` / `browser_step`）；截图等二进制产物模型看不到，落盘给人看走 `import_artifact`。
 
 **办公文档（OOXML 三件）**：平台只说 `.docx` / `.xlsx` / `.pptx` 三种；老 `.doc` / `.xls` / `.ppt` 明确拒绝并引导另存为新格式，不做静默降级解析。
 

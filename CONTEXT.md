@@ -1146,7 +1146,7 @@ prod 栈未运行导致实时指标缺失时的读数口径：CPU 环退成灰�
 - **网络仅公网**，在**容器网络层**强制（netns 出口过滤），网段定义与 `web_fetch` 的 SSRF 判定共用一份。应用层 URL 闸不算数——脚本有 raw socket，能绕开任何 URL 检查。
 - 确认沿 `CONFIRM_WRITE` 档（受 `agent.write_confirm` 控制）；挂载范围 `SCOPE_ALWAYS`（不依赖应用身份）；**不收录子 run 只读白名单**（ADR-0052 章程）。
 
-术语说「Python 沙箱」指那个隔离执行容器与能力，不叫「代码解释器」「code interpreter」；除 Python 外它也承载沙箱命令面（见下），但不预留其他语言运行时。它与 `run_check` 的边界：后者跑平台写死的检查 preset、不能传脚本；前者跑模型给的任意脚本、但触达面被沙箱围栏锁死。
+术语说「Python 沙箱」指那个隔离执行容器与能力，不叫「代码解释器」「code interpreter」；除 Python 外它也承载沙箱命令面（见下），并预装 Node.js（含 npm）与 Playwright + Chromium headless shell 供渲染/点击断言（ADR-0105；只认 `file://` 单文件与公网页面，环回与私网照样被拒，替代不了 browser sidecar 验 dev 预览），但不预留其余语言运行时。它与 `run_check` 的边界：后者跑平台写死的检查 preset、不能传脚本；前者跑模型给的任意脚本、但触达面被沙箱围栏锁死。
 
 ## 沙箱命令面（run_shell）
 
@@ -1162,10 +1162,11 @@ prod 栈未运行导致实时指标缺失时的读数口径：CPU 环退成灰�
 
 ## 沙箱依赖安装
 
-「安装」在沙箱里分两档，不混说：
+「安装」在沙箱里分三档，不混说：
 
 - **Python 包**：运行期 `pip install` 装到 scratch，允许；每次调用重装（载体是一次性容器，不保跨调用状态）。常用库与办公三件库已预装进镜像，办公链零安装。
-- **系统包**：`apt` 运行期**不支持**（非 root）。git / curl 这类 CLI 由平台预装进镜像；新增一个要改镜像并重建，不由脚本或配置扩展。
+- **Node 包**：运行期 `npm install` 装到 `/tmp` 允许（`/scratch` 有 100MB 总量上限，node_modules 会被判超限）；同样每次调用重装。node/npm 与 Playwright + Chromium headless shell 已预装进镜像（ADR-0105），npm 换源经 `NPM_CONFIG_REGISTRY` 透传（同 pip 换源）。
+- **系统包**：`apt` 运行期**不支持**（非 root）。git / curl / node / npm 这类 CLI 与 headless Chromium 由平台预装进镜像；新增一个要改镜像并重建，不由脚本或配置扩展。
 
 ## 数据件 / 数据引用 / 输入件（data artifact / data ref / input artifact）
 

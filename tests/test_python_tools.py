@@ -417,6 +417,8 @@ async def test_resource_limits_and_timeout_applied(preflight_ok, monkeypatch, tm
     (args, kwargs), = spy.calls
     assert "--memory" in args and "1g" in args
     assert "--cpus" in args and "--pids-limit" in args
+    # headless chromium 的 /dev/shm：Docker 默认 64m 不够，与 browser sidecar 的 512m 对齐（ADR-0105）
+    assert "--shm-size" in args and "512m" in args
     assert kwargs.get("timeout") == 240
 
 
@@ -569,6 +571,17 @@ def test_python_prompt_teaches_office_scope():
         assert kw in text, kw
     # 反向断言：预装库到位后「只用纯标准库」这条口径就不再成立，不能留着自相矛盾
     assert "纯标准库" not in text
+
+
+def test_python_prompt_teaches_node_and_headless_browser():
+    """ADR-0105：沙箱有 node/npm 与 Playwright headless shell，口径与边界都要教会模型。"""
+    from app.agent import python_tools
+    text = python_tools.build_python_prompt()
+    for kw in ("node/npm", "Playwright", "headless", "file://", "127.0.0.1",
+               "browser_open", "import_artifact", "NPM_CONFIG_REGISTRY"):
+        assert kw in text, kw
+    # 反向断言：「沙箱里没有浏览器」的旧口径不能再出现（这就是加镜像前的原始症状）
+    assert "沙箱里没有浏览器" not in text
 
 
 # ---- 技能脚本模式（ADR-0060）：skill_dir+script+argv，母本只读挂载进同一沙箱 ----
@@ -901,6 +914,26 @@ async def test_no_pypi_mirror_env_means_no_index_override(preflight_ok, monkeypa
     await execute_tool(make_ctx(tmp_path), "run_shell", {"command": "ls"})
     (argv, _), = spy.calls
     assert not any(a.startswith("PIP_INDEX_URL=") for a in argv)
+
+
+async def test_npm_registry_passed_through_when_configured(preflight_ok, monkeypatch, tmp_path):
+    """与 pip 换源同款：部署机 .env 的 npm 源透传进沙箱，node 装包才走镜像源（ADR-0105）。"""
+    monkeypatch.setenv("ZEROCODE_NPM_REGISTRY", "https://registry.example")
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    await execute_tool(make_ctx(tmp_path), "run_shell", {"command": "npm --version"})
+    (argv, _), = spy.calls
+    assert "NPM_CONFIG_REGISTRY=https://registry.example" in argv
+
+
+async def test_no_npm_registry_env_means_no_override(preflight_ok, monkeypatch, tmp_path):
+    """反向断言：没配换源就不塞 NPM_CONFIG_REGISTRY，别覆盖成空。"""
+    monkeypatch.delenv("ZEROCODE_NPM_REGISTRY", raising=False)
+    spy = DockerSpy(0, "")
+    monkeypatch.setattr(engine, "docker", spy)
+    await execute_tool(make_ctx(tmp_path), "run_shell", {"command": "ls"})
+    (argv, _), = spy.calls
+    assert not any(a.startswith("NPM_CONFIG_REGISTRY=") for a in argv)
 
 
 # ---- 产物导入 import_artifact（ADR-0066 决策 7）：二进制经确认落工作区 ----

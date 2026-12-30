@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 SANDBOX_IMAGE_ENV = "ZEROCODE_SANDBOX_IMAGE"
 PYPI_MIRROR_ENV = "ZEROCODE_PYPI_MIRROR"
+NPM_REGISTRY_ENV = "ZEROCODE_NPM_REGISTRY"
 DEFAULT_SANDBOX_IMAGE = "zerocode-sandbox:dev"
 OUTPUT_CHARS = 16_000
 RUN_TIMEOUT = 240                # pip 装包计入同一预算，120s 装大包会撞超时
@@ -170,10 +171,14 @@ def _sandbox_argv(ctx, scratch: str, extra_mount: list[str], cmd: list[str], *,
         "run", "--rm", "--network", net,
         "--user", "1000:1000",
         "--memory", "1g", "--cpus", "1", "--pids-limit", "256",
+        # headless chromium 要用 /dev/shm（Docker 默认才 64m）：与 browser sidecar 的
+        # /dev/shm:size=512m 对齐（ADR-0105）。
+        "--shm-size", "512m",
         "-v", f"{ctx.root}:/workspace:ro",
         *_deploy_mask(ctx),
         "-v", f"{scratch}:/scratch",
         *_pypi_env(),
+        *_npm_env(),
         *extra_mount,
         "-w", "/workspace",
         _sandbox_image(), *cmd,
@@ -199,6 +204,12 @@ def _router_missing(exit_code: int, log: str) -> bool:
 def _pypi_env() -> list[str]:
     mirror = os.environ.get(PYPI_MIRROR_ENV)
     return ["-e", f"PIP_INDEX_URL={mirror}"] if mirror else []
+
+
+def _npm_env() -> list[str]:
+    """与 pip 镜像同款：部署机 .env 里的 npm 换源注进沙箱（node/npm 预装后才有消费方）。"""
+    registry = os.environ.get(NPM_REGISTRY_ENV)
+    return ["-e", f"NPM_CONFIG_REGISTRY={registry}"] if registry else []
 
 
 def _input_target(target: str) -> str:
@@ -456,8 +467,8 @@ def build_python_prompt() -> str:
         "  文本产物（CSV/JSON/SQL）工具回全文，再用 write_file 落盘工作区；",
         "  二进制产物（docx/xlsx/pptx/图片）用 import_artifact 落盘——name 填 artifacts 清单里的相对名、",
         "  path 填工作区目标路径；它只认本次 run 的产物，且落盘后不可回滚（要撤销用 delete_file）。",
-        "- 容器**仅公网**出口、无数据库凭据：私网/本机/宿主端口/容器别名在网络层被拒（raw socket 也不行），",
-        "  所以别在脚本里连库或访问平台服务；读写数据库走 db_query/db_write。",
+        "- 容器**仅公网**出口、无数据库凭据：私网/本机（含环回 127.0.0.1/localhost）/宿主端口/容器别名",
+        "  在网络层被拒（raw socket 也不行），所以别在脚本里连库或访问平台服务；读写数据库走 db_query/db_write。",
         "- inputs（可选，≤10 条）：把本会话已有数据喂进沙箱。ref 填截图结果里的 shot:<文件名>",
         "  或附件标注里的 upload:<附件ID>；path 可选，是 /scratch/inputs/ 下的相对目标名。",
         "  平台在容器启动前物化，脚本按 /scratch/inputs/<path> 读；只认本会话引用，",
@@ -471,6 +482,15 @@ def build_python_prompt() -> str:
         "- 读 .docx/.xlsx、生成 .docx/.xlsx/.pptx 都可以；生成的文件写 /scratch。",
         "- 老 .doc/.xls（旧二进制格式）不支持：明确告诉用户另存为 .docx/.xlsx 再来，",
         "  不要硬解析或猜内容。",
+        "- 镜像还预装 node/npm 与 Playwright + Chromium headless shell（python 包 playwright，import 即用）：",
+        "  页面用 file://（如 file:///workspace/frontend/dist/index.html）或公网 URL 打开，",
+        "  可 page.click/evaluate 做真实点击与 DOM 断言，例：from playwright.sync_api import sync_playwright。",
+        "- 浏览器验证的边界：沙箱只有公网出口，环回也被拒——不能在沙箱里起本地 server 再访问；",
+        "  要检验运行中的应用 dev 预览，用 browser_open/browser_step 那一套。",
+        "- 截图等二进制产物工具只回元数据、你看不到图：断言请读 DOM/console error，",
+        "  截图要给人看就写 /scratch 再 import_artifact 落盘。",
+        "- npm 装包（如 npx vitest）请在 /tmp 里装：/scratch 有 100MB 总量上限，node_modules 会被判超限；",
+        "  换源可用环境变量 NPM_CONFIG_REGISTRY。",
         "run_shell 在同一个沙箱里跑终端命令（经 sh -c，管道与重定向可用），围栏与 run_python 逐字相同：",
         "- 适合文件查看/批量操作/调命令行工具；数据处理与计算仍用 run_python。",
         "- 可用命令以沙箱镜像内已装的为限；运行期不支持 apt（系统包由平台预装进镜像）。",

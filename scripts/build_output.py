@@ -1191,6 +1191,8 @@ services:
       args:
         ZEROCODE_APT_MIRROR: ${{ZEROCODE_APT_MIRROR:-{browser_apt}}}
         ZEROCODE_PYPI_MIRROR: ${{ZEROCODE_PYPI_MIRROR:-{browser_pypi}}}
+        # 沙箱也带 headless Chromium（ADR-0105），下载源与 browser 镜像同一个变量。
+        PLAYWRIGHT_DOWNLOAD_HOST: ${{PLAYWRIGHT_DOWNLOAD_HOST:-{playwright_download_host}}}
     image: zerocode-sandbox:demo
     profiles: ["build-only"]
 
@@ -1444,8 +1446,8 @@ def readme_md(presets, deploy_root: str, generated_at: str, dist_stamp: str,
   浏览器 sidecar 镜像的**构建期**（compose 里 `browser` 服务的 `build.args`），改了必须重建那个镜像
   才看得见（`docker compose build browser && docker compose up -d browser`）。第 7 步的预热 `docker pull`
   只保平台基础镜像，应用构建期的 pip/npm 依赖是另一条通道。浏览器 sidecar 镜像还要在构建期下载
-  Chromium（约数百 MB），默认走 npmmirror；服务器访问不了时用 `--playwright-download-host`
-  或 `PLAYWRIGHT_DOWNLOAD_HOST` 环境变量指到可达的地址。
+  Chromium（约数百 MB），默认走 npmmirror；沙箱镜像同一变量下载 headless shell（ADR-0105）。
+  服务器访问不了时用 `--playwright-download-host` 或 `PLAYWRIGHT_DOWNLOAD_HOST` 环境变量指到可达的地址。
 - 网关要用真域名访问时，DNS 里必须有 `*.<域名>`（以及裸域名）的 A/AAAA 记录指向这台服务器，
   且宿主 **80/443 空闲**——中央网关占用它们（ADR-0018）。只用 `http://<IP>:8100` 直连控制台
   时，网关可以先不起（第 4 步回答 n 即可，Windows 侧的建议默认值就是 n）。
@@ -2379,7 +2381,7 @@ def main(argv=None) -> int:
                     help=f"npm 镜像源完整地址（形如 https://registry.npmmirror.com；默认不注入，"
                          f"环境变量 {NPM_REGISTRY_ENV}）")
     ap.add_argument("--playwright-download-host", default=None,
-                    help=f"浏览器 sidecar 镜像构建期的 Chromium 下载源（完整 http(s) 地址；"
+                    help=f"browser 与 sandbox 镜像构建期的 Chromium 下载源（完整 http(s) 地址；"
                          f"默认取环境变量 {PLAYWRIGHT_DOWNLOAD_HOST_ENV}，"
                          f"都没有则 {PLAYWRIGHT_DOWNLOAD_HOST_BAKED}）")
     ap.add_argument("--images", action="store_true",

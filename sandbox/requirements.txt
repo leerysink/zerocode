@@ -8,3 +8,7 @@ pandas>=2.2
 numpy>=2.0
 requests>=2.32
 python-dateutil>=2.9
+
+# 浏览器渲染（ADR-0105）：与 browser/requirements.txt 同版本——版本与 Debian 13 的依赖包名表
+# 成套，换大版本或换发行版代号要两边一起升。
+playwright==1.64.1

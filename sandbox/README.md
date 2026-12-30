@@ -23,8 +23,17 @@ sandbox\build.bat
 ## 里面装了什么
 
 - **Python 库**（`requirements.txt`）：python-docx / openpyxl / python-pptx / pandas / numpy /
-  requests / python-dateutil。办公文档只支持 OOXML 三件（`.docx`/`.xlsx`/`.pptx`）。
-- **CLI**（Dockerfile 的 apt 层）：git / curl / zip / unzip / ca-certificates。
+  requests / python-dateutil / playwright（1.64.1，与 browser 镜像同版本钉死）。办公文档只支持
+  OOXML 三件（`.docx`/`.xlsx`/`.pptx`）。
+- **CLI**（Dockerfile 的 apt 层）：git / curl / zip / unzip / ca-certificates / nodejs / npm。
+  镜像因此从 588MB 涨到约 2.09GB（ADR-0105 实测）。
+- **Headless 浏览器**（ADR-0105）：`playwright install --with-deps --only-shell chromium`——只装
+  headless shell（省掉 full chromium 约 400MB），装到 `/ms-playwright`（含 wqy-zenhei 中文字体）。
+  可 `file://` 渲工作区里的单文件 HTML、或访问公网页面做真实点击/DOM 断言。边界：环回
+  `127.0.0.1`/`localhost` 被 egress drop（起不了本地 server 再访问），也访问不到应用 dev 预览
+  ——那条正路是 browser sidecar 的 preview_page / browser_open / browser_step。
+  `_sandbox_argv` 因此带 `--shm-size 512m`（Docker 默认 64m 不够；与 browser sidecar 的
+  `/dev/shm:size=512m` 对齐）。
 
 **运行期装不了系统包**：容器以非 root（1000）跑，`apt-get install` 拿不到 dpkg lock
 （`Unable to acquire the dpkg frontend lock, are you root?`）。所以要新增系统工具
@@ -80,5 +89,6 @@ docker compose build sandbox-image sandbox-egress
 `tests/test_build_output.py` 有一条遍历本目录的不变式测试。所以**本地测试辅助脚本请放别处**
 （`tests/` 或 `.scratch/`）——放进本目录会被那条测试当成「该入包的源文件」而误红。
 
-网络受限的服务器上，构建期换源沿用 `ZEROCODE_APT_MIRROR` / `ZEROCODE_PYPI_MIRROR`
-（与 browser 镜像同一套变量名），改完 `docker compose build sandbox`。
+网络受限的服务器上，构建期换源沿用 `ZEROCODE_APT_MIRROR` / `ZEROCODE_PYPI_MIRROR` /
+`PLAYWRIGHT_DOWNLOAD_HOST`（与 browser 镜像同一套变量名，交付 compose 的 `sandbox-image`
+build args 三个都透传），改完 `docker compose build sandbox-image`。

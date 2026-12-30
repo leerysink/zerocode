@@ -1443,6 +1443,14 @@ def test_compose_declares_sandbox_images_and_tags_match_backend_env():
     assert "sandbox_egress:/ruleset:ro" in y
 
 
+def test_sandbox_image_build_arg_passes_playwright_download_host():
+    """沙箱镜像也带 headless Chromium（ADR-0105）：下载源与 browser 同走三级取值。"""
+    y = bo.compose_yaml(ROOT)
+    block = y.split("  sandbox-image:\n", 1)[1].split("  sandbox-egress:", 1)[0]
+    assert ("PLAYWRIGHT_DOWNLOAD_HOST: "
+            "${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.npmmirror.com/binaries/playwright}") in block
+
+
 def test_repo_sandbox_dockerfile_pins_distro_and_non_root():
     """事实核对：代号钉死（浮动 slim 换代即构建期炸）+ 非 root（apt 装不了是刻意的）。"""
     dk = (bo.REPO_ROOT / "sandbox" / "Dockerfile").read_text(encoding="utf-8")
@@ -1451,6 +1459,19 @@ def test_repo_sandbox_dockerfile_pins_distro_and_non_root():
     eg = (bo.REPO_ROOT / "sandbox" / "egress" / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.12-slim-" in eg
     assert "nftables" in eg
+
+
+def test_repo_sandbox_image_ships_node_and_headless_chromium():
+    """事实核对（ADR-0105）：node/npm 与 playwright headless shell 钉在镜像定义里。"""
+    dk = (bo.REPO_ROOT / "sandbox" / "Dockerfile").read_text(encoding="utf-8")
+    assert "nodejs npm" in dk
+    assert "playwright install --with-deps --only-shell chromium" in dk
+    assert "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright" in dk
+    req = (bo.REPO_ROOT / "sandbox" / "requirements.txt").read_text(encoding="utf-8")
+    pins = [l.strip() for l in req.splitlines() if l.strip().startswith("playwright==")]
+    assert pins, "sandbox/requirements.txt 缺 playwright 版本钉"
+    breq = (bo.REPO_ROOT / "browser" / "requirements.txt").read_text(encoding="utf-8")
+    assert pins[0] in breq, "playwright 版本要与 browser 镜像钉成同一版（依赖包名表成套）"
 
 
 def test_repo_browser_dockerfile_is_non_root_with_local_context():
