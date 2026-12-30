@@ -282,7 +282,7 @@ function gotoApps () { window.location.href = '/apps' }
           <a-button v-for="(s, i) in detail.screenshots" :key="s" size="small" danger
                     data-test="shot-del" @click="delShot(i)">删第{{ i + 1 }}张</a-button>
         </div>
-        <a-space wrap style="margin-top: 12px">
+        <div class="zc-store-actions">
           <a-button data-test="trial-btn" :disabled="!detail.trial_available"
                     :title="detail.trial_available ? '打开作者的测试环境试用' : '作者的测试环境未启动'"
                     @click="openTrial(detail)">在线试用</a-button>
@@ -294,7 +294,7 @@ function gotoApps () { window.location.href = '/apps' }
                     @click="openInstalled(i)">
             打开 {{ i.name }}
           </a-button>
-        </a-space>
+        </div>
         <p class="zc-store-tip">试用环境是作者的测试环境，试用操作会写入作者的测试数据库。</p>
       </template>
     </a-drawer>
@@ -344,11 +344,16 @@ function gotoApps () { window.location.href = '/apps' }
   border-radius: var(--zc-radius-inner); }
 .zc-shot-admin { margin-top: var(--zc-space-3); display: flex; flex-wrap: wrap;
   gap: var(--zc-space-2); }
+/* 普通 flex 行而不是 a-space wrap：antd 的 wrap 会给 inline-flex 容器加 margin-bottom: -8px，
+   行盒高度随之缩水，紧邻的提示段落会被拉上来压在按钮上 */
+.zc-store-actions { margin-top: var(--zc-space-3); display: flex; align-items: center;
+  flex-wrap: wrap; gap: var(--zc-space-2); }
 .zc-store-summary { margin: var(--zc-space-2) 0 var(--zc-space-3);
   font-size: var(--zc-font-sm); color: var(--zc-text-sub);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; min-height: 40px; }
-.zc-store-tip { color: var(--zc-text-sub); font-size: var(--zc-font-sm); }
+.zc-store-tip { margin-top: var(--zc-space-2); color: var(--zc-text-sub);
+  font-size: var(--zc-font-sm); }
 /* 与应用页同纪律：类型标签紧跟应用名，8px 左间距、常规字重、与文本垂直居中 */
 .zc-card-tag { margin-inline-start: var(--zc-space-2); font-weight: 400;
   vertical-align: middle; }

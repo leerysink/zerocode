@@ -3,6 +3,8 @@
 // 本页对任何账号都不再出审批控件。
 // 真 Antd 插件挂载（与 AppsView 的桩件模式不同：商店页无 WS/进度流，交互全在 tabs/modal 上）。
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { URL as NodeURL, fileURLToPath } from 'node:url'
 import { flushPromises, mount } from '@vue/test-utils'
 import Antd from 'ant-design-vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -337,6 +339,28 @@ describe('StoreView', () => {
     expect(card.classes()).toContain('zc-panel')
     expect(card.find('[data-test="store-search"]').exists()).toBe(true)
     expect(card.findAll('.zc-cat-tag').length).toBeGreaterThan(0)
+    w.unmount()
+  })
+
+  it('详情抽屉动作行是普通 flex 容器，提示段落不与按钮重叠', async () => {
+    const w = mountView()
+    await flushPromises()
+    await w.find('.zc-entity-cover').trigger('click')
+    await flushPromises()
+    const drawer = document.querySelector('.ant-drawer-content')
+    const actions = drawer.querySelector('.zc-store-actions')
+    expect(actions).toBeTruthy()
+    expect(actions.querySelector('[data-test="trial-btn"]')).toBeTruthy()
+    expect(actions.nextElementSibling.classList.contains('zc-store-tip')).toBe(true)
+    // happy-dom 没有布局引擎：antd a-space wrap 给 inline-flex 加 margin-bottom:-8px 导致行盒缩水、
+    // 后续段落压到按钮上的重叠只能从源码样式拦
+    const src = readFileSync(fileURLToPath(new NodeURL('./StoreView.vue', import.meta.url)), 'utf8')
+    expect(src.length).toBeGreaterThan(0)
+    expect(src).not.toMatch(/<a-space[^>]*\bwrap\b/)
+    const css = src.match(/\.zc-store-actions\s*\{([^}]*)\}/)
+    expect(css).toBeTruthy()
+    expect(css[1]).toContain('flex-wrap: wrap')
+    expect(css[1]).not.toMatch(/margin(?:-[a-z]+)?\s*:\s*-\d/)
     w.unmount()
   })
 
